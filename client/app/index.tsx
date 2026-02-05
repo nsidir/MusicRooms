@@ -1,59 +1,216 @@
-import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, SafeAreaView, KeyboardAvoidingView, Platform } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, Text, TextInput, TouchableOpacity, SafeAreaView, KeyboardAvoidingView, Platform, FlatList, RefreshControl, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
+import { registry, RoomInfo } from '../systems/registry/RegistryManager';
+import { initializeSocket, socket } from '../services/socket';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export default function HomeScreen() {
-    const [roomId, setRoomId] = useState('');
     const [username, setUsername] = useState('');
+    const [isAuthenticated, setIsAuthenticated] = useState(false);
+    const [roomName, setRoomName] = useState('');
+    const [activeRooms, setActiveRooms] = useState<RoomInfo[]>([]);
+    const [refreshing, setRefreshing] = useState(false);
     const router = useRouter();
 
-    const handleJoin = () => {
-        if (roomId.trim() && username.trim()) {
-            router.push({
-                pathname: "/room/[id]",
-                params: { id: roomId, username }
-            });
-        }
+    useEffect(() => {
+        const init = async () => {
+            // Check Auth
+            const token = await AsyncStorage.getItem('authToken');
+            const storedName = await AsyncStorage.getItem('username');
+
+            if (token && storedName) {
+                setIsAuthenticated(true);
+                setUsername(storedName);
+            }
+
+            // Restore session/connect
+            await initializeSocket();
+
+            // Subscribe
+            registry.requestRooms();
+        };
+        init();
+
+        const unsubscribe = registry.subscribe((rooms) => {
+            setActiveRooms(rooms);
+            setRefreshing(false);
+        });
+
+        // Listen for socket auth success (in case of fresh connect)
+        socket.on('auth_success', ({ username }) => {
+            setIsAuthenticated(true);
+            setUsername(username);
+        });
+
+        return () => {
+            unsubscribe();
+            socket.off('auth_success');
+        };
+    }, []);
+
+    const onRefresh = () => {
+        setRefreshing(true);
+        registry.requestRooms();
     };
+
+    const handleLogout = async () => {
+        await AsyncStorage.multiRemove(['authToken', 'userId', 'username']);
+        setIsAuthenticated(false);
+        setUsername('');
+        socket.disconnect();
+        socket.auth = {};
+        // Reconnect as guest or stay disconnected?
+        // Usually assume guest flow or simple reset
+    };
+
+    const handleCreateRoom = () => {
+        if (!username.trim()) return alert('Please enter a username or login');
+        if (!roomName.trim()) return alert('Please enter a room name');
+
+        // Generate random room ID
+        const roomId = 'room-' + Math.random().toString(36).substring(7);
+
+        // Register/Create Room on Server
+        registry.createRoom(roomId, roomName, 'default');
+
+        // Navigate
+        router.push({
+            pathname: "/room/[id]",
+            params: { id: roomId, username }
+        });
+    };
+
+    const handleJoinRoom = (roomId: string) => {
+        if (!username.trim()) return alert('Please enter a username or login');
+        router.push({
+            pathname: "/room/[id]",
+            params: { id: roomId, username }
+        });
+    };
+
+    const renderRoomItem = ({ item }: { item: RoomInfo }) => (
+        <TouchableOpacity
+            className="bg-surface p-4 mb-3 rounded-xl border border-gray-700 flex-row justify-between items-center active:bg-gray-800"
+            onPress={() => handleJoinRoom(item.roomId)}
+        >
+            <View>
+                <Text className="text-white font-bold text-lg">{item.name}</Text>
+                <Text className="text-gray-500 text-xs">ID: {item.roomId.substring(0, 6)}... | Style: {item.style || 'Default'}</Text>
+            </View>
+            <View className="bg-primary/20 px-3 py-1 rounded-full">
+                <Text className="text-primary text-xs font-bold">Join</Text>
+            </View>
+        </TouchableOpacity>
+    );
 
     return (
         <SafeAreaView className="flex-1 bg-dark">
             <KeyboardAvoidingView
                 behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-                className="flex-1 justify-center items-center p-6"
+                className="flex-1 p-6"
             >
-                <View className="items-center mb-12">
-                    <Text className="text-5xl text-primary font-bold tracking-tighter">MusicRoom</Text>
-                    <Text className="text-gray-400 mt-2 text-lg">Listen together, live.</Text>
+                <View className="items-center mb-8 mt-4">
+                    <Text className="text-4xl text-primary font-bold tracking-tighter">MusicRoom</Text>
+                    <Text className="text-gray-400 mt-1">Listen together, live.</Text>
                 </View>
 
-                <View className="w-full max-w-sm bg-surface p-8 rounded-3xl shadow-lg border border-gray-800">
-                    <Text className="text-gray-300 mb-2 font-medium ml-1">Username</Text>
-                    <TextInput
-                        className="bg-dark/50 text-white p-5 rounded-2xl mb-4 text-xl border border-gray-700 focus:border-primary placeholder:text-gray-600"
-                        placeholder="Your Name"
-                        placeholderTextColor="#555"
-                        value={username}
-                        onChangeText={setUsername}
-                    />
+                {/* Auth Section */}
+                <View className="mb-6">
+                    {isAuthenticated ? (
+                        <View className="flex-row items-center justify-between bg-surface p-4 rounded-xl border border-gray-700 border-l-4 border-l-primary">
+                            <View>
+                                <Text className="text-gray-400 text-xs">Welcome back,</Text>
+                                <Text className="text-white font-bold text-lg">{username}</Text>
+                            </View>
+                            <TouchableOpacity onPress={handleLogout} className="bg-gray-800 px-4 py-2 rounded-lg">
+                                <Text className="text-gray-300 font-bold text-xs">Logout</Text>
+                            </TouchableOpacity>
+                        </View>
+                    ) : (
+                        <View className="flex-row gap-4">
+                            <TouchableOpacity
+                                className="flex-1 bg-surface border border-gray-700 p-4 rounded-xl items-center active:bg-gray-800"
+                                onPress={() => router.push('/auth/login')}
+                            >
+                                <Text className="text-white font-bold">Login</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                className="flex-1 bg-primary p-4 rounded-xl items-center active:bg-rose-700"
+                                onPress={() => router.push('/auth/signup')}
+                            >
+                                <Text className="text-white font-bold">Sign Up</Text>
+                            </TouchableOpacity>
+                        </View>
+                    )}
+                </View>
 
-                    <Text className="text-gray-300 mb-2 font-medium ml-1">Room Code</Text>
-                    <TextInput
-                        className="bg-dark/50 text-white p-5 rounded-2xl mb-6 text-xl border border-gray-700 focus:border-primary placeholder:text-gray-600"
-                        placeholder="e.g. chill-vibes"
-                        placeholderTextColor="#555"
-                        value={roomId}
-                        onChangeText={setRoomId}
-                        autoCapitalize="none"
-                    />
-                    <TouchableOpacity
-                        className={`bg-primary p-5 rounded-2xl items-center shadow-lg shadow-primary/30 active:scale-95 transition-transform ${(!roomId || !username) ? 'opacity-50' : ''}`}
-                        onPress={handleJoin}
-                        disabled={!roomId || !username}
-                    >
-                        <Text className="text-white font-bold text-xl">Join Room</Text>
-                    </TouchableOpacity>
+                {/* Create Room */}
+                <View className="mb-6">
+                    <Text className="text-gray-300 mb-2 font-medium ml-1">Create New Room</Text>
+                    <View className="flex-row gap-2">
+                        <TextInput
+                            className="flex-1 bg-surface text-white p-4 rounded-xl border border-gray-700 focus:border-primary"
+                            placeholder="Room Name (e.g. Chill Vibes)"
+                            placeholderTextColor="#666"
+                            value={roomName}
+                            onChangeText={setRoomName}
+                        />
+                        <TouchableOpacity
+                            className={`bg-primary px-4 rounded-xl justify-center items-center ${(!username || !roomName) ? 'opacity-50' : ''}`}
+                            onPress={handleCreateRoom}
+                            disabled={!username || !roomName}
+                        >
+                            <Ionicons name="add" size={24} color="white" />
+                        </TouchableOpacity>
+                    </View>
+                    {!isAuthenticated && !username && (
+                        <Text className="text-gray-500 text-xs mt-2 ml-1">
+                            * You can enter a guest nickname below if you don't want to login.
+                        </Text>
+                    )}
+                </View>
+
+                {/* Guest Input (Only if not authed) */}
+                {!isAuthenticated && (
+                    <View className="mb-6">
+                        <Text className="text-gray-300 mb-2 font-medium ml-1">Guest Nickname</Text>
+                        <TextInput
+                            className="bg-surface text-white p-4 rounded-xl border border-gray-700 focus:border-primary text-lg"
+                            placeholder="Enter nickname..."
+                            placeholderTextColor="#666"
+                            value={username}
+                            onChangeText={setUsername}
+                        />
+                    </View>
+                )}
+
+                {/* Actions */}
+                <View className="flex-1">
+                    <View className="flex-row justify-between items-center mb-4">
+                        <Text className="text-white text-xl font-bold">Active Rooms</Text>
+                        <TouchableOpacity onPress={onRefresh} className="bg-gray-800 p-2 rounded-lg">
+                            <Ionicons name="refresh" size={16} color="#ccc" />
+                        </TouchableOpacity>
+                    </View>
+
+                    {activeRooms.length === 0 ? (
+                        <View className="flex-1 justify-center items-center opacity-50">
+                            <Ionicons name="globe-outline" size={64} color="#666" />
+                            <Text className="text-gray-500 mt-4 text-center">No active rooms found.{'\n'}Be the first to create one!</Text>
+                        </View>
+                    ) : (
+                        <FlatList
+                            data={activeRooms}
+                            keyExtractor={item => item.roomId}
+                            renderItem={renderRoomItem}
+                            refreshControl={
+                                <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#E11D48" />
+                            }
+                        />
+                    )}
                 </View>
 
                 <StatusBar style="light" />

@@ -249,12 +249,33 @@ class WebRTCManager {
         };
     }
 
+    public async promoteToHost(roomId: string): Promise<boolean> {
+        console.log('[WebRTC] Promoting to Host...');
+
+        // 1. Cleanup existing client connection
+        this.cleanup();
+
+        // 2. Try to claim the Room ID
+        // We use a small delay to ensure the previous host's ID is released by PeerJS server
+        await new Promise(r => setTimeout(r, 1000));
+
+        try {
+            const res = await this.init(roomId, this.username);
+            return res.isHost;
+        } catch (e) {
+            console.error('[WebRTC] Promotion failed:', e);
+            return false;
+        }
+    }
+
     public cleanup() {
         this.peer?.destroy();
         this.peer = null;
         this.connections = [];
         this.hostConnection = null;
         this.connectedUsers = [];
+        this.isHost = false;
+        // this.myId = ''; // Keep ID? No, init resets it.
     }
 }
 

@@ -1,12 +1,41 @@
 import io from 'socket.io-client';
-import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// Use localhost for iOS, 10.0.2.2 for Android emulator
 // Use localhost for iOS, 10.0.2.2 for Android emulator
 const DEV_URL = 'http://192.168.1.196:3000';
 
 export const socket = io(DEV_URL, {
     autoConnect: false,
+});
+
+export const initializeSocket = async (username?: string) => {
+    try {
+        const storedToken = await AsyncStorage.getItem('authToken');
+        const storedUserId = await AsyncStorage.getItem('userId');
+        const storedUsername = await AsyncStorage.getItem('username');
+
+        if (storedToken && storedUserId) {
+            socket.auth = { token: storedToken, userId: storedUserId, username: storedUsername };
+        } else if (username) {
+            socket.auth = { username };
+        }
+
+        socket.connect();
+    } catch (e) {
+        console.error('Auth initialization error', e);
+        socket.connect();
+    }
+};
+
+socket.on('auth_success', async ({ userId, token, username }) => {
+    console.log('[Socket] Auth Success:', username, userId);
+    try {
+        await AsyncStorage.setItem('authToken', token);
+        await AsyncStorage.setItem('userId', userId);
+        await AsyncStorage.setItem('username', username);
+    } catch (e) {
+        console.error('Failed to save auth data', e);
+    }
 });
 
 let timeOffset = 0;

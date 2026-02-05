@@ -3,13 +3,14 @@ const RedisMock = require('ioredis-mock');
 
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
 
-let redis;
-
-if (process.env.NODE_ENV === 'production') {
-    redis = new Redis(redisUrl);
-} else {
-    console.log('Use Mock Redis for development');
+// Default to real Redis.
+// If you want to use Mock in dev explicitly, set USE_MOCK_REDIS=true
+if (process.env.NODE_ENV === 'test' || process.env.USE_MOCK_REDIS === 'true') {
+    console.log('Using Mock Redis');
     redis = new RedisMock();
+} else {
+    console.log('Using Real Redis (Enable persistence)');
+    redis = new Redis(redisUrl);
 }
 
 redis.on('connect', () => {

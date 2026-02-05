@@ -10,6 +10,12 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+const authController = require('./controllers/authController');
+
+app.post('/signup', authController.signup);
+app.post('/login', authController.login);
+app.get('/me', authController.me);
+
 const server = http.createServer(app);
 
 const io = new Server(server, {

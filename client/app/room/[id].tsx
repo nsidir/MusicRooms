@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions } from 'react-native';
+import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useWebRTC } from '../../systems/webrtc/useWebRTC';
 import { webrtc } from '../../systems/webrtc/WebRTCManager';
@@ -7,6 +7,8 @@ import { clock } from '../../systems/sync/Clock';
 import { useSyncPlayer } from '../../systems/sync/useSyncPlayer';
 import MusicPlayer from '../../components/MusicPlayer';
 import { Ionicons } from '@expo/vector-icons';
+import { registry } from '../../systems/registry/RegistryManager';
+import { socket } from '../../services/socket';
 
 interface RoomState {
     currentVideo: {
@@ -15,6 +17,8 @@ interface RoomState {
         paused: boolean;
     } | null;
     djId: string;
+    ownerId?: string;
+    hostId?: string;
     queue: string[];
 }
 
@@ -23,17 +27,22 @@ export default function Room() {
     const router = useRouter();
 
     // WebRTC Hook
-    const { connected, isHost, chatMessages, sendMessage, lastMessage } = useWebRTC(id as string, username as string);
+    const { connected, chatMessages, sendMessage, lastMessage } = useWebRTC(id as string, username as string);
+
+    // We strictly use roomState for roles. 'isHost' local state is removed/deprecated.
+    const [userId, setUserId] = useState<string | null>(null);
 
     const [roomState, setRoomState] = useState<RoomState>({
         currentVideo: null,
         djId: '',
+        ownerId: '',
         queue: []
     });
 
-    // Determine effective DJ (Host is always DJ in this V1 simplified model, or logic can be added)
-    // For now: Host = DJ.
-    const isDJ = isHost;
+    // Derived Roles
+    // const currentUserId = (socket as any).auth?.userId; // Flaky
+    const isDJ = !!(userId && roomState.djId === userId);
+    const isOwner = !!(userId && roomState.ownerId === userId);
 
     // Local State
     const [videoIdInput, setVideoIdInput] = useState('');
@@ -42,20 +51,83 @@ export default function Room() {
     const scrollViewRef = useRef<ScrollView>(null);
 
     // Sync System Linkage
-    // We need to drive useSyncPlayer with roomState
     const { playerRef, onReady, onChangeState, isReady } = useSyncPlayer(
         roomState.currentVideo,
         isDJ,
         id as string
     );
 
-    // Initial Host Setup
+    // --- Initialization ---
     useEffect(() => {
-        if (isHost) {
-            // Initialize room state
-            setRoomState(prev => ({ ...prev, djId: webrtc.myId }));
-        }
-    }, [isHost]);
+        const setupIdentity = async () => {
+            // Reliable ID fetch
+            const storedId = (socket as any).auth?.userId || await import('@react-native-async-storage/async-storage').then(m => m.default.getItem('userId'));
+            console.log('[Room] My User ID:', storedId);
+            setUserId(storedId);
+
+            // Join Room on Socket
+            if (socket.connected && username) {
+                socket.emit('join_room', { roomId: id, username });
+            } else {
+                socket.on('connect', () => {
+                    socket.emit('join_room', { roomId: id, username });
+                });
+            }
+        };
+        setupIdentity();
+
+        // Listen for Server Room State (Source of Truth)
+        socket.on('room_state', (state: RoomState) => {
+            console.log('[Room] State Update. DJ:', state.djId, 'Owner:', state.ownerId);
+            setRoomState(prev => ({ ...prev, ...state }));
+        });
+
+        socket.on('room_closed', () => {
+            Alert.alert('Room Closed', 'The owner has closed this room.');
+            router.replace('/');
+        });
+
+        // REMOVED 'role_update' listener. We rely on room_state.
+
+        // Listen for DJ Requests (as Host)
+        socket.on('dj_request', ({ requesterId }) => {
+            Alert.alert(
+                'DJ Request',
+                'A user wants to be the DJ.',
+                [
+                    { text: 'Deny', onPress: () => socket.emit('deny_dj', { targetSocketId: requesterId, roomId: id }), style: 'cancel' },
+                    { text: 'Approve', onPress: () => socket.emit('approve_dj', { targetSocketId: requesterId, roomId: id }) }
+                ]
+            );
+        });
+
+        socket.on('dj_denied', () => {
+            Alert.alert('Request Denied', 'The host denied your request to be DJ.');
+        });
+
+        return () => {
+            socket.off('role_update');
+            socket.off('dj_request');
+            socket.off('dj_denied');
+            socket.off('room_closed');
+        };
+    }, []);
+
+    const handleDeleteRoom = () => {
+        Alert.alert(
+            'Delete Room',
+            'Are you sure you want to close this room? Everyone will be disconnected.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Delete', style: 'destructive', onPress: () => socket.emit('delete_room', { roomId: id }) }
+            ]
+        );
+    };
+
+    const handleRequestDj = () => {
+        socket.emit('request_dj', { roomId: id });
+        Alert.alert('Request Sent', 'Waiting for host approval...');
+    };
 
     // Message Handling (Queue, Video Updates)
     useEffect(() => {
@@ -64,21 +136,18 @@ export default function Room() {
         const { type, payload, senderId } = lastMessage;
 
         if (type === 'video_update') {
-            setRoomState(prev => ({
-                ...prev,
-                currentVideo: payload
-            }));
+            setRoomState(prev => ({ ...prev, currentVideo: payload }));
         } else if (type === 'queue_update') {
-            setRoomState(prev => ({
-                ...prev,
-                queue: payload
-            }));
+            setRoomState(prev => ({ ...prev, queue: payload }));
         }
+        // 'room_state' is handled via socket.on, not WebRTC messages.
+
         else if (type === 'request_dj') {
-            // Handled by Host logic if we add DJ passing.
+            // Handled by Host logic via socket now
         }
+
         // Host Logic: Sync new user
-        else if (isHost && type === 'intro') {
+        else if (isDJ && type === 'intro') {
             console.log('[Room] New user joined:', senderId, 'Syncing state...');
             if (roomState.currentVideo) {
                 webrtc.sendToPeer(senderId, 'video_update', roomState.currentVideo);
@@ -88,12 +157,11 @@ export default function Room() {
             }
         }
 
-    }, [lastMessage]);
+    }, [lastMessage, isDJ]); // Added isDJ dep
 
     // Host Logic: Broadcast State Changes
-    // When Host changes video, we broadcast 'video_update'
     const broadcastVideoState = (newState: any) => {
-        if (isHost) {
+        if (isDJ) {
             setRoomState(prev => {
                 const updated = { ...prev, currentVideo: newState };
                 webrtc.broadcast('video_update', updated.currentVideo);
@@ -148,6 +216,14 @@ export default function Room() {
                             </Text>
                         </Text>
                     </View>
+                    {!isDJ && connected && (
+                        <TouchableOpacity
+                            onPress={handleRequestDj}
+                            className="bg-gray-800 px-3 py-1 rounded-full border border-gray-600"
+                        >
+                            <Text className="text-xs text-gray-300">Request DJ</Text>
+                        </TouchableOpacity>
+                    )}
                 </View>
 
                 {roomState.currentVideo ? (
@@ -224,15 +300,26 @@ export default function Room() {
                         <Text className="text-white text-xl font-bold">Room: {id}</Text>
                         <View className="flex-row items-center">
                             <View className={`w-2 h-2 rounded-full mr-2 ${connected ? 'bg-green-500' : 'bg-red-500'}`} />
-                            <Text className="text-gray-400 text-xs">{connected ? (isHost ? 'Host Mode' : 'Client Mode') : 'Connecting...'}</Text>
+                            <Text className="text-gray-400 text-xs">{connected ? (isDJ ? 'Host Mode' : 'Client Mode') : 'Connecting...'}</Text>
                         </View>
                     </View>
-                    <TouchableOpacity
-                        className="bg-surface px-4 py-2 rounded-full border border-gray-700"
-                        onPress={() => router.replace('/')}
-                    >
-                        <Text className="text-white font-bold text-xs">Leave</Text>
-                    </TouchableOpacity>
+                    <View className="flex-row gap-2">
+                        {/* Owner Controls */}
+                        {isOwner && (
+                            <TouchableOpacity
+                                className="bg-rose-600 px-4 py-2 rounded-full border border-rose-400"
+                                onPress={handleDeleteRoom}
+                            >
+                                <Text className="text-white font-bold text-xs">Close Room</Text>
+                            </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                            className="bg-surface px-4 py-2 rounded-full border border-gray-700"
+                            onPress={() => router.replace('/')}
+                        >
+                            <Text className="text-white font-bold text-xs">Leave</Text>
+                        </TouchableOpacity>
+                    </View>
                 </View>
 
                 <Wrapper {...(wrapperProps as any)}>
