@@ -1,7 +1,7 @@
 const {
     handleCreateRoom,
-    handleDeleteRoom,
     handleGetRooms,
+    handleDeleteRoom,
     handleJoinRoom,
     handleLeaveRoom,
     handleDisconnect,
@@ -9,8 +9,13 @@ const {
     handleApproveDj,
     handleDenyDj,
     handlePlayVideo,
-    handleAddToQueue,
+    handlePauseVideo,
+    handleResumeVideo,
+    handleSeekVideo,
     handleVideoEnded,
+    handlePlayNext,
+    handleAddToQueue,
+    handleRemoveFromQueue,
     handleSendMessage
 } = require('./controllers/roomController');
 
@@ -20,7 +25,7 @@ const setupSocket = (io) => {
     io.on('connection', async (socket) => {
         // --- AUTHENTICATION ---
         let user = null;
-        const authData = socket.handshake.auth;
+        const authData = socket.handshake.auth || {};
 
         // 1. Try to restore session
         if (authData.token && authData.userId) {
@@ -33,26 +38,23 @@ const setupSocket = (io) => {
 
         // 2. Create new if needed
         if (!user) {
-            const username = authData.username || socket.handshake.query.username;
+            const username = authData.username || socket.handshake.query.username
+                || `User-${socket.id.substring(0, 4)}`;
 
-            // If no username provided at all, generate one
-            if (!username) {
-                const generatedName = `User-${socket.id.substr(0, 4)}`;
-                user = await createUser(generatedName).catch(e => {
-                    // Should not happen for auto-generated unless super unlucky collision
-                    return createUser(generatedName + '-' + Math.floor(Math.random() * 1000));
-                });
-            } else {
-                try {
-                    user = await createUser(username);
-                    console.log(`[Server] Created new user ${user.username} (${user.userId})`);
-                } catch (e) {
-                    console.log(`[Server] Auth Failed: ${e.message}`);
-                    socket.emit('auth_error', { message: e.message });
-                    socket.disconnect();
-                    return;
-                }
+            user = await createUser(username).catch(() => null);
+
+            // Guest name collision: suffix a number instead of rejecting the connection
+            for (let i = 0; i < 5 && !user; i++) {
+                const candidate = `${username}${Math.floor(100 + Math.random() * 900)}`;
+                user = await createUser(candidate).catch(() => null);
             }
+
+            if (!user) {
+                socket.emit('auth_error', { message: 'Could not create a user session' });
+                socket.disconnect();
+                return;
+            }
+            console.log(`[Server] Created new user ${user.username} (${user.userId})`);
         }
 
         // 3. Update Mappings
@@ -72,9 +74,12 @@ const setupSocket = (io) => {
         // 6. Join Personal User Room (for directed messaging to userId)
         socket.join(user.userId);
 
-        // --- Role Restoration Logic (Optional but good) --- 
-        // If they disconnected briefly, roomService might still have them? 
-        // We will handle this in 'join_room' mostly.
+        // --- Time Sync (client clock calibration) ---
+        socket.on('sync_time', (_data, callback) => {
+            if (typeof callback === 'function') {
+                callback({ serverTime: Date.now() });
+            }
+        });
 
         // --- Registry ---
         socket.on('register_room', (data) => handleCreateRoom(io, socket, data));
@@ -85,7 +90,7 @@ const setupSocket = (io) => {
         socket.on('join_room', (data) => handleJoinRoom(io, socket, data));
         socket.on('leave_room', (data) => handleLeaveRoom(io, socket, data));
 
-        // Use 'disconnecting' to access socket.rooms before they are left
+        // 'disconnecting' fires while socket.rooms is still populated
         socket.on('disconnecting', () => handleDisconnect(io, socket));
 
         // --- DJ / Host Logic ---
@@ -93,11 +98,19 @@ const setupSocket = (io) => {
         socket.on('approve_dj', (data) => handleApproveDj(io, socket, data));
         socket.on('deny_dj', (data) => handleDenyDj(io, socket, data));
 
-        // --- Media / Chat ---
-        // Note: These also persist state to Redis
+        // --- Playback (validated server-side: DJ only) ---
         socket.on('play_video', (data) => handlePlayVideo(io, socket, data));
-        socket.on('add_to_queue', (data) => handleAddToQueue(io, socket, data));
+        socket.on('pause_video', (data) => handlePauseVideo(io, socket, data));
+        socket.on('resume_video', (data) => handleResumeVideo(io, socket, data));
+        socket.on('seek_video', (data) => handleSeekVideo(io, socket, data));
         socket.on('video_ended', (data) => handleVideoEnded(io, socket, data));
+        socket.on('play_next', (data) => handlePlayNext(io, socket, data));
+
+        // --- Queue ---
+        socket.on('add_to_queue', (data) => handleAddToQueue(io, socket, data));
+        socket.on('remove_from_queue', (data) => handleRemoveFromQueue(io, socket, data));
+
+        // --- Chat ---
         socket.on('message', (data) => handleSendMessage(io, socket, data));
     });
 };

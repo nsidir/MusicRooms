@@ -2,12 +2,25 @@ const redis = require('../redisClient');
 
 const ROOM_TTL = 3600 * 24; // 24 hours
 
+/*
+ * Video state model:
+ *   currentVideo: {
+ *     videoId: string,
+ *     title: string,
+ *     position: number,   // seconds into the video at the moment `startedAt` was stamped
+ *     startedAt: number,  // server time (ms) when `position` was measured
+ *     paused: boolean
+ *   }
+ * Expected playhead = paused ? position : position + (serverNow - startedAt) / 1000
+ */
+
 const getRoom = async (roomId) => {
     const data = await redis.get(`room:${roomId}`);
     return data ? JSON.parse(data) : null;
 };
 
 const saveRoom = async (roomId, roomData) => {
+    roomData.updatedAt = Date.now();
     await redis.set(`room:${roomId}`, JSON.stringify(roomData), 'EX', ROOM_TTL);
 };
 
@@ -22,7 +35,28 @@ const getAllRooms = async () => {
     return rooms;
 };
 
+// Fetch a human-readable title without an API key via YouTube oEmbed.
+const fetchVideoTitle = async (videoId) => {
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch(
+            `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`,
+            { signal: controller.signal }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        const data = await res.json();
+        return data.title || null;
+    } catch (e) {
+        return null;
+    }
+};
+
 const createRoom = async (roomId, hostId, name, style) => {
+    const existing = await getRoom(roomId);
+    if (existing) return existing;
+
     const room = {
         id: roomId,
         roomId: roomId,
@@ -35,7 +69,8 @@ const createRoom = async (roomId, hostId, name, style) => {
         djId: hostId,    // Current DJ (can change)
 
         users: [hostId],
-        queue: [],
+        usernames: {},   // userId -> display name (presence only)
+        queue: [],       // [{ videoId, title }]
         currentVideo: null,
         isPlaying: false,
         updatedAt: Date.now()
@@ -49,107 +84,68 @@ const deleteRoom = async (roomId, userId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    // Strict Ownership Check
     if (room.ownerId !== userId) {
-        // We could return null or throw. Let's return null to signify failure or handle in controller.
-        // Actually, returning a specific object helps.
         return { error: 'Unauthorized' };
     }
 
-    // Delete from Redis
     await redis.del(`room:${roomId}`);
     await redis.srem('active_rooms', roomId);
 
     return { roomId, deleted: true };
 };
 
-const joinRoom = async (roomId, userId) => {
+const joinRoom = async (roomId, userId, username) => {
     let room = await getRoom(roomId);
     if (!room) {
-        // If room doesn't exist, create it auto? 
-        // For Persistent rooms, usually expect creation first.
-        // But for backward compatibility/simplicity:
-        return await createRoom(roomId, userId, roomId, 'default');
+        // Deep-link into a non-existent room: create it on the fly
+        room = await createRoom(roomId, userId, roomId, 'default');
     }
     if (!room.users.includes(userId)) {
         room.users.push(userId);
-
-        // If room was empty, first joiner becomes host?
-        // Logic currently sets host on creation.
-        // If host left, hostId might be null.
-        if (!room.hostId) {
-            room.hostId = userId;
-            room.djId = userId;
-        }
-
-        await saveRoom(roomId, room);
     }
-    return room;
-};
-
-const leaveRoom = async (roomId, userId) => {
-    const room = await getRoom(roomId);
-    if (!room) return null;
-
-    room.users = room.users.filter(id => id !== userId);
-
-    if (room.users.length === 0) {
-        // If owner leaves, do we delete? 
-        // Plan says: "Only the owner can explicitly DELETE".
-        // So we Persist empty room?
-        // But if empty, it consumes memory. 
-        // Let's keep existing logic: Empty room persists (for now) but clear roles.
-        room.hostId = null;
-        room.djId = null;
-
-        // Optionally: if no owner is present, maybe start a TTL?
-        // sticking to simple: persist.
-    } else {
-        // 1. Handle Host Reassignment (Admin/Mod role)
-        if (room.hostId === userId) {
-            // Assign to Owner if present
-            if (room.users.includes(room.ownerId)) {
-                room.hostId = room.ownerId;
-            } else {
-                // Otherwise oldest user (first in array usually)
-                room.hostId = room.users[0];
-            }
-        }
-
-        // 2. Handle DJ Reassignment
-        if (room.djId === userId) {
-            // "If DJ leaves, the role transfers to the owner (if present) or the new Host"
-            if (room.users.includes(room.ownerId)) {
-                room.djId = room.ownerId;
-            } else {
-                room.djId = room.hostId; // The (possibly new) host
-            }
-        }
+    if (username) {
+        room.usernames = room.usernames || {};
+        room.usernames[userId] = username;
     }
-
+    if (!room.hostId) {
+        room.hostId = userId;
+    }
+    if (!room.djId) {
+        room.djId = room.hostId;
+    }
     await saveRoom(roomId, room);
     return room;
 };
 
-const updateRoomState = async (roomId, updates) => {
+// Reconcile persisted room with the set of actually-connected users, and
+// make sure host/DJ are valid members.
+const syncRoomState = async (roomId, activeUsers) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    const updatedRoom = { ...room, ...updates, updatedAt: Date.now() };
-    await saveRoom(roomId, updatedRoom);
-    return updatedRoom;
-};
+    const uniqueActive = [...new Map(activeUsers.map(u => [u.userId, u])).values()];
+    room.users = uniqueActive.map(u => u.userId);
+    room.usernames = {};
+    for (const u of uniqueActive) {
+        room.usernames[u.userId] = u.username;
+    }
 
-const playVideo = async (roomId, videoId) => {
-    const room = await getRoom(roomId);
-    if (!room) return null;
+    // Validate Host
+    if (!room.users.includes(room.hostId)) {
+        if (room.users.includes(room.ownerId)) {
+            room.hostId = room.ownerId;
+        } else {
+            room.hostId = room.users[0] || null;
+        }
+    }
 
-    room.currentVideo = {
-        videoId,
-        startTime: Date.now(),
-        paused: false
-    };
-    room.isPlaying = true;
+    // Validate DJ — must be present in the room
+    if (!room.users.includes(room.djId)) {
+        room.djId = room.hostId || null;
+    }
+    if (room.users.length > 0 && !room.djId) {
+        room.djId = room.hostId || room.users[0];
+    }
 
     await saveRoom(roomId, room);
     return room;
@@ -164,56 +160,89 @@ const setDj = async (roomId, userId) => {
     return room;
 };
 
-const addToQueue = async (roomId, videoId) => {
+// --- Playback ---
+
+const playVideo = async (roomId, videoId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    room.queue.push(videoId);
+    const title = await fetchVideoTitle(videoId);
+    room.currentVideo = {
+        videoId,
+        title: title || videoId,
+        position: 0,
+        startedAt: Date.now(),
+        paused: false
+    };
+    room.isPlaying = true;
+
     await saveRoom(roomId, room);
     return room;
 };
 
-const syncRoomState = async (roomId, activeUserIds) => {
+const pauseVideo = async (roomId, position) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.currentVideo) return null;
+
+    room.currentVideo = {
+        ...room.currentVideo,
+        position: typeof position === 'number' ? position : room.currentVideo.position,
+        startedAt: Date.now(),
+        paused: true
+    };
+    room.isPlaying = false;
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+const resumeVideo = async (roomId, position) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.currentVideo) return null;
+
+    room.currentVideo = {
+        ...room.currentVideo,
+        position: typeof position === 'number' ? position : room.currentVideo.position,
+        startedAt: Date.now(),
+        paused: false
+    };
+    room.isPlaying = true;
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+const seekVideo = async (roomId, position) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.currentVideo || typeof position !== 'number') return null;
+
+    room.currentVideo = {
+        ...room.currentVideo,
+        position: Math.max(0, position),
+        startedAt: Date.now()
+    };
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+// --- Queue ---
+
+const addToQueue = async (roomId, videoId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    // 1. Sync Users
-    // Ensure we only keep users who are actually connected (passed in activeUserIds)
-    // We also likely want to keep the Owner in the list? 
-    // Actually no, if Owner is offline, they shouldn't be in the 'users' list (presence), 
-    // but they remain 'ownerId' (permissions).
-    const uniqueActive = [...new Set(activeUserIds)];
-    room.users = uniqueActive;
+    const title = await fetchVideoTitle(videoId);
+    room.queue.push({ videoId, title: title || videoId });
+    await saveRoom(roomId, room);
+    return room;
+};
 
-    // 2. Validate Host
-    if (!room.users.includes(room.hostId)) {
-        // Host is gone. Reassign.
-        if (room.users.includes(room.ownerId)) {
-            room.hostId = room.ownerId;
-        } else if (room.users.length > 0) {
-            room.hostId = room.users[0]; // Oldest/First
-        } else {
-            room.hostId = null;
-        }
-    }
+const removeFromQueue = async (roomId, index) => {
+    const room = await getRoom(roomId);
+    if (!room || typeof index !== 'number' || index < 0 || index >= room.queue.length) return null;
 
-    // 3. Validate DJ
-    // "Guardrail: DJ must be one of the users currently in the room"
-    if (!room.users.includes(room.djId)) {
-        // DJ is gone. Reassign.
-        // Logic: Transfer to Host (who we just validated)
-        if (room.hostId) {
-            room.djId = room.hostId;
-        } else {
-            room.djId = null;
-        }
-    }
-
-    // 4. Fallback: If room has users but no DJ, assign one (Host)
-    if (room.users.length > 0 && !room.djId) {
-        room.djId = room.hostId || room.users[0];
-    }
-
+    room.queue.splice(index, 1);
     await saveRoom(roomId, room);
     return room;
 };
@@ -223,10 +252,15 @@ const playNext = async (roomId) => {
     if (!room) return null;
 
     if (room.queue.length > 0) {
-        const nextVideoId = room.queue.shift(); // Remove first item
+        const next = room.queue.shift();
+        // Old rooms may have plain-string queue entries
+        const videoId = typeof next === 'string' ? next : next.videoId;
+        const title = typeof next === 'string' ? next : next.title;
         room.currentVideo = {
-            videoId: nextVideoId,
-            startTime: Date.now(),
+            videoId,
+            title: title || videoId,
+            position: 0,
+            startedAt: Date.now(),
             paused: false
         };
         room.isPlaying = true;
@@ -246,11 +280,13 @@ module.exports = {
     createRoom,
     deleteRoom,
     joinRoom,
-    leaveRoom,
-    updateRoomState,
-    playVideo,
+    syncRoomState,
     setDj,
+    playVideo,
+    pauseVideo,
+    resumeVideo,
+    seekVideo,
     addToQueue,
-    playNext,
-    syncRoomState
+    removeFromQueue,
+    playNext
 };

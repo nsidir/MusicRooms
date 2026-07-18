@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '../../services/api';
+import { initializeSocket } from '../../services/socket';
 
 export default function SignupScreen() {
     const [username, setUsername] = useState('');
@@ -22,6 +23,9 @@ export default function SignupScreen() {
             await AsyncStorage.setItem('authToken', user.token);
             await AsyncStorage.setItem('userId', user.userId);
             await AsyncStorage.setItem('username', user.username);
+
+            // Reconnect the socket under the new identity
+            await initializeSocket();
 
             // Navigate Home
             router.replace('/');

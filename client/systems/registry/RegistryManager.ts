@@ -5,7 +5,9 @@ export interface RoomInfo {
     roomId: string;
     name: string;
     style?: string;
-    createdAt: number;
+    users?: string[];
+    usernames?: Record<string, string>;
+    updatedAt?: number;
 }
 
 type RoomListListener = (rooms: RoomInfo[]) => void;

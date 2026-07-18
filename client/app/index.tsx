@@ -40,14 +40,17 @@ export default function HomeScreen() {
         });
 
         // Listen for socket auth success (in case of fresh connect)
-        socket.on('auth_success', ({ username }) => {
+        const onAuthSuccess = ({ username }: { username: string }) => {
             setIsAuthenticated(true);
             setUsername(username);
-        });
+        };
+        socket.on('auth_success', onAuthSuccess);
 
         return () => {
             unsubscribe();
-            socket.off('auth_success');
+            // Remove only our handler — the module-level listener in
+            // services/socket.ts persists credentials and must survive.
+            socket.off('auth_success', onAuthSuccess);
         };
     }, []);
 
@@ -66,15 +69,19 @@ export default function HomeScreen() {
         // Usually assume guest flow or simple reset
     };
 
-    const handleCreateRoom = () => {
+    const handleCreateRoom = async () => {
         if (!username.trim()) return alert('Please enter a username or login');
         if (!roomName.trim()) return alert('Please enter a room name');
+
+        // Make sure we're connected under the right identity (guest name included)
+        await initializeSocket(username.trim());
 
         // Generate random room ID
         const roomId = 'room-' + Math.random().toString(36).substring(7);
 
         // Register/Create Room on Server
         registry.createRoom(roomId, roomName, 'default');
+        setRoomName('');
 
         // Navigate
         router.push({
@@ -83,8 +90,9 @@ export default function HomeScreen() {
         });
     };
 
-    const handleJoinRoom = (roomId: string) => {
+    const handleJoinRoom = async (roomId: string) => {
         if (!username.trim()) return alert('Please enter a username or login');
+        await initializeSocket(username.trim());
         router.push({
             pathname: "/room/[id]",
             params: { id: roomId, username }
@@ -98,7 +106,10 @@ export default function HomeScreen() {
         >
             <View>
                 <Text className="text-white font-bold text-lg">{item.name}</Text>
-                <Text className="text-gray-500 text-xs">ID: {item.roomId.substring(0, 6)}... | Style: {item.style || 'Default'}</Text>
+                <View className="flex-row items-center mt-0.5">
+                    <Ionicons name="people" size={12} color="#9CA3AF" />
+                    <Text className="text-gray-400 text-xs ml-1">{item.users?.length || 0} listening</Text>
+                </View>
             </View>
             <View className="bg-primary/20 px-3 py-1 rounded-full">
                 <Text className="text-primary text-xs font-bold">Join</Text>
@@ -168,7 +179,7 @@ export default function HomeScreen() {
                     </View>
                     {!isAuthenticated && !username && (
                         <Text className="text-gray-500 text-xs mt-2 ml-1">
-                            * You can enter a guest nickname below if you don't want to login.
+                            * You can enter a guest nickname below if you don&apos;t want to login.
                         </Text>
                     )}
                 </View>

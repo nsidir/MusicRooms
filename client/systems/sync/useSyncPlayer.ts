@@ -1,82 +1,141 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { YoutubeIframeRef } from 'react-native-youtube-iframe';
 import { SyncManager, RoomVideoState } from './SyncManager';
 import { socket } from '../../services/socket';
 
+/**
+ * Keeps the local YouTube player in lock-step with the room's video state.
+ *
+ * - DJ: their player IS the truth. We watch it and broadcast pause / resume /
+ *   seek / ended to the server. No drift correction is applied to the DJ.
+ * - Listener: the server state is the truth. We correct drift by seeking, and
+ *   play/pause is enforced by the player components (prop on native,
+ *   imperative calls on web).
+ *
+ * Note: both YouTube player libs fire onReady once per player *instance*, not
+ * per video — changing videoId reuses the instance. So `isReady` is never
+ * reset on track change; alignment on track change is handled by the effect
+ * keyed on the video state below.
+ */
 export const useSyncPlayer = (
-    roomState: RoomVideoState | null,
+    videoState: RoomVideoState | null,
     isDJ: boolean,
     roomId: string
 ) => {
-    const playerRef = useRef<YoutubeIframeRef>(null);
+    const playerRef = useRef<any>(null);
     const [isReady, setIsReady] = useState(false);
 
-    // Track interval ID to clear on unmount
-    const syncIntervalRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Latest values for use inside intervals/callbacks without re-subscribing
+    const stateRef = useRef(videoState);
+    stateRef.current = videoState;
+    const isDJRef = useRef(isDJ);
+    isDJRef.current = isDJ;
 
-    // Initial Seek (when video changes)
+    // Set when a player instance becomes ready; the DJ holds off broadcasting
+    // seeks right after (their player is still aligning, not being scrubbed).
+    const readyAtRef = useRef(0);
+
+    // Listener alignment: jump to the authoritative playhead whenever the
+    // track or the stamped position changes.
     useEffect(() => {
-        // Reset ready state when videoId changes
-        setIsReady(false);
-    }, [roomState?.videoId]);
+        if (!videoState || !isReady || !playerRef.current) return;
+        if (isDJ) return; // the DJ's playhead is the source of truth
 
+        const expected = SyncManager.getExpectedTime(videoState);
+        playerRef.current.seekTo(expected, true);
+    }, [videoState?.videoId, videoState?.position, videoState?.startedAt, isReady, isDJ]);
+
+    // Listener drift-correction loop
     useEffect(() => {
-        if (roomState && isReady && playerRef.current) {
-            const expected = SyncManager.getExpectedTime(roomState);
-            // Force seek on video change
-            playerRef.current.seekTo(expected, true);
-        }
-    }, [roomState?.videoId, isReady]);
+        if (!videoState || !isReady || isDJ) return;
 
-    // High-frequency Sync Loop
-    useEffect(() => {
-        if (!roomState || !isReady) return;
-
-        syncIntervalRef.current = setInterval(async () => {
-            if (!playerRef.current) return;
+        const interval = setInterval(async () => {
+            const state = stateRef.current;
+            if (!playerRef.current || !state || state.paused) return;
 
             try {
-                // Get player status
-                // Note: getCurrentTime is async.
                 const currentTime = await playerRef.current.getCurrentTime();
+                const drift = SyncManager.getDrift(state, currentTime);
 
-                // We assume player is playing if roomState says so + we are ready.
-                // But better to check actual player state if possible? 
-                // YouTube Iframe doesn't give sync "isPlaying" easily without event listeners.
-                // We'll trust our derived state for now and let the loop correct it.
-
-                const action = SyncManager.getAction(
-                    roomState,
-                    currentTime,
-                    !roomState.paused // Assuming if room is playing, we should be playing
-                );
-
-                if (action.type === 'SEEK' && typeof action.payload === 'number') {
-                    playerRef.current.seekTo(action.payload, true);
+                if (Math.abs(drift) > SyncManager.TOLERANCE) {
+                    console.log(`[Sync] Drift ${drift.toFixed(2)}s — correcting`);
+                    playerRef.current.seekTo(SyncManager.getExpectedTime(state), true);
                 }
-
-                // NOTE: 'PLAY' and 'PAUSE' might be redundant if we just pass `play={!roomState.paused}` prop to component.
-                // React props are usually better for Play/Pause state than imperative commands.
-                // We will rely on Props for Play/Pause, and this loop ONLY for SEEK (Drift).
-
             } catch (e) {
-                // Ignore errors (player might be loading)
+                // Player mid-load; try again next tick
             }
-        }, 1000); // Check every second
+        }, 1000);
 
-        return () => {
-            if (syncIntervalRef.current) clearInterval(syncIntervalRef.current);
-        };
-    }, [roomState, isReady]);
+        return () => clearInterval(interval);
+    }, [videoState?.videoId, isReady, isDJ]);
 
-    const onReady = useCallback(() => setIsReady(true), []);
+    // DJ seek-detection loop: if the DJ scrubs the timeline, the playhead
+    // diverges from what the room expects — broadcast the new position.
+    useEffect(() => {
+        if (!videoState || !isReady || !isDJ) return;
 
-    const onChangeState = useCallback((state: string) => {
-        if (state === 'ended' && isDJ) {
-            console.log('[useSyncPlayer] Video Ended. Emitting video_ended.');
-            socket.emit('video_ended', { roomId });
+        const interval = setInterval(async () => {
+            const state = stateRef.current;
+            if (!playerRef.current || !state || state.paused) return;
+            // Grace period after (re)mount: the player is still catching up
+            if (Date.now() - readyAtRef.current < 3000) return;
+
+            try {
+                const currentTime = await playerRef.current.getCurrentTime();
+                const drift = SyncManager.getDrift(state, currentTime);
+
+                if (Math.abs(drift) > 2.5) {
+                    console.log(`[Sync] DJ seeked (${drift.toFixed(2)}s) — broadcasting`);
+                    socket.emit('seek_video', { roomId, position: currentTime });
+                }
+            } catch (e) {
+                // ignore
+            }
+        }, 1000);
+
+        return () => clearInterval(interval);
+    }, [videoState?.videoId, isReady, isDJ, roomId]);
+
+    // Fires once per player instance (initial mount and role-change remounts).
+    // Align to the room immediately — this is what puts a freshly-promoted DJ
+    // at the right spot instead of 0:00.
+    const onReady = useCallback(() => {
+        setIsReady(true);
+        readyAtRef.current = Date.now();
+
+        const state = stateRef.current;
+        if (state && playerRef.current) {
+            try {
+                playerRef.current.seekTo(SyncManager.getExpectedTime(state), true);
+            } catch (e) {
+                // ignore
+            }
         }
-    }, [isDJ, roomId]);
+    }, []);
+
+    // Player state transitions. On the DJ these drive the room.
+    const onChangeState = useCallback(async (state: string) => {
+        if (!isDJRef.current) return;
+        const room = stateRef.current;
+
+        if (state === 'ended') {
+            socket.emit('video_ended', { roomId });
+            return;
+        }
+
+        if (!room) return;
+
+        try {
+            if (state === 'paused' && !room.paused) {
+                const position = await playerRef.current?.getCurrentTime?.() ?? room.position;
+                socket.emit('pause_video', { roomId, position });
+            } else if (state === 'playing' && room.paused) {
+                const position = await playerRef.current?.getCurrentTime?.() ?? room.position;
+                socket.emit('resume_video', { roomId, position });
+            }
+        } catch (e) {
+            // ignore
+        }
+    }, [roomId]);
 
     return {
         playerRef,

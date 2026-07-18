@@ -1,31 +1,50 @@
-const { joinRoom, leaveRoom, createRoom, getAllRooms, setDj } = require('../services/roomService');
+const {
+    getRoom,
+    getAllRooms,
+    createRoom,
+    deleteRoom,
+    joinRoom,
+    syncRoomState,
+    setDj,
+    playVideo,
+    pauseVideo,
+    resumeVideo,
+    seekVideo,
+    addToQueue,
+    removeFromQueue,
+    playNext
+} = require('../services/roomService');
 
-// Helper to enforce valid state based on real connections
-const sanitizeRoom = async (io, roomId) => {
-    const { syncRoomState } = require('../services/roomService');
-
-    // Get real active sockets in this room
+// Reconcile the persisted room with the sockets actually connected to it.
+// `excludeSocketId` lets us drop a socket that is mid-disconnect (still listed
+// in io rooms during the 'disconnecting' event).
+const sanitizeRoom = async (io, roomId, excludeSocketId = null) => {
     const sockets = await io.in(roomId).fetchSockets();
-    const activeUserIds = sockets.map(s => s.userId).filter(id => !!id);
+    const activeUsers = sockets
+        .filter(s => s.id !== excludeSocketId && s.userId)
+        .map(s => ({ userId: s.userId, username: s.user?.username || 'User' }));
 
-    // Sync Redis state to match Reality
-    return await syncRoomState(roomId, activeUserIds);
+    return await syncRoomState(roomId, activeUsers);
 };
 
-const handleCreateRoom = async (io, socket, { roomId, name, style }) => {
-    // Create explicitly
-    const room = await createRoom(roomId, socket.userId, name, style);
-    console.log(`[Controller] Created room: ${roomId} (Host: ${socket.userId})`);
-
-    // Auto-join
-    socket.join(roomId);
-
-    // Broadcast list update
+const broadcastRoomList = async (io) => {
     const rooms = await getAllRooms();
     io.emit('room_list_update', rooms);
+};
 
-    // Sanitize immediately to establish correct Host/DJ state
+const systemMessage = (io, roomId, text) => {
+    io.to(roomId).emit('message', { system: true, text, timestamp: Date.now() });
+};
+
+// --- Registry ---
+
+const handleCreateRoom = async (io, socket, { roomId, name, style }) => {
+    await createRoom(roomId, socket.userId, name, style);
+    console.log(`[Controller] Created room: ${roomId} (Owner: ${socket.userId})`);
+
+    socket.join(roomId);
     await sanitizeRoom(io, roomId);
+    await broadcastRoomList(io);
 };
 
 const handleGetRooms = async (io, socket) => {
@@ -33,200 +52,206 @@ const handleGetRooms = async (io, socket) => {
     socket.emit('room_list_update', rooms);
 };
 
-const handleJoinRoom = async (io, socket, { roomId, username }) => {
-    socket.join(roomId);
-
-    // Join via service (handles host auto-assignment if empty)
-    // const room = await joinRoom(roomId, socket.userId); 
-    // ^ We prefer to use sanitizeRoom immediately to ensure "Join" cleans up any ghosts
-
-    // 1. First ensure user is in the list (joinRoom logic)
-    await joinRoom(roomId, socket.userId);
-
-    // 2. Then Sanitize (Prune ghosts, validate Roles)
-    const room = await sanitizeRoom(io, roomId);
-
-    console.log(`User ${username} (${socket.userId}) joined room ${roomId}`);
-
-    // Notify room
-    io.to(roomId).emit('message', { system: true, text: `${username} joined the room` });
-
-    // Send state
-    io.to(roomId).emit('room_state', room);
-
-    // Notify User of Role
-    const isHost = (room.hostId === socket.userId);
-    // Notify all user tabs
-    io.to(socket.userId).emit('role_update', { isHost });
-};
-
-const handleLeaveRoom = async (io, socket, { roomId }) => {
-    socket.leave(roomId);
-
-    // Explicit leave removes user from room persistence
-    const room = await leaveRoom(roomId, socket.userId);
-
-    if (room) {
-        io.to(roomId).emit('message', { system: true, text: `A user left.` });
-        io.to(roomId).emit('room_state', room);
-    }
-
-    // Broadcast Registry Update (user count changed? or just if room removed?)
-    // If we track user count in list, we should broadcast.
-    // For now, minimal broadcast.
-};
-
-const handleDisconnect = async (io, socket) => {
-    const { leaveRoom } = require('../services/roomService');
-
-    // Iterate all rooms this socket is in
-    for (const roomId of socket.rooms) {
-        // Skip default room (socket.id) and user personal room (userId)
-        // We can assume rooms named "room-..." or just try leaving all that are not the socket id
-        if (roomId === socket.id || roomId === socket.userId) continue;
-
-        console.log(`[Controller] User ${socket.userId} disconnecting from ${roomId}`);
-
-        const room = await leaveRoom(roomId, socket.userId);
-
-        if (room) {
-            io.to(roomId).emit('message', { system: true, text: `A user left.` });
-            io.to(roomId).emit('room_state', room);
-
-            // If host changed
-            io.to(roomId).emit('new_host_assigned', { hostId: room.hostId });
-
-            // Notify new host
-            if (room.hostId) {
-                io.to(room.hostId).emit('role_update', { isHost: true });
-            }
-        }
-    }
-};
-
 const handleDeleteRoom = async (io, socket, { roomId }) => {
-    const { deleteRoom } = require('../services/roomService');
     const result = await deleteRoom(roomId, socket.userId);
 
     if (result && result.deleted) {
         console.log(`[Controller] Room ${roomId} deleted by ${socket.userId}`);
 
-        // Notify everyone inside
-        io.to(roomId).emit('message', { system: true, text: 'This room has been closed by the owner.' });
-        io.to(roomId).emit('room_closed'); // Client should perform navigation
+        io.to(roomId).emit('room_closed');
 
-        // Force everyone to leave (clean up sockets)
         const sockets = await io.in(roomId).fetchSockets();
         sockets.forEach(s => s.leave(roomId));
 
-        // Broadcast list update
-        const { getAllRooms } = require('../services/roomService');
-        const rooms = await getAllRooms();
-        io.emit('room_list_update', rooms);
+        await broadcastRoomList(io);
     } else {
-        socket.emit('error', { message: 'Failed to delete room. You may not be the owner.' });
+        socket.emit('error_message', { message: 'Failed to delete room. You may not be the owner.' });
+    }
+};
+
+// --- Room membership ---
+
+const handleJoinRoom = async (io, socket, { roomId }) => {
+    socket.join(roomId);
+
+    const username = socket.user?.username || 'User';
+
+    await joinRoom(roomId, socket.userId, username);
+    const room = await sanitizeRoom(io, roomId);
+
+    console.log(`[Controller] ${username} (${socket.userId}) joined room ${roomId}`);
+
+    systemMessage(io, roomId, `${username} joined the room`);
+    io.to(roomId).emit('room_state', room);
+    await broadcastRoomList(io);
+};
+
+const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
+    const room = await sanitizeRoom(io, roomId, excludeSocketId);
+    if (!room) return;
+
+    const username = socket.user?.username || 'A user';
+    systemMessage(io, roomId, `${username} left the room`);
+    io.to(roomId).emit('room_state', room);
+    await broadcastRoomList(io);
+};
+
+const handleLeaveRoom = async (io, socket, { roomId }) => {
+    socket.leave(roomId);
+    await removeUserFromRoom(io, socket, roomId, socket.id);
+};
+
+const handleDisconnect = async (io, socket) => {
+    for (const roomId of socket.rooms) {
+        if (roomId === socket.id || roomId === socket.userId) continue;
+        console.log(`[Controller] ${socket.userId} disconnecting from ${roomId}`);
+        await removeUserFromRoom(io, socket, roomId, socket.id);
     }
 };
 
 // --- DJ Request Flow ---
 
 const handleRequestDj = async (io, socket, { roomId }) => {
-    console.log(`[Controller] DJ Request from ${socket.userId} for room ${roomId}`);
-    // 1. Get Room (Sanitized)
-    // We sanitize here to ensure 'djId' is valid before we try to message them
     const room = await sanitizeRoom(io, roomId);
+    if (!room) return;
 
-    if (!room) {
-        console.log(`[Controller] Room ${roomId} not found during DJ request`);
-        return;
-    }
-
-    console.log(`[Controller] Current DJ for room ${roomId}: ${room.djId}`);
-
-    if (room.djId) {
-        // Seat taken. Ask current DJ.
-        if (room.djId === socket.userId) {
-            console.log('[Controller] Request ignored: User is already DJ');
-            return;
-        }
-
-        // Send to DJ's personal room (userId)
-        console.log(`[Controller] Forwarding request to DJ (${room.djId})`);
-        io.to(room.djId).emit('dj_request', { requesterId: socket.userId });
-    } else {
-        // Seat empty. Auto-approve.
-        console.log('[Controller] Seat empty. Auto-approving new DJ.');
+    if (room.djId && room.djId !== socket.userId) {
+        // Seat taken: ask the current DJ
+        io.to(room.djId).emit('dj_request', {
+            requesterId: socket.userId,
+            requesterName: socket.user?.username || 'A user'
+        });
+    } else if (!room.djId) {
+        // Seat empty: auto-approve
         const newRoom = await setDj(roomId, socket.userId);
-
         io.to(roomId).emit('room_state', newRoom);
-        io.to(roomId).emit('message', { system: true, text: `User took over as DJ.` });
-
-        // Grant DJ controls (via state update)
-        // io.to(socket.userId).emit('role_update', { isHost: true }); // Removed
+        systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now the DJ`);
     }
 };
 
-const handleApproveDj = async (io, socket, { roomId, targetSocketId }) => {
-    const { getRoom, setDj } = require('../services/roomService');
+const handleApproveDj = async (io, socket, { roomId, targetUserId, targetSocketId }) => {
     const room = await getRoom(roomId);
     if (!room) return;
 
-    // Only the current DJ can approve (if seat is taken)
+    // Only the current DJ can hand over the seat
     if (room.djId && room.djId !== socket.userId) return;
 
-    // Set DJ (targetSocketId is actually targetUserId now)
-    const targetUserId = targetSocketId;
-    const newRoom = await setDj(roomId, targetUserId);
+    const targetId = targetUserId || targetSocketId; // legacy field name support
+    if (!room.users.includes(targetId)) return;
+
+    const newRoom = await setDj(roomId, targetId);
+    const targetName = newRoom.usernames?.[targetId] || 'A user';
 
     io.to(roomId).emit('room_state', newRoom);
-    io.to(roomId).emit('message', { system: true, text: `DJ passed to new user!` });
+    systemMessage(io, roomId, `${targetName} is now the DJ`);
 };
 
-const handleDenyDj = async (io, socket, { roomId, targetSocketId }) => {
-    const { getRoom } = require('../services/roomService');
+const handleDenyDj = async (io, socket, { roomId, targetUserId, targetSocketId }) => {
     const room = await getRoom(roomId);
     if (!room) return;
 
-    // Verify Is DJ
     if (room.djId && room.djId !== socket.userId) return;
 
-    // Send to targetUserId
-    io.to(targetSocketId).emit('dj_denied');
+    io.to(targetUserId || targetSocketId).emit('dj_denied');
 };
 
-// --- Existing Media Handlers (Wrapper) ---
-const handlePlayVideo = async (io, socket, data) => {
-    const { playVideo } = require('../services/roomService');
-    const room = await playVideo(data.roomId, data.videoId);
+// --- Playback (DJ only) ---
+
+const requireDj = async (roomId, userId) => {
+    const room = await getRoom(roomId);
+    return room && room.djId === userId;
+};
+
+const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await playVideo(roomId, videoId);
     if (room) {
-        io.to(data.roomId).emit('room_state', room);
-        io.to(data.roomId).emit('message', { system: true, text: `DJ changed track.` });
+        io.to(roomId).emit('room_state', room);
+        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
     }
 };
 
+const handlePauseVideo = async (io, socket, { roomId, position }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
 
+    const room = await pauseVideo(roomId, position);
+    if (room) io.to(roomId).emit('room_state', room);
+};
 
-// Add remaining handlers to avoid breaking
-const { addToQueue, playNext } = require('../services/roomService');
+const handleResumeVideo = async (io, socket, { roomId, position }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
 
-const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
-    const room = await addToQueue(roomId, videoId);
+    const room = await resumeVideo(roomId, position);
+    if (room) io.to(roomId).emit('room_state', room);
+};
+
+const handleSeekVideo = async (io, socket, { roomId, position }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await seekVideo(roomId, position);
     if (room) io.to(roomId).emit('room_state', room);
 };
 
 const handleVideoEnded = async (io, socket, { roomId }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
     const room = await playNext(roomId);
+    if (room) {
+        io.to(roomId).emit('room_state', room);
+        if (room.currentVideo) {
+            systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        }
+    }
+};
+
+const handlePlayNext = async (io, socket, { roomId }) => {
+    // Skip: same as video_ended but explicit
+    await handleVideoEnded(io, socket, { roomId });
+};
+
+// --- Queue (anyone can add, DJ can remove) ---
+
+const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
+    const existing = await getRoom(roomId);
+    if (!existing || !existing.users.includes(socket.userId)) return;
+
+    // If nothing is playing and the DJ queues a song, just play it
+    if (!existing.currentVideo && existing.djId === socket.userId) {
+        return handlePlayVideo(io, socket, { roomId, videoId });
+    }
+
+    const room = await addToQueue(roomId, videoId);
+    if (room) {
+        io.to(roomId).emit('room_state', room);
+        const added = room.queue[room.queue.length - 1];
+        systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued: ${added.title}`);
+    }
+};
+
+const handleRemoveFromQueue = async (io, socket, { roomId, index }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await removeFromQueue(roomId, index);
     if (room) io.to(roomId).emit('room_state', room);
 };
 
+// --- Chat ---
+
 const handleSendMessage = (io, socket, { roomId, text }) => {
-    const username = socket.handshake.auth.username || 'User';
-    io.to(roomId).emit('message', { sender: username, text });
+    if (!text || !text.trim()) return;
+    io.to(roomId).emit('message', {
+        sender: socket.user?.username || 'User',
+        senderId: socket.userId,
+        text: text.trim().slice(0, 500),
+        timestamp: Date.now()
+    });
 };
 
 module.exports = {
     handleCreateRoom,
     handleGetRooms,
+    handleDeleteRoom,
     handleJoinRoom,
     handleLeaveRoom,
     handleDisconnect,
@@ -234,8 +259,12 @@ module.exports = {
     handleApproveDj,
     handleDenyDj,
     handlePlayVideo,
-    handleAddToQueue,
+    handlePauseVideo,
+    handleResumeVideo,
+    handleSeekVideo,
     handleVideoEnded,
-    handleSendMessage,
-    handleDeleteRoom
+    handlePlayNext,
+    handleAddToQueue,
+    handleRemoveFromQueue,
+    handleSendMessage
 };

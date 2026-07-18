@@ -1,236 +1,325 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert } from 'react-native';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { View, Text, SafeAreaView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useWebRTC } from '../../systems/webrtc/useWebRTC';
-import { webrtc } from '../../systems/webrtc/WebRTCManager';
-import { clock } from '../../systems/sync/Clock';
-import { useSyncPlayer } from '../../systems/sync/useSyncPlayer';
-import MusicPlayer from '../../components/MusicPlayer';
 import { Ionicons } from '@expo/vector-icons';
-import { registry } from '../../systems/registry/RegistryManager';
-import { socket } from '../../services/socket';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useSyncPlayer } from '../../systems/sync/useSyncPlayer';
+import { RoomVideoState } from '../../systems/sync/SyncManager';
+import MusicPlayer from '../../components/MusicPlayer';
+import { socket, initializeSocket } from '../../services/socket';
 
-interface RoomState {
-    currentVideo: {
-        videoId: string;
-        startTime: number;
-        paused: boolean;
-    } | null;
-    djId: string;
-    ownerId?: string;
-    hostId?: string;
-    queue: string[];
+interface QueueItem {
+    videoId: string;
+    title: string;
 }
 
+interface RoomState {
+    name?: string;
+    currentVideo: RoomVideoState | null;
+    djId: string | null;
+    ownerId?: string;
+    hostId?: string;
+    users: string[];
+    usernames: Record<string, string>;
+    queue: QueueItem[];
+}
+
+interface ChatMessage {
+    id: string;
+    sender?: string;
+    senderId?: string;
+    system?: boolean;
+    text: string;
+    timestamp: number;
+}
+
+// Cross-platform alert (Alert.alert is a no-op on react-native-web)
+const showAlert = (title: string, message: string) => {
+    if (Platform.OS === 'web') {
+        window.alert(`${title}\n\n${message}`);
+    } else {
+        Alert.alert(title, message);
+    }
+};
+
+// Accepts full URLs, youtu.be links, shorts links, or a bare video ID
+const extractVideoId = (input: string): string | null => {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+
+    const patterns = [
+        /(?:youtube\.com\/watch\?.*v=)([\w-]{11})/,
+        /(?:youtu\.be\/)([\w-]{11})/,
+        /(?:youtube\.com\/shorts\/)([\w-]{11})/,
+        /(?:youtube\.com\/embed\/)([\w-]{11})/,
+    ];
+    for (const p of patterns) {
+        const m = trimmed.match(p);
+        if (m) return m[1];
+    }
+    return /^[\w-]{11}$/.test(trimmed) ? trimmed : null;
+};
+
 export default function Room() {
-    const { id, username } = useLocalSearchParams();
+    const { id, username: usernameParam } = useLocalSearchParams();
+    const roomId = id as string;
     const router = useRouter();
 
-    // WebRTC Hook
-    const { connected, chatMessages, sendMessage, lastMessage } = useWebRTC(id as string, username as string);
-
-    // We strictly use roomState for roles. 'isHost' local state is removed/deprecated.
     const [userId, setUserId] = useState<string | null>(null);
-
+    const [connected, setConnected] = useState(socket.connected);
     const [roomState, setRoomState] = useState<RoomState>({
         currentVideo: null,
-        djId: '',
-        ownerId: '',
+        djId: null,
+        users: [],
+        usernames: {},
         queue: []
     });
+    const [messages, setMessages] = useState<ChatMessage[]>([]);
+    const [djRequest, setDjRequest] = useState<{ requesterId: string; requesterName: string } | null>(null);
 
-    // Derived Roles
-    // const currentUserId = (socket as any).auth?.userId; // Flaky
-    const isDJ = !!(userId && roomState.djId === userId);
-    const isOwner = !!(userId && roomState.ownerId === userId);
-
-    // Local State
-    const [videoIdInput, setVideoIdInput] = useState('');
+    const [videoInput, setVideoInput] = useState('');
     const [chatInput, setChatInput] = useState('');
     const flatListRef = useRef<FlatList>(null);
-    const scrollViewRef = useRef<ScrollView>(null);
+    const msgCounter = useRef(0);
 
-    // Sync System Linkage
-    const { playerRef, onReady, onChangeState, isReady } = useSyncPlayer(
+    const isDJ = !!(userId && roomState.djId === userId);
+    const isOwner = !!(userId && roomState.ownerId === userId);
+    const djName = roomState.djId ? (roomState.usernames[roomState.djId] || 'Unknown') : null;
+
+    // Sync system: keeps the player aligned with the room
+    const { playerRef, onReady, onChangeState } = useSyncPlayer(
         roomState.currentVideo,
         isDJ,
-        id as string
+        roomId
     );
 
-    // --- Initialization ---
+    // --- Socket lifecycle ---
     useEffect(() => {
-        const setupIdentity = async () => {
-            // Reliable ID fetch
-            const storedId = (socket as any).auth?.userId || await import('@react-native-async-storage/async-storage').then(m => m.default.getItem('userId'));
-            console.log('[Room] My User ID:', storedId);
-            setUserId(storedId);
+        let mounted = true;
 
-            // Join Room on Socket
-            if (socket.connected && username) {
-                socket.emit('join_room', { roomId: id, username });
-            } else {
-                socket.on('connect', () => {
-                    socket.emit('join_room', { roomId: id, username });
-                });
-            }
+        const joinRoom = () => socket.emit('join_room', { roomId });
+
+        const onConnect = () => {
+            if (!mounted) return;
+            setConnected(true);
+            joinRoom();
         };
-        setupIdentity();
+        const onDisconnect = () => mounted && setConnected(false);
 
-        // Listen for Server Room State (Source of Truth)
-        socket.on('room_state', (state: RoomState) => {
-            console.log('[Room] State Update. DJ:', state.djId, 'Owner:', state.ownerId);
+        const onAuthSuccess = ({ userId: uid }: { userId: string }) => mounted && setUserId(uid);
+
+        const onRoomState = (state: RoomState) => {
+            if (!mounted) return;
             setRoomState(prev => ({ ...prev, ...state }));
-        });
+        };
 
-        socket.on('room_closed', () => {
-            Alert.alert('Room Closed', 'The owner has closed this room.');
+        const onMessage = (msg: Omit<ChatMessage, 'id'>) => {
+            if (!mounted) return;
+            msgCounter.current += 1;
+            setMessages(prev => [...prev.slice(-199), { ...msg, id: `m${msgCounter.current}` }]);
+            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+        };
+
+        const onDjRequest = (req: { requesterId: string; requesterName: string }) => {
+            if (mounted) setDjRequest(req);
+        };
+
+        const onDjDenied = () => showAlert('Request Denied', 'The DJ denied your request.');
+
+        const onRoomClosed = () => {
+            showAlert('Room Closed', 'The owner has closed this room.');
             router.replace('/');
-        });
+        };
 
-        // REMOVED 'role_update' listener. We rely on room_state.
+        socket.on('connect', onConnect);
+        socket.on('disconnect', onDisconnect);
+        socket.on('auth_success', onAuthSuccess);
+        socket.on('room_state', onRoomState);
+        socket.on('message', onMessage);
+        socket.on('dj_request', onDjRequest);
+        socket.on('dj_denied', onDjDenied);
+        socket.on('room_closed', onRoomClosed);
 
-        // Listen for DJ Requests (as Host)
-        socket.on('dj_request', ({ requesterId }) => {
-            Alert.alert(
-                'DJ Request',
-                'A user wants to be the DJ.',
-                [
-                    { text: 'Deny', onPress: () => socket.emit('deny_dj', { targetSocketId: requesterId, roomId: id }), style: 'cancel' },
-                    { text: 'Approve', onPress: () => socket.emit('approve_dj', { targetSocketId: requesterId, roomId: id }) }
-                ]
-            );
-        });
+        // Bootstrap: restore identity + connect + join
+        (async () => {
+            const storedId = await AsyncStorage.getItem('userId');
+            if (mounted && storedId) setUserId(storedId);
 
-        socket.on('dj_denied', () => {
-            Alert.alert('Request Denied', 'The host denied your request to be DJ.');
-        });
+            if (socket.connected) {
+                joinRoom();
+            } else {
+                await initializeSocket((usernameParam as string) || undefined);
+            }
+        })();
 
         return () => {
-            socket.off('role_update');
-            socket.off('dj_request');
-            socket.off('dj_denied');
-            socket.off('room_closed');
+            mounted = false;
+            socket.emit('leave_room', { roomId });
+            socket.off('connect', onConnect);
+            socket.off('disconnect', onDisconnect);
+            socket.off('auth_success', onAuthSuccess);
+            socket.off('room_state', onRoomState);
+            socket.off('message', onMessage);
+            socket.off('dj_request', onDjRequest);
+            socket.off('dj_denied', onDjDenied);
+            socket.off('room_closed', onRoomClosed);
         };
-    }, []);
+    }, [roomId]);
 
-    const handleDeleteRoom = () => {
-        Alert.alert(
-            'Delete Room',
-            'Are you sure you want to close this room? Everyone will be disconnected.',
-            [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Delete', style: 'destructive', onPress: () => socket.emit('delete_room', { roomId: id }) }
-            ]
-        );
+    // --- Actions ---
+    const handlePlayNow = () => {
+        const vId = extractVideoId(videoInput);
+        if (!vId) return showAlert('Invalid link', 'Paste a YouTube link or video ID.');
+        socket.emit('play_video', { roomId, videoId: vId });
+        setVideoInput('');
     };
+
+    const handleAddToQueue = () => {
+        const vId = extractVideoId(videoInput);
+        if (!vId) return showAlert('Invalid link', 'Paste a YouTube link or video ID.');
+        socket.emit('add_to_queue', { roomId, videoId: vId });
+        setVideoInput('');
+    };
+
+    const handleSkip = () => socket.emit('play_next', { roomId });
+
+    const handleRemoveFromQueue = (index: number) => socket.emit('remove_from_queue', { roomId, index });
 
     const handleRequestDj = () => {
-        socket.emit('request_dj', { roomId: id });
-        Alert.alert('Request Sent', 'Waiting for host approval...');
+        socket.emit('request_dj', { roomId });
     };
 
-    // Message Handling (Queue, Video Updates)
-    useEffect(() => {
-        if (!lastMessage) return;
-
-        const { type, payload, senderId } = lastMessage;
-
-        if (type === 'video_update') {
-            setRoomState(prev => ({ ...prev, currentVideo: payload }));
-        } else if (type === 'queue_update') {
-            setRoomState(prev => ({ ...prev, queue: payload }));
-        }
-        // 'room_state' is handled via socket.on, not WebRTC messages.
-
-        else if (type === 'request_dj') {
-            // Handled by Host logic via socket now
-        }
-
-        // Host Logic: Sync new user
-        else if (isDJ && type === 'intro') {
-            console.log('[Room] New user joined:', senderId, 'Syncing state...');
-            if (roomState.currentVideo) {
-                webrtc.sendToPeer(senderId, 'video_update', roomState.currentVideo);
-            }
-            if (roomState.queue.length > 0) {
-                webrtc.sendToPeer(senderId, 'queue_update', roomState.queue);
-            }
-        }
-
-    }, [lastMessage, isDJ]); // Added isDJ dep
-
-    // Host Logic: Broadcast State Changes
-    const broadcastVideoState = (newState: any) => {
-        if (isDJ) {
-            setRoomState(prev => {
-                const updated = { ...prev, currentVideo: newState };
-                webrtc.broadcast('video_update', updated.currentVideo);
-                return updated;
-            });
-        }
+    const handleApproveDj = () => {
+        if (!djRequest) return;
+        socket.emit('approve_dj', { roomId, targetUserId: djRequest.requesterId });
+        setDjRequest(null);
     };
 
-    const handlePlayVideo = () => {
-        let vId = videoIdInput.trim();
-        // Extract ID
-        if (vId.includes('v=')) vId = vId.split('v=')[1].split('&')[0];
-        else if (vId.includes('youtu.be/')) vId = vId.split('youtu.be/')[1].split('?')[0];
-
-        if (!vId) return;
-
-        // Host updates local state + Broadcasts
-        const newVideoState = {
-            videoId: vId,
-            startTime: clock.now(),
-            paused: false
-        };
-
-        broadcastVideoState(newVideoState);
-        setVideoIdInput('');
+    const handleDenyDj = () => {
+        if (!djRequest) return;
+        socket.emit('deny_dj', { roomId, targetUserId: djRequest.requesterId });
+        setDjRequest(null);
     };
 
     const handleSendMessage = () => {
         if (!chatInput.trim()) return;
-        sendMessage(chatInput);
+        socket.emit('message', { roomId, text: chatInput });
         setChatInput('');
-        setTimeout(() => flatListRef.current?.scrollToEnd(), 100);
     };
 
+    const handleLeave = () => {
+        router.replace('/');
+    };
+
+    const handleDeleteRoom = () => {
+        if (Platform.OS === 'web') {
+            if (window.confirm('Close this room? Everyone will be disconnected.')) {
+                socket.emit('delete_room', { roomId });
+            }
+        } else {
+            Alert.alert('Close Room', 'Everyone will be disconnected. Are you sure?', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Close Room', style: 'destructive', onPress: () => socket.emit('delete_room', { roomId }) }
+            ]);
+        }
+    };
+
+    // --- Layout ---
     const isWeb = Platform.OS === 'web';
-    const Container = isWeb ? View : SafeAreaView;
-    const Wrapper = isWeb ? View : KeyboardAvoidingView;
-    const wrapperProps = isWeb ? { style: { flex: 1 } } : { behavior: 'padding', style: { flex: 1 } };
     const { width } = useWindowDimensions();
     const isDesktop = width > 600;
+    const Container = isWeb ? View : SafeAreaView;
+    const Wrapper = isWeb ? View : KeyboardAvoidingView;
+    const wrapperProps = isWeb ? { style: { flex: 1 } } : { behavior: 'padding' as const, style: { flex: 1 } };
+
+    const renderDjRequestBanner = () => djRequest && (
+        <View className="bg-surface border border-primary/60 rounded-xl p-3 mb-3 flex-row items-center justify-between">
+            <View className="flex-row items-center flex-1 mr-2">
+                <Ionicons name="headset" size={18} color="#E11D48" />
+                <Text className="text-white ml-2 flex-shrink" numberOfLines={2}>
+                    <Text className="font-bold">{djRequest.requesterName}</Text> wants the DJ seat
+                </Text>
+            </View>
+            <View className="flex-row gap-2">
+                <TouchableOpacity onPress={handleDenyDj} className="bg-gray-800 px-3 py-2 rounded-lg">
+                    <Text className="text-gray-300 text-xs font-bold">Deny</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={handleApproveDj} className="bg-primary px-3 py-2 rounded-lg">
+                    <Text className="text-white text-xs font-bold">Approve</Text>
+                </TouchableOpacity>
+            </View>
+        </View>
+    );
+
+    const renderQueue = () => (
+        <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3">
+            <View className="flex-row justify-between items-center mb-2">
+                <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
+                {isDJ && (roomState.currentVideo || roomState.queue.length > 0) && (
+                    <TouchableOpacity onPress={handleSkip} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
+                        <Ionicons name="play-skip-forward" size={12} color="#ccc" />
+                        <Text className="text-gray-300 text-xs ml-1 font-bold">
+                            {roomState.currentVideo ? 'Skip' : 'Play next'}
+                        </Text>
+                    </TouchableOpacity>
+                )}
+            </View>
+            {roomState.queue.length === 0 ? (
+                <Text className="text-gray-600 text-xs italic">Queue is empty — paste a link below to add a track.</Text>
+            ) : (
+                roomState.queue.map((item, index) => (
+                    <View key={`${item.videoId}-${index}`} className="flex-row items-center py-1.5 border-b border-gray-800/50">
+                        <Text className="text-gray-500 text-xs w-5">{index + 1}.</Text>
+                        <Text className="text-white text-sm flex-1" numberOfLines={1}>{item.title}</Text>
+                        {isDJ && (
+                            <TouchableOpacity onPress={() => handleRemoveFromQueue(index)} className="p-1">
+                                <Ionicons name="close" size={14} color="#666" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                ))
+            )}
+        </View>
+    );
 
     const renderPlayerSection = () => (
         <View className={isDesktop ? "flex-[2]" : "w-full mb-4"}>
-            <View className="mb-4">
-                {/* Persistent DJ Header */}
-                <View className="flex-row justify-between items-center mb-2 px-1">
-                    <View className="flex-row items-center">
-                        <Ionicons name="headset" size={20} color={isDJ ? "#E11D48" : "#9CA3AF"} />
-                        <Text className="text-gray-300 ml-2 font-medium">
-                            Role: <Text className={isDJ ? "text-primary font-bold" : "text-white"}>
-                                {isDJ ? "Host (You)" : (connected ? "Connected" : "Connecting...")}
-                            </Text>
-                        </Text>
-                    </View>
-                    {!isDJ && connected && (
-                        <TouchableOpacity
-                            onPress={handleRequestDj}
-                            className="bg-gray-800 px-3 py-1 rounded-full border border-gray-600"
-                        >
-                            <Text className="text-xs text-gray-300">Request DJ</Text>
-                        </TouchableOpacity>
-                    )}
-                </View>
+            {renderDjRequestBanner()}
 
+            {/* Status row */}
+            <View className="flex-row justify-between items-center mb-2 px-1">
+                <View className="flex-row items-center flex-1">
+                    <Ionicons name="headset" size={18} color={isDJ ? "#E11D48" : "#9CA3AF"} />
+                    <Text className="text-gray-300 ml-2 font-medium" numberOfLines={1}>
+                        {isDJ
+                            ? <Text className="text-primary font-bold">You are the DJ</Text>
+                            : <Text>DJ: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
+                    </Text>
+                </View>
+                {!isDJ && connected && (
+                    <TouchableOpacity
+                        onPress={handleRequestDj}
+                        className="bg-gray-800 px-3 py-1 rounded-full border border-gray-600"
+                    >
+                        <Text className="text-xs text-gray-300">Request DJ</Text>
+                    </TouchableOpacity>
+                )}
+            </View>
+
+            {/* Now playing title */}
+            {roomState.currentVideo && (
+                <Text className="text-white font-bold mb-2 px-1" numberOfLines={1}>
+                    <Ionicons name="musical-note" size={14} color="#E11D48" />{' '}
+                    {roomState.currentVideo.title || roomState.currentVideo.videoId}
+                </Text>
+            )}
+
+            <View className="mb-3">
                 {roomState.currentVideo ? (
                     <MusicPlayer
                         videoState={roomState.currentVideo}
                         isDJ={isDJ}
-                        roomId={id as string}
+                        roomId={roomId}
                         playerRef={playerRef}
                         onReady={onReady}
                         onChangeState={onChangeState}
@@ -240,36 +329,63 @@ export default function Room() {
                         <Ionicons name="musical-notes" size={48} color="#333" />
                         <Text className="text-gray-500 mt-2 font-medium">No music playing</Text>
                         {isDJ ? (
-                            <Text className="text-primary mt-1 text-sm">Add a song to start!</Text>
+                            <Text className="text-primary mt-1 text-sm">Paste a YouTube link below to start!</Text>
                         ) : (
-                            <Text className="text-gray-600 text-xs mt-1">Waiting for Host...</Text>
+                            <Text className="text-gray-600 text-xs mt-1">Waiting for the DJ…</Text>
                         )}
                     </View>
                 )}
             </View>
 
-            {isDJ && (
-                <View className="mb-4">
-                    <View className="flex-row">
-                        <TextInput
-                            className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
-                            placeholder="YouTube Video ID or URL"
-                            placeholderTextColor="#666"
-                            value={videoIdInput}
-                            onChangeText={setVideoIdInput}
-                            autoCapitalize="none"
-                        />
+            {renderQueue()}
+
+            {/* Track input: DJ can play instantly, everyone can queue */}
+            <View className="mb-4">
+                <View className="flex-row">
+                    <TextInput
+                        className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
+                        placeholder="YouTube link or video ID"
+                        placeholderTextColor="#666"
+                        value={videoInput}
+                        onChangeText={setVideoInput}
+                        onSubmitEditing={isDJ ? handlePlayNow : handleAddToQueue}
+                        autoCapitalize="none"
+                    />
+                    {isDJ && (
                         <TouchableOpacity
-                            className="bg-primary px-4 justify-center rounded-r-xl"
-                            onPress={handlePlayVideo}
+                            className="bg-primary px-4 justify-center"
+                            onPress={handlePlayNow}
                         >
                             <Text className="text-white font-bold">Play</Text>
                         </TouchableOpacity>
-                    </View>
+                    )}
+                    <TouchableOpacity
+                        className={`bg-gray-700 px-4 justify-center rounded-r-xl ${isDJ ? '' : 'bg-primary'}`}
+                        onPress={handleAddToQueue}
+                    >
+                        <Text className="text-white font-bold">Queue</Text>
+                    </TouchableOpacity>
                 </View>
-            )}
+            </View>
         </View>
     );
+
+    const renderChatMessage = ({ item }: { item: ChatMessage }) => {
+        if (item.system) {
+            return (
+                <View className="my-1 items-center">
+                    <Text className="text-gray-500 text-xs italic">{item.text}</Text>
+                </View>
+            );
+        }
+        const isMine = !!(userId && item.senderId === userId);
+        return (
+            <View className={`mb-2 p-2 rounded-lg max-w-[80%] ${isMine ? 'self-end bg-primary/20' : 'self-start bg-dark'}`}>
+                {!isMine && <Text className="text-primary text-xs font-bold mb-1">{item.sender}</Text>}
+                <Text className="text-white">{item.text}</Text>
+            </View>
+        );
+    };
 
     const renderChatInput = () => (
         <View className="flex-row p-2 bg-dark/30 border-t border-gray-700">
@@ -280,6 +396,7 @@ export default function Room() {
                 value={chatInput}
                 onChangeText={setChatInput}
                 onSubmitEditing={handleSendMessage}
+                blurOnSubmit={false}
             />
             <TouchableOpacity
                 className="bg-gray-700 w-10 h-10 rounded-full items-center justify-center"
@@ -294,17 +411,18 @@ export default function Room() {
         <Container className="flex-1 bg-dark">
             <View className="flex-1 p-4" style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
 
-                {/* Global Header */}
+                {/* Header */}
                 <View className="flex-row justify-between items-center mb-4">
-                    <View>
-                        <Text className="text-white text-xl font-bold">Room: {id}</Text>
+                    <View className="flex-1 mr-2">
+                        <Text className="text-white text-xl font-bold" numberOfLines={1}>{roomState.name || roomId}</Text>
                         <View className="flex-row items-center">
                             <View className={`w-2 h-2 rounded-full mr-2 ${connected ? 'bg-green-500' : 'bg-red-500'}`} />
-                            <Text className="text-gray-400 text-xs">{connected ? (isDJ ? 'Host Mode' : 'Client Mode') : 'Connecting...'}</Text>
+                            <Text className="text-gray-400 text-xs">
+                                {connected ? `${roomState.users.length} listening` : 'Reconnecting…'}
+                            </Text>
                         </View>
                     </View>
                     <View className="flex-row gap-2">
-                        {/* Owner Controls */}
                         {isOwner && (
                             <TouchableOpacity
                                 className="bg-rose-600 px-4 py-2 rounded-full border border-rose-400"
@@ -315,7 +433,7 @@ export default function Room() {
                         )}
                         <TouchableOpacity
                             className="bg-surface px-4 py-2 rounded-full border border-gray-700"
-                            onPress={() => router.replace('/')}
+                            onPress={handleLeave}
                         >
                             <Text className="text-white font-bold text-xs">Leave</Text>
                         </TouchableOpacity>
@@ -330,15 +448,10 @@ export default function Room() {
                                 <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full">
                                     <FlatList
                                         ref={flatListRef}
-                                        data={chatMessages}
+                                        data={messages}
                                         keyExtractor={item => item.id}
                                         className="flex-1 p-2"
-                                        renderItem={({ item }) => (
-                                            <View className={`mb-2 p-2 rounded-lg max-w-[80%] ${item.sender === username ? 'self-end bg-primary/20' : 'self-start bg-dark'}`}>
-                                                {item.sender !== username && <Text className="text-primary text-xs font-bold mb-1">{item.sender}</Text>}
-                                                <Text className="text-white">{item.text}</Text>
-                                            </View>
-                                        )}
+                                        renderItem={renderChatMessage}
                                     />
                                     {renderChatInput()}
                                 </View>
@@ -349,20 +462,11 @@ export default function Room() {
                             <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden">
                                 <FlatList
                                     ref={flatListRef}
-                                    data={chatMessages}
+                                    data={messages}
                                     keyExtractor={item => item.id}
                                     className="flex-1 p-2"
-                                    ListHeaderComponent={
-                                        <View className="mb-4">
-                                            {renderPlayerSection()}
-                                        </View>
-                                    }
-                                    renderItem={({ item }) => (
-                                        <View className={`mb-2 p-2 rounded-lg max-w-[80%] ${item.sender === username ? 'self-end bg-primary/20' : 'self-start bg-dark'}`}>
-                                            {item.sender !== username && <Text className="text-primary text-xs font-bold mb-1">{item.sender}</Text>}
-                                            <Text className="text-white">{item.text}</Text>
-                                        </View>
-                                    )}
+                                    ListHeaderComponent={<View className="mb-4">{renderPlayerSection()}</View>}
+                                    renderItem={renderChatMessage}
                                 />
                                 {renderChatInput()}
                             </View>

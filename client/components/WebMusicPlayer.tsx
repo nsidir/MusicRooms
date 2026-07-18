@@ -1,36 +1,31 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState, useCallback } from 'react';
 import YouTube, { YouTubeProps } from 'react-youtube';
-import { View } from 'react-native';
-import { RoomVideoState } from '../systems/sync/SyncManager';
+import { View, Text, TouchableOpacity } from 'react-native';
+import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 
 interface Props {
     videoState: RoomVideoState;
     isDJ: boolean;
     onReady: () => void;
     onChangeState: (state: string) => void;
-    // We pass a MutableRefObject to expose the player instance to the parent
-    // The parent expects a structure like { seekTo: (t, a) => void, getCurrentTime: () => Promise<number> }
-    playerRef: any;
+    playerRef: any; // parent-facing facade: seekTo / getCurrentTime / playVideo / pauseVideo
     width: number;
     height: number;
 }
 
+const YT_STATE_MAP: { [key: number]: string } = {
+    [-1]: 'unstarted',
+    0: 'ended',
+    1: 'playing',
+    2: 'paused',
+    3: 'buffering',
+    5: 'cued'
+};
+
 export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeState, playerRef, width, height }: Props) {
     const internalPlayerRef = useRef<any>(null);
-
-    const opts: YouTubeProps['opts'] = {
-        height: height.toString(),
-        width: width.toString(),
-        playerVars: {
-            // https://developers.google.com/youtube/player_parameters
-            autoplay: 1,
-            controls: isDJ ? 1 : 0,
-            start: 0, // We handle seek manually via SyncManager
-            modestbranding: 1,
-            rel: 0,
-            origin: window.location.origin, // Fixes postMessage origin mismatch warning
-        },
-    };
+    const [playerState, setPlayerState] = useState('unstarted');
+    const [showJoinOverlay, setShowJoinOverlay] = useState(false);
 
     const onPlayerReady = (event: any) => {
         internalPlayerRef.current = event.target;
@@ -38,58 +33,105 @@ export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeStat
     };
 
     const onPlayerStateChange = (event: any) => {
-        // Map YouTube State constants to strings if needed, 
-        // or just pass the raw state if that's what SyncManager expects?
-        // useSyncPlayer expects strings: 'ended', 'playing', 'paused', 'buffering'
-        // YT API: -1 (unstarted), 0 (ended), 1 (playing), 2 (paused), 3 (buffering), 5 (cued)
-
-        const stateMap: { [key: number]: string } = {
-            0: 'ended',
-            1: 'playing',
-            2: 'paused',
-            3: 'buffering',
-            5: 'cued'
-        };
-
-        const stateStr = stateMap[event.data] || 'unknown';
+        const stateStr = YT_STATE_MAP[event.data] || 'unknown';
+        setPlayerState(stateStr);
         onChangeState(stateStr);
     };
 
-    // Expose API to parent via playerRef
+    // Expose a stable imperative facade to the sync system
     useEffect(() => {
-        if (playerRef) {
-            playerRef.current = {
-                seekTo: (seconds: number, allowSeekAhead: boolean) => {
-                    if (internalPlayerRef.current && typeof internalPlayerRef.current.seekTo === 'function') {
-                        try {
-                            internalPlayerRef.current.seekTo(seconds, allowSeekAhead);
-                        } catch (e) {
-                            console.warn('[WebMusicPlayer] seekTo failed', e);
-                        }
-                    }
-                },
-                getCurrentTime: async () => {
-                    if (internalPlayerRef.current && typeof internalPlayerRef.current.getCurrentTime === 'function') {
-                        try {
-                            return internalPlayerRef.current.getCurrentTime();
-                        } catch (e) {
-                            return 0;
-                        }
-                    }
-                    return 0;
-                }
-            };
-        }
+        if (!playerRef) return;
+        playerRef.current = {
+            seekTo: (seconds: number, allowSeekAhead: boolean) => {
+                try { internalPlayerRef.current?.seekTo?.(seconds, allowSeekAhead); } catch (e) { }
+            },
+            getCurrentTime: async () => {
+                try { return internalPlayerRef.current?.getCurrentTime?.() ?? 0; } catch (e) { return 0; }
+            },
+            playVideo: () => {
+                try { internalPlayerRef.current?.playVideo?.(); } catch (e) { }
+            },
+            pauseVideo: () => {
+                try { internalPlayerRef.current?.pauseVideo?.(); } catch (e) { }
+            }
+        };
+        return () => { playerRef.current = null; };
     }, [playerRef]);
+
+    // Listener enforcement: follow the room's play/pause state imperatively.
+    // (The DJ drives their own player via the visible controls.)
+    useEffect(() => {
+        if (isDJ || !internalPlayerRef.current) return;
+
+        if (videoState.paused && (playerState === 'playing' || playerState === 'buffering')) {
+            internalPlayerRef.current.pauseVideo?.();
+        } else if (!videoState.paused && (playerState === 'paused' || playerState === 'cued' || playerState === 'unstarted')) {
+            internalPlayerRef.current.playVideo?.();
+        }
+    }, [videoState.paused, playerState, isDJ]);
+
+    // Browsers block unmuted autoplay without a user gesture. If we should be
+    // playing but aren't after a moment, offer a tap-to-join button.
+    useEffect(() => {
+        const stuck = !isDJ && !videoState.paused &&
+            (playerState === 'unstarted' || playerState === 'paused' || playerState === 'cued');
+
+        if (!stuck) {
+            setShowJoinOverlay(false);
+            return;
+        }
+        const timer = setTimeout(() => setShowJoinOverlay(true), 1500);
+        return () => clearTimeout(timer);
+    }, [playerState, videoState.paused, isDJ]);
+
+    const handleJoinPlayback = useCallback(() => {
+        const player = internalPlayerRef.current;
+        if (!player) return;
+        try {
+            player.seekTo(SyncManager.getExpectedTime(videoState), true);
+            player.playVideo();
+        } catch (e) { }
+    }, [videoState]);
+
+    const opts: YouTubeProps['opts'] = {
+        height: height.toString(),
+        width: width.toString(),
+        playerVars: {
+            autoplay: 1,
+            controls: isDJ ? 1 : 0,
+            disablekb: isDJ ? 0 : 1,
+            modestbranding: 1,
+            rel: 0,
+            origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+        },
+    };
 
     return (
         <View style={{ width, height, overflow: 'hidden' }}>
             <YouTube
+                key={isDJ ? 'dj' : 'listener'}
                 videoId={videoState.videoId}
                 opts={opts}
                 onReady={onPlayerReady}
                 onStateChange={onPlayerStateChange}
             />
+            {showJoinOverlay && (
+                <TouchableOpacity
+                    onPress={handleJoinPlayback}
+                    style={{
+                        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                        backgroundColor: 'rgba(0,0,0,0.75)',
+                        justifyContent: 'center', alignItems: 'center'
+                    }}
+                >
+                    <View style={{
+                        backgroundColor: '#E11D48', paddingHorizontal: 24, paddingVertical: 12,
+                        borderRadius: 999
+                    }}>
+                        <Text style={{ color: 'white', fontWeight: 'bold', fontSize: 16 }}>▶  Tap to listen</Text>
+                    </View>
+                </TouchableOpacity>
+            )}
         </View>
     );
 }

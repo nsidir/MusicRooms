@@ -1,13 +1,13 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { View, ActivityIndicator, Platform } from 'react-native';
-import YoutubePlayer, { YoutubeIframeRef } from 'react-native-youtube-iframe';
-import { SyncManager, RoomVideoState } from '../systems/sync/SyncManager';
+import YoutubePlayer from 'react-native-youtube-iframe';
+import { RoomVideoState } from '../systems/sync/SyncManager';
 
 interface Props {
     videoState: RoomVideoState;
     isDJ: boolean;
-    roomId: string; // Kept for consistency, though Sync handled in hook
-    playerRef: React.RefObject<YoutubeIframeRef | null>;
+    roomId: string;
+    playerRef: any;
     onReady: () => void;
     onChangeState: (state: string) => void;
 }
@@ -19,16 +19,6 @@ export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onCh
         const { width } = event.nativeEvent.layout;
         setContainerHeight(width * 9 / 16);
     }, []);
-
-    const initialParams = useMemo(() => {
-        return {
-            start: 0,
-            modestbranding: true,
-            controls: isDJ, // Controls might still trigger reload if changed, but DJ status rarely changes mid-song
-        };
-    }, []); // Empty dependency array = stable props = no reload
-
-    const isPlaying = !videoState.paused;
 
     return (
         <View className="w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800" onLayout={onLayout}>
@@ -46,11 +36,16 @@ export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onCh
                 </React.Suspense>
             ) : (
                 <YoutubePlayer
+                    // Remount when the role flips so the controls param takes effect
+                    key={isDJ ? 'dj' : 'listener'}
                     ref={playerRef}
                     height={containerHeight}
-                    play={isPlaying}
+                    play={!videoState.paused}
                     videoId={videoState.videoId}
-                    initialPlayerParams={initialParams}
+                    initialPlayerParams={{
+                        modestbranding: true,
+                        controls: isDJ,
+                    }}
                     onChangeState={onChangeState}
                     onReady={onReady}
                     webViewProps={{

@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '../../services/api';
+import { initializeSocket } from '../../services/socket';
 
 export default function LoginScreen() {
     const [username, setUsername] = useState('');
@@ -22,6 +23,9 @@ export default function LoginScreen() {
             await AsyncStorage.setItem('authToken', user.token);
             await AsyncStorage.setItem('userId', user.userId);
             await AsyncStorage.setItem('username', user.username);
+
+            // Reconnect the socket under the logged-in identity
+            await initializeSocket();
 
             // Navigate Home
             router.replace('/');
@@ -78,7 +82,7 @@ export default function LoginScreen() {
                     </TouchableOpacity>
 
                     <View className="flex-row justify-center mt-4">
-                        <Text className="text-gray-400">Don't have an account? </Text>
+                        <Text className="text-gray-400">Don&apos;t have an account? </Text>
                         <TouchableOpacity onPress={() => router.push('/auth/signup')}>
                             <Text className="text-primary font-bold">Sign Up</Text>
                         </TouchableOpacity>

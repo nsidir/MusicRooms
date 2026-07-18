@@ -2,62 +2,27 @@ import { clock } from './Clock';
 
 export interface RoomVideoState {
     videoId: string;
-    startTime: number;
+    title?: string;
+    position: number;   // seconds into the video when `startedAt` was stamped
+    startedAt: number;  // server time (ms) when `position` was measured
     paused: boolean;
 }
 
-export interface PlayerAction {
-    type: 'SEEK' | 'PLAY' | 'PAUSE' | 'NONE';
-    payload?: any;
-}
-
 export class SyncManager {
-    private static TOLERANCE = 1.5; // Seconds of allowed drift before forcing seek
+    /** Seconds of allowed drift before a listener force-seeks. */
+    public static TOLERANCE = 1.25;
 
-    /**
-     * Calculates what the player SHOULD be doing right now.
-     * @param videoState The authoritative state from the server.
-     * @param currentPlayerTime The current reported time from the local player (seconds).
-     * @param playerState The current player state (playing/paused/buffering etc).
-     */
-    public static getAction(
-        videoState: RoomVideoState | null,
-        currentPlayerTime: number,
-        isPlayerPlaying: boolean
-    ): PlayerAction {
-        if (!videoState) {
-            return { type: 'NONE' };
-        }
-
+    /** Where the playhead should be right now, in seconds. */
+    public static getExpectedTime(videoState: RoomVideoState): number {
         if (videoState.paused) {
-            if (isPlayerPlaying) {
-                return { type: 'PAUSE' };
-            }
-            return { type: 'NONE' };
+            return Math.max(0, videoState.position);
         }
-
-        // It should be playing
-        if (!isPlayerPlaying) {
-            return { type: 'PLAY' };
-        }
-
-        // Check for drift
-        // Expected time = (ServerNow - StartTime) / 1000
-        const serverNow = clock.now();
-        const expectedTime = Math.max(0, (serverNow - videoState.startTime) / 1000);
-
-        const drift = Math.abs(currentPlayerTime - expectedTime);
-
-        if (drift > this.TOLERANCE) {
-            console.log(`[SyncManager] Drift detected: ${drift.toFixed(2)}s. Expected: ${expectedTime.toFixed(2)}, Actual: ${currentPlayerTime.toFixed(2)}`);
-            return { type: 'SEEK', payload: expectedTime };
-        }
-
-        return { type: 'NONE' };
+        const elapsed = (clock.now() - videoState.startedAt) / 1000;
+        return Math.max(0, videoState.position + elapsed);
     }
 
-    public static getExpectedTime(videoState: RoomVideoState): number {
-        const serverNow = clock.now();
-        return Math.max(0, (serverNow - videoState.startTime) / 1000);
+    /** Signed drift in seconds (positive = local player is ahead). */
+    public static getDrift(videoState: RoomVideoState, currentPlayerTime: number): number {
+        return currentPlayerTime - this.getExpectedTime(videoState);
     }
 }
