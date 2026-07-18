@@ -24,7 +24,7 @@ services:
     build:
       context: ./client
     ports:
-      - "80:80"
+      - "4021:80"
       # Expose 443 here later if terminating SSL inside Docker
     depends_on:
       - server
