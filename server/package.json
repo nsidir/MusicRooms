@@ -16,6 +16,7 @@
     "cors": "^2.8.6",
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.6.0",
     "ioredis": "^5.9.2",
     "ioredis-mock": "^8.13.1",
     "socket.io": "^4.8.3",

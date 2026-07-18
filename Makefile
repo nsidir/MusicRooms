@@ -1,4 +1,4 @@
-.PHONY: install dev server client
+.PHONY: install dev server client build
 
 # Install dependencies for both apps
 install:
@@ -14,3 +14,7 @@ server:
 
 client:
 	cd client && npm run web
+
+# Production build of the web client -> client/dist (serve with nginx)
+build:
+	cd client && npx expo export --platform web

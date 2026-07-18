@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { View, Text, SafeAreaView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert } from 'react-native';
+import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -283,7 +283,7 @@ export default function Room() {
     );
 
     const renderPlayerSection = () => (
-        <View className={isDesktop ? "flex-[2]" : "w-full mb-4"}>
+        <View className={isDesktop ? "w-full" : "w-full mb-4"}>
             {renderDjRequestBanner()}
 
             {/* Status row */}
@@ -443,7 +443,15 @@ export default function Room() {
                 <Wrapper {...(wrapperProps as any)}>
                     {isDesktop ? (
                         <View className="flex-1 flex-row gap-4 h-full">
-                            {renderPlayerSection()}
+                            {/* Scrollable player column: queue + track input must stay reachable
+                                even when the video pushes them past the viewport */}
+                            <ScrollView
+                                className="flex-[2]"
+                                showsVerticalScrollIndicator={false}
+                                contentContainerStyle={{ maxWidth: 880, width: '100%', paddingBottom: 16 }}
+                            >
+                                {renderPlayerSection()}
+                            </ScrollView>
                             <View className="flex-1 h-full">
                                 <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full">
                                     <FlatList

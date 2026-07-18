@@ -17,7 +17,7 @@ export default function LoginScreen() {
 
         setLoading(true);
         try {
-            const user = await api.post('/login', { username, password });
+            const user = await api.post('/api/login', { username, password });
 
             // Save Auth
             await AsyncStorage.setItem('authToken', user.token);

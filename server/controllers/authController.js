@@ -14,6 +14,10 @@ const signup = async (req, res) => {
             if (err.message === 'Username already taken') {
                 return res.status(409).json({ error: 'Username already taken' });
             }
+            // Validation errors from userService are user-facing
+            if (err.message.startsWith('Username must') || err.message.startsWith('Password must')) {
+                return res.status(400).json({ error: err.message });
+            }
             throw err;
         }
     } catch (error) {

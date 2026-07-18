@@ -19,7 +19,7 @@ const {
     handleSendMessage
 } = require('./controllers/roomController');
 
-const { createUser, getUser, updateUserSocket } = require('./services/userService');
+const { createGuest, getUser, updateUserSocket } = require('./services/userService');
 
 const setupSocket = (io) => {
     io.on('connection', async (socket) => {
@@ -41,12 +41,12 @@ const setupSocket = (io) => {
             const username = authData.username || socket.handshake.query.username
                 || `User-${socket.id.substring(0, 4)}`;
 
-            user = await createUser(username).catch(() => null);
+            user = await createGuest(username).catch(() => null);
 
             // Guest name collision: suffix a number instead of rejecting the connection
             for (let i = 0; i < 5 && !user; i++) {
                 const candidate = `${username}${Math.floor(100 + Math.random() * 900)}`;
-                user = await createUser(candidate).catch(() => null);
+                user = await createGuest(candidate).catch(() => null);
             }
 
             if (!user) {

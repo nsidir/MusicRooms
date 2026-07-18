@@ -28,7 +28,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 │  (web / iOS /       │    playback commands,    │  Express +       │
 │   Android)          │    time sync             │  Socket.IO       │
 │                     │                          │        │         │
-│  YouTube IFrame     │  HTTP: /signup /login    │        ▼         │
+│  YouTube IFrame     │  HTTP: /api/*            │        ▼         │
 │  player             │ ───────────────────────▶ │      Redis       │
 └─────────────────────┘                          └──────────────────┘
 ```
@@ -124,7 +124,7 @@ MusicRooms/
 │   ├── socket.js                 # Connection auth + event wiring
 │   ├── redisClient.js            # Redis (or mock) connection
 │   ├── controllers/
-│   │   ├── authController.js     # /signup, /login, /me
+│   │   ├── authController.js     # /api/signup, /api/login, /api/me
 │   │   └── roomController.js     # Socket event handlers (rooms, DJ, playback, chat)
 │   └── services/
 │       ├── roomService.js        # Room state model + Redis persistence
@@ -165,6 +165,12 @@ MusicRooms/
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
 
 Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `message`, `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
+
+---
+
+## 🚢 Deployment
+
+See **[DEPLOY.md](DEPLOY.md)** for a complete VPS guide (nginx + systemd + Redis, HTTP on a bare IP now, two-command HTTPS upgrade once you have a domain). Ready-made configs live in [`deploy/`](deploy/).
 
 ---
 

@@ -2,15 +2,28 @@ import io from 'socket.io-client';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// On web, the server runs on the same machine that serves the page — derive it.
-// On native (physical device / emulator), set your machine's LAN IP here.
-const NATIVE_SERVER_IP = '172.31.224.211';
-const SERVER_PORT = 3000;
+// Server URL resolution, in priority order:
+// 1. EXPO_PUBLIC_SERVER_URL — explicit override, baked in at build time
+//    (use this for native builds pointing at your VPS)
+// 2. Web production: same origin — nginx proxies /api and /socket.io to Node
+// 3. Web dev: the Expo dev server's host, port 3000
+// 4. Native dev: your machine's LAN IP below
+const NATIVE_DEV_SERVER_IP = '172.31.224.211';
+const DEV_SERVER_PORT = 3000;
 
-export const SERVER_URL =
-    Platform.OS === 'web' && typeof window !== 'undefined'
-        ? `http://${window.location.hostname}:${SERVER_PORT}`
-        : `http://${NATIVE_SERVER_IP}:${SERVER_PORT}`;
+const resolveServerUrl = (): string => {
+    const explicit = process.env.EXPO_PUBLIC_SERVER_URL;
+    if (explicit) return explicit;
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        return __DEV__
+            ? `http://${window.location.hostname}:${DEV_SERVER_PORT}`
+            : window.location.origin;
+    }
+    return `http://${NATIVE_DEV_SERVER_IP}:${DEV_SERVER_PORT}`;
+};
+
+export const SERVER_URL = resolveServerUrl();
 
 export const socket = io(SERVER_URL, {
     autoConnect: false,

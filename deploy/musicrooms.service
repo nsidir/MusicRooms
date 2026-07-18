@@ -1,0 +1,35 @@
+# MusicRooms server — systemd unit
+#
+# Install:  sudo cp deploy/musicrooms.service /etc/systemd/system/
+#           sudo systemctl daemon-reload
+#           sudo systemctl enable --now musicrooms
+# Logs:     journalctl -u musicrooms -f
+#
+# Assumes the repo is at /opt/musicrooms and a `musicrooms` system user exists:
+#   sudo useradd -r -s /usr/sbin/nologin musicrooms
+
+[Unit]
+Description=MusicRooms realtime server
+After=network.target redis-server.service
+Wants=redis-server.service
+
+[Service]
+Type=simple
+User=musicrooms
+WorkingDirectory=/opt/musicrooms/server
+EnvironmentFile=/opt/musicrooms/server/.env
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+ExecStart=/usr/bin/node index.js
+Restart=always
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=
+
+[Install]
+WantedBy=multi-user.target
