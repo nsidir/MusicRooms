@@ -15,6 +15,7 @@ const {
     handleVideoEnded,
     handlePlayNext,
     handleAddToQueue,
+    handleAddPlaylistToQueue,
     handleRemoveFromQueue,
     handleSendMessage
 } = require('./controllers/roomController');
@@ -108,6 +109,7 @@ const setupSocket = (io) => {
 
         // --- Queue ---
         socket.on('add_to_queue', (data) => handleAddToQueue(io, socket, data));
+        socket.on('add_playlist_to_queue', (data) => handleAddPlaylistToQueue(io, socket, data));
         socket.on('remove_from_queue', (data) => handleRemoveFromQueue(io, socket, data));
 
         // --- Chat ---

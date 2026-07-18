@@ -60,6 +60,16 @@ const extractVideoId = (input: string): string | null => {
     return /^[\w-]{11}$/.test(trimmed) ? trimmed : null;
 };
 
+// Extracts a playlist ID from playlist links (youtube.com/playlist?list=...).
+// Links that also contain a video ID (watch?v=...&list=...) are treated as a
+// single video by extractVideoId, so the video wins there.
+const extractPlaylistId = (input: string): string | null => {
+    const trimmed = input.trim();
+    if (!trimmed || !/youtu(\.be|be\.com)/.test(trimmed)) return null;
+    const m = trimmed.match(/[?&]list=([\w-]+)/);
+    return m ? m[1] : null;
+};
+
 export default function Room() {
     const { id, username: usernameParam } = useLocalSearchParams();
     const roomId = id as string;
@@ -126,6 +136,8 @@ export default function Room() {
 
         const onDjDenied = () => showAlert('Request Denied', 'The DJ denied your request.');
 
+        const onErrorMessage = ({ message }: { message: string }) => showAlert('Error', message);
+
         const onRoomClosed = () => {
             showAlert('Room Closed', 'The owner has closed this room.');
             router.replace('/');
@@ -138,6 +150,7 @@ export default function Room() {
         socket.on('message', onMessage);
         socket.on('dj_request', onDjRequest);
         socket.on('dj_denied', onDjDenied);
+        socket.on('error_message', onErrorMessage);
         socket.on('room_closed', onRoomClosed);
 
         // Bootstrap: restore identity + connect + join
@@ -162,6 +175,7 @@ export default function Room() {
             socket.off('message', onMessage);
             socket.off('dj_request', onDjRequest);
             socket.off('dj_denied', onDjDenied);
+            socket.off('error_message', onErrorMessage);
             socket.off('room_closed', onRoomClosed);
         };
     }, [roomId]);
@@ -169,16 +183,31 @@ export default function Room() {
     // --- Actions ---
     const handlePlayNow = () => {
         const vId = extractVideoId(videoInput);
-        if (!vId) return showAlert('Invalid link', 'Paste a YouTube link or video ID.');
-        socket.emit('play_video', { roomId, videoId: vId });
-        setVideoInput('');
+        if (vId) {
+            socket.emit('play_video', { roomId, videoId: vId });
+            return setVideoInput('');
+        }
+        // Pure playlist link: queue it all (server starts the first track if idle)
+        const pId = extractPlaylistId(videoInput);
+        if (pId) {
+            socket.emit('add_playlist_to_queue', { roomId, playlistId: pId });
+            return setVideoInput('');
+        }
+        showAlert('Invalid link', 'Paste a YouTube video or playlist link.');
     };
 
     const handleAddToQueue = () => {
         const vId = extractVideoId(videoInput);
-        if (!vId) return showAlert('Invalid link', 'Paste a YouTube link or video ID.');
-        socket.emit('add_to_queue', { roomId, videoId: vId });
-        setVideoInput('');
+        if (vId) {
+            socket.emit('add_to_queue', { roomId, videoId: vId });
+            return setVideoInput('');
+        }
+        const pId = extractPlaylistId(videoInput);
+        if (pId) {
+            socket.emit('add_playlist_to_queue', { roomId, playlistId: pId });
+            return setVideoInput('');
+        }
+        showAlert('Invalid link', 'Paste a YouTube video or playlist link.');
     };
 
     const handleSkip = () => socket.emit('play_next', { roomId });
@@ -344,7 +373,7 @@ export default function Room() {
                 <View className="flex-row">
                     <TextInput
                         className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
-                        placeholder="YouTube link or video ID"
+                        placeholder="YouTube video or playlist link"
                         placeholderTextColor="#666"
                         value={videoInput}
                         onChangeText={setVideoInput}

@@ -11,6 +11,7 @@ const {
     resumeVideo,
     seekVideo,
     addToQueue,
+    addPlaylistToQueue,
     removeFromQueue,
     playNext
 } = require('../services/roomService');
@@ -229,6 +230,30 @@ const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
     }
 };
 
+const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
+    const existing = await getRoom(roomId);
+    if (!existing || !existing.users.includes(socket.userId)) return;
+    if (!playlistId || typeof playlistId !== 'string') return;
+
+    const result = await addPlaylistToQueue(roomId, playlistId);
+    if (!result || !result.room) {
+        socket.emit('error_message', { message: 'Could not load that playlist. It may be private or empty.' });
+        return;
+    }
+
+    let room = result.room;
+    // If nothing is playing and the DJ queued the playlist, start the first track
+    if (!room.currentVideo && room.djId === socket.userId) {
+        room = await playNext(roomId) || room;
+    }
+
+    io.to(roomId).emit('room_state', room);
+    systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued ${result.added} tracks from a playlist`);
+    if (room.currentVideo && !result.room.currentVideo) {
+        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+    }
+};
+
 const handleRemoveFromQueue = async (io, socket, { roomId, index }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
@@ -265,6 +290,7 @@ module.exports = {
     handleVideoEnded,
     handlePlayNext,
     handleAddToQueue,
+    handleAddPlaylistToQueue,
     handleRemoveFromQueue,
     handleSendMessage
 };

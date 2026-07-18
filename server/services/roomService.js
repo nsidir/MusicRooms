@@ -53,6 +53,74 @@ const fetchVideoTitle = async (videoId) => {
     }
 };
 
+// Fetch playlist entries without an API key by parsing the ytInitialData blob
+// embedded in the playlist page. Returns [{ videoId, title }] or null on failure.
+// Only the first page of the playlist is embedded (up to 100 videos).
+const MAX_PLAYLIST_ITEMS = 100;
+
+const fetchPlaylistItems = async (playlistId) => {
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(
+            `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}&hl=en`,
+            {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+                    'Accept-Language': 'en-US,en;q=0.9'
+                },
+                signal: controller.signal
+            }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return null;
+
+        const html = await res.text();
+        const match = html.match(/ytInitialData\s*=\s*(\{.+?\})\s*;\s*<\/script>/s);
+        if (!match) return null;
+        const data = JSON.parse(match[1]);
+
+        const items = [];
+        const seen = new Set();
+        const walk = (node) => {
+            if (!node || typeof node !== 'object' || items.length >= MAX_PLAYLIST_ITEMS) return;
+            if (Array.isArray(node)) {
+                node.forEach(walk);
+                return;
+            }
+            // Current markup
+            const lockup = node.lockupViewModel;
+            if (lockup && lockup.contentType === 'LOCKUP_CONTENT_TYPE_VIDEO' && lockup.contentId) {
+                if (!seen.has(lockup.contentId)) {
+                    seen.add(lockup.contentId);
+                    items.push({
+                        videoId: lockup.contentId,
+                        title: lockup.metadata?.lockupMetadataViewModel?.title?.content || lockup.contentId
+                    });
+                }
+                return;
+            }
+            // Legacy markup
+            const legacy = node.playlistVideoRenderer;
+            if (legacy && legacy.videoId && legacy.isPlayable !== false) {
+                if (!seen.has(legacy.videoId)) {
+                    seen.add(legacy.videoId);
+                    items.push({
+                        videoId: legacy.videoId,
+                        title: legacy.title?.runs?.[0]?.text || legacy.videoId
+                    });
+                }
+                return;
+            }
+            Object.values(node).forEach(walk);
+        };
+        walk(data);
+        return items;
+    } catch (e) {
+        return null;
+    }
+};
+
 const createRoom = async (roomId, hostId, name, style) => {
     const existing = await getRoom(roomId);
     if (existing) return existing;
@@ -238,6 +306,18 @@ const addToQueue = async (roomId, videoId) => {
     return room;
 };
 
+const addPlaylistToQueue = async (roomId, playlistId) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+
+    const items = await fetchPlaylistItems(playlistId);
+    if (!items || items.length === 0) return { room: null, added: 0 };
+
+    room.queue.push(...items);
+    await saveRoom(roomId, room);
+    return { room, added: items.length };
+};
+
 const removeFromQueue = async (roomId, index) => {
     const room = await getRoom(roomId);
     if (!room || typeof index !== 'number' || index < 0 || index >= room.queue.length) return null;
@@ -287,6 +367,7 @@ module.exports = {
     resumeVideo,
     seekVideo,
     addToQueue,
+    addPlaylistToQueue,
     removeFromQueue,
     playNext
 };
