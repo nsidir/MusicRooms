@@ -96,6 +96,29 @@ PORT=3000
 REDIS_URL=redis://localhost:6379
 ```
 
+### Quick start (Docker)
+
+If you have Docker and Docker Compose installed, you can spin up the entire stack (Redis, Node Server, and Web Client in Nginx) with a single command from the project root:
+
+```bash
+docker compose up --build
+```
+
+Once the containers are built and running, open [http://localhost](http://localhost) in your browser.
+
+- **To run in the background (detached mode):**
+  ```bash
+  docker compose up -d --build
+  ```
+- **To stop the containers:**
+  ```bash
+  docker compose down
+  ```
+- **To view logs:**
+  ```bash
+  docker compose logs -f
+  ```
+
 ### Running the pieces individually
 
 ```bash
@@ -170,7 +193,12 @@ Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `messa
 
 ## 🚢 Deployment
 
-See **[DEPLOY.md](DEPLOY.md)** for a complete VPS guide (nginx + systemd + Redis, HTTP on a bare IP now, two-command HTTPS upgrade once you have a domain). Ready-made configs live in [`deploy/`](deploy/).
+- **Deployment (Manual):** See **[DEPLOY.md](DEPLOY.md)** for a complete guide (nginx + systemd + Redis, HTTP on a bare IP now, two-command HTTPS upgrade once you have a domain). Ready-made configs live in [`deploy/`](deploy/).
+- **Docker Compose Deployment:** For a containerized deployment, run:
+  ```bash
+  docker compose up -d --build
+  ```
+  This will build and run all services (Redis, Node Server, Nginx Web Client). Ensure port `80` is open on your host to route web traffic.
 
 ---
 
