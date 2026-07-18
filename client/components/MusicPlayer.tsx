@@ -10,9 +10,10 @@ interface Props {
     playerRef: any;
     onReady: () => void;
     onChangeState: (state: string) => void;
+    onPlayerError: (reason: string) => void;
 }
 
-export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onChangeState }: Props) {
+export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onChangeState, onPlayerError }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const [containerWidth, setContainerWidth] = useState(0);
 
@@ -36,6 +37,7 @@ export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onCh
                         isDJ={isDJ}
                         onReady={onReady}
                         onChangeState={onChangeState}
+                        onPlayerError={onPlayerError}
                         playerRef={playerRef}
                         width={containerHeight * 16 / 9}
                         height={containerHeight}
@@ -55,6 +57,7 @@ export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onCh
                     }}
                     onChangeState={onChangeState}
                     onReady={onReady}
+                    onError={onPlayerError}
                     webViewProps={{
                         userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.114 Safari/537.36',
                         androidLayerType: 'hardware'

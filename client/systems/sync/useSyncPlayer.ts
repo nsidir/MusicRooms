@@ -112,6 +112,23 @@ export const useSyncPlayer = (
         }
     }, []);
 
+    // Player errors that mean this video will never play (embed blocked by the
+    // uploader, deleted/private, bad ID). Transient ones (html5 errors) are not
+    // worth skipping over.
+    const FATAL_PLAYER_ERRORS = ['embed_not_allowed', 'video_not_found', 'invalid_parameter'];
+
+    // The DJ's player failed on the current video: ask the server to skip it.
+    // Only the DJ reports — the server ignores anyone else, and a listener-side
+    // failure shouldn't skip the track for the whole room.
+    const onPlayerError = useCallback((reason: string) => {
+        const room = stateRef.current;
+        if (!room || !isDJRef.current) return;
+        if (!FATAL_PLAYER_ERRORS.includes(reason)) return;
+
+        console.log(`[Sync] Player error '${reason}' on ${room.videoId} — requesting skip`);
+        socket.emit('video_error', { roomId, videoId: room.videoId, reason });
+    }, [roomId]);
+
     // Player state transitions. On the DJ these drive the room.
     const onChangeState = useCallback(async (state: string) => {
         if (!isDJRef.current) return;
@@ -141,6 +158,7 @@ export const useSyncPlayer = (
         playerRef,
         onReady,
         onChangeState,
+        onPlayerError,
         isReady
     };
 };

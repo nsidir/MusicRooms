@@ -97,7 +97,7 @@ export default function Room() {
     const djName = roomState.djId ? (roomState.usernames[roomState.djId] || 'Unknown') : null;
 
     // Sync system: keeps the player aligned with the room
-    const { playerRef, onReady, onChangeState } = useSyncPlayer(
+    const { playerRef, onReady, onChangeState, onPlayerError } = useSyncPlayer(
         roomState.currentVideo,
         isDJ,
         roomId
@@ -352,6 +352,7 @@ export default function Room() {
                         playerRef={playerRef}
                         onReady={onReady}
                         onChangeState={onChangeState}
+                        onPlayerError={onPlayerError}
                     />
                 ) : (
                     <View className="w-full aspect-video bg-surface rounded-2xl justify-center items-center border border-gray-800">

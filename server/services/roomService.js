@@ -36,7 +36,11 @@ const getAllRooms = async () => {
 };
 
 // Fetch a human-readable title without an API key via YouTube oEmbed.
-const fetchVideoTitle = async (videoId) => {
+// oEmbed doubles as an embeddability probe: videos whose owner disabled
+// embedding (and age-restricted ones) return 401/403 here even though they
+// play fine on youtube.com. On network failure we assume embeddable rather
+// than blocking valid tracks.
+const fetchVideoMeta = async (videoId) => {
     try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 3000);
@@ -45,11 +49,13 @@ const fetchVideoTitle = async (videoId) => {
             { signal: controller.signal }
         );
         clearTimeout(timer);
-        if (!res.ok) return null;
-        const data = await res.json();
-        return data.title || null;
+        if (res.ok) {
+            const data = await res.json();
+            return { title: data.title || null, embeddable: true };
+        }
+        return { title: null, embeddable: res.status !== 401 && res.status !== 403 };
     } catch (e) {
-        return null;
+        return { title: null, embeddable: true };
     }
 };
 
@@ -234,10 +240,12 @@ const playVideo = async (roomId, videoId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    const title = await fetchVideoTitle(videoId);
+    const meta = await fetchVideoMeta(videoId);
+    if (!meta.embeddable) return { error: 'not_embeddable' };
+
     room.currentVideo = {
         videoId,
-        title: title || videoId,
+        title: meta.title || videoId,
         position: 0,
         startedAt: Date.now(),
         paused: false
@@ -245,7 +253,7 @@ const playVideo = async (roomId, videoId) => {
     room.isPlaying = true;
 
     await saveRoom(roomId, room);
-    return room;
+    return { room };
 };
 
 const pauseVideo = async (roomId, position) => {
@@ -300,10 +308,12 @@ const addToQueue = async (roomId, videoId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    const title = await fetchVideoTitle(videoId);
-    room.queue.push({ videoId, title: title || videoId });
+    const meta = await fetchVideoMeta(videoId);
+    if (!meta.embeddable) return { error: 'not_embeddable' };
+
+    room.queue.push({ videoId, title: meta.title || videoId });
     await saveRoom(roomId, room);
-    return room;
+    return { room };
 };
 
 const addPlaylistToQueue = async (roomId, playlistId) => {

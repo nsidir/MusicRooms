@@ -8,6 +8,7 @@ interface Props {
     isDJ: boolean;
     onReady: () => void;
     onChangeState: (state: string) => void;
+    onPlayerError: (reason: string) => void;
     playerRef: any; // parent-facing facade: seekTo / getCurrentTime / playVideo / pauseVideo
     width: number;
     height: number;
@@ -22,7 +23,17 @@ const YT_STATE_MAP: { [key: number]: string } = {
     5: 'cued'
 };
 
-export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeState, playerRef, width, height }: Props) {
+// IFrame API error codes → the same reason strings react-native-youtube-iframe
+// uses, so the sync layer handles both platforms uniformly.
+const YT_ERROR_MAP: { [key: number]: string } = {
+    2: 'invalid_parameter',
+    5: 'html5_error',
+    100: 'video_not_found',
+    101: 'embed_not_allowed',
+    150: 'embed_not_allowed'
+};
+
+export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeState, onPlayerError, playerRef, width, height }: Props) {
     const internalPlayerRef = useRef<any>(null);
     const [playerState, setPlayerState] = useState('unstarted');
     const [showJoinOverlay, setShowJoinOverlay] = useState(false);
@@ -36,6 +47,10 @@ export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeStat
         const stateStr = YT_STATE_MAP[event.data] || 'unknown';
         setPlayerState(stateStr);
         onChangeState(stateStr);
+    };
+
+    const onPlayerErrorEvent = (event: any) => {
+        onPlayerError(YT_ERROR_MAP[event.data] || 'unknown');
     };
 
     // Expose a stable imperative facade to the sync system
@@ -114,6 +129,7 @@ export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeStat
                 opts={opts}
                 onReady={onPlayerReady}
                 onStateChange={onPlayerStateChange}
+                onError={onPlayerErrorEvent}
             />
             {showJoinOverlay && (
                 <TouchableOpacity

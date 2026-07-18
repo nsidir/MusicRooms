@@ -14,6 +14,7 @@ const {
     handleSeekVideo,
     handleVideoEnded,
     handlePlayNext,
+    handleVideoError,
     handleAddToQueue,
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
@@ -106,6 +107,7 @@ const setupSocket = (io) => {
         socket.on('seek_video', (data) => handleSeekVideo(io, socket, data));
         socket.on('video_ended', (data) => handleVideoEnded(io, socket, data));
         socket.on('play_next', (data) => handlePlayNext(io, socket, data));
+        socket.on('video_error', (data) => handleVideoError(io, socket, data));
 
         // --- Queue ---
         socket.on('add_to_queue', (data) => handleAddToQueue(io, socket, data));

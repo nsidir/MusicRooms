@@ -163,14 +163,21 @@ const requireDj = async (roomId, userId) => {
     return room && room.djId === userId;
 };
 
+const NOT_EMBEDDABLE_MESSAGE =
+    'That video can\'t be played here — its owner blocked playback outside YouTube (or it\'s age-restricted). Try a different upload of the track.';
+
 const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
-    const room = await playVideo(roomId, videoId);
-    if (room) {
-        io.to(roomId).emit('room_state', room);
-        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+    const result = await playVideo(roomId, videoId);
+    if (!result) return;
+    if (result.error === 'not_embeddable') {
+        socket.emit('error_message', { message: NOT_EMBEDDABLE_MESSAGE });
+        return;
     }
+
+    io.to(roomId).emit('room_state', result.room);
+    systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`);
 };
 
 const handlePauseVideo = async (io, socket, { roomId, position }) => {
@@ -211,6 +218,25 @@ const handlePlayNext = async (io, socket, { roomId }) => {
     await handleVideoEnded(io, socket, { roomId });
 };
 
+// DJ's player reported the current video can't play (embed blocked, deleted,
+// region-locked…). Verify it's still the current track, then skip past it.
+const handleVideoError = async (io, socket, { roomId, videoId }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await getRoom(roomId);
+    if (!room || !room.currentVideo || room.currentVideo.videoId !== videoId) return;
+
+    const skippedTitle = room.currentVideo.title || videoId;
+    const next = await playNext(roomId);
+    if (!next) return;
+
+    io.to(roomId).emit('room_state', next);
+    systemMessage(io, roomId, `Skipped "${skippedTitle}" — YouTube won't play it in embedded players.`);
+    if (next.currentVideo) {
+        systemMessage(io, roomId, `Now playing: ${next.currentVideo.title}`);
+    }
+};
+
 // --- Queue (anyone can add, DJ can remove) ---
 
 const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
@@ -222,12 +248,16 @@ const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
         return handlePlayVideo(io, socket, { roomId, videoId });
     }
 
-    const room = await addToQueue(roomId, videoId);
-    if (room) {
-        io.to(roomId).emit('room_state', room);
-        const added = room.queue[room.queue.length - 1];
-        systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued: ${added.title}`);
+    const result = await addToQueue(roomId, videoId);
+    if (!result) return;
+    if (result.error === 'not_embeddable') {
+        socket.emit('error_message', { message: NOT_EMBEDDABLE_MESSAGE });
+        return;
     }
+
+    io.to(roomId).emit('room_state', result.room);
+    const added = result.room.queue[result.room.queue.length - 1];
+    systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued: ${added.title}`);
 };
 
 const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
@@ -289,6 +319,7 @@ module.exports = {
     handleSeekVideo,
     handleVideoEnded,
     handlePlayNext,
+    handleVideoError,
     handleAddToQueue,
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
