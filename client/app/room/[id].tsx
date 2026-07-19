@@ -107,6 +107,15 @@ export default function Room() {
     const isOwner = !!(userId && roomState.ownerId === userId);
     const djName = roomState.djId ? (roomState.usernames[roomState.djId] || 'Unknown') : null;
 
+    // Browser tab title: room name + whatever's currently playing (web only)
+    useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const roomName = roomState.name || roomId;
+        const nowPlaying = roomState.currentVideo?.title;
+        document.title = nowPlaying ? `${nowPlaying} - ${roomName}` : roomName;
+        return () => { document.title = 'MusicRooms'; };
+    }, [roomState.name, roomId, roomState.currentVideo?.title]);
+
     // Sync system: keeps the player aligned with the room
     const { playerRef, onReady, onChangeState, onPlayerError } = useSyncPlayer(
         roomState.currentVideo,
