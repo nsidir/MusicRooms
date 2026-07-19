@@ -10,8 +10,8 @@
 
 [Unit]
 Description=MusicRooms realtime server
-After=network.target redis-server.service
-Wants=redis-server.service
+After=network.target redis-server.service musicrooms-search.service
+Wants=redis-server.service musicrooms-search.service
 
 [Service]
 Type=simple

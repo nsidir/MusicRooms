@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert } from 'react-native';
+import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -7,10 +7,19 @@ import { useSyncPlayer } from '../../systems/sync/useSyncPlayer';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
 import MusicPlayer from '../../components/MusicPlayer';
 import { socket, initializeSocket } from '../../services/socket';
+import { API_URL } from '../../services/api';
 
 interface QueueItem {
     videoId: string;
     title: string;
+}
+
+interface SearchResult {
+    videoId: string;
+    title: string;
+    artists: string;
+    duration: string | null;
+    thumbnail: string | null;
 }
 
 interface RoomState {
@@ -89,6 +98,8 @@ export default function Room() {
 
     const [videoInput, setVideoInput] = useState('');
     const [chatInput, setChatInput] = useState('');
+    const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+    const [searching, setSearching] = useState(false);
     const flatListRef = useRef<FlatList>(null);
     const msgCounter = useRef(0);
 
@@ -181,6 +192,40 @@ export default function Room() {
     }, [roomId]);
 
     // --- Actions ---
+    // Any non-link text in the track input is treated as a YouTube Music search
+    const handleSearch = async () => {
+        const q = videoInput.trim();
+        if (!q) return;
+        setSearching(true);
+        setSearchResults([]);
+        try {
+            const res = await fetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Search failed');
+            setSearchResults(data.results || []);
+            if (!data.results?.length) showAlert('No results', `Nothing found for "${q}".`);
+        } catch (e: any) {
+            showAlert('Search failed', e?.message || 'Please try again.');
+        } finally {
+            setSearching(false);
+        }
+    };
+
+    const clearSearch = () => {
+        setSearchResults([]);
+        setSearching(false);
+    };
+
+    const handleQueueResult = (result: SearchResult) => {
+        socket.emit('add_to_queue', { roomId, videoId: result.videoId });
+    };
+
+    const handlePlayResult = (result: SearchResult) => {
+        socket.emit('play_video', { roomId, videoId: result.videoId });
+        clearSearch();
+        setVideoInput('');
+    };
+
     const handlePlayNow = () => {
         const vId = extractVideoId(videoInput);
         if (vId) {
@@ -193,7 +238,7 @@ export default function Room() {
             socket.emit('add_playlist_to_queue', { roomId, playlistId: pId });
             return setVideoInput('');
         }
-        showAlert('Invalid link', 'Paste a YouTube video or playlist link.');
+        handleSearch();
     };
 
     const handleAddToQueue = () => {
@@ -207,7 +252,7 @@ export default function Room() {
             socket.emit('add_playlist_to_queue', { roomId, playlistId: pId });
             return setVideoInput('');
         }
-        showAlert('Invalid link', 'Paste a YouTube video or playlist link.');
+        handleSearch();
     };
 
     const handleSkip = () => socket.emit('play_next', { roomId });
@@ -369,12 +414,12 @@ export default function Room() {
 
             {renderQueue()}
 
-            {/* Track input: DJ can play instantly, everyone can queue */}
+            {/* Track input: search by name or paste a link; DJ can play instantly, everyone can queue */}
             <View className="mb-4">
                 <View className="flex-row">
                     <TextInput
                         className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
-                        placeholder="YouTube video or playlist link"
+                        placeholder="Search a song, or paste a YouTube link"
                         placeholderTextColor="#666"
                         value={videoInput}
                         onChangeText={setVideoInput}
@@ -396,6 +441,65 @@ export default function Room() {
                         <Text className="text-white font-bold">Queue</Text>
                     </TouchableOpacity>
                 </View>
+
+                {/* Search results: tap + to queue (list stays open for adding several) */}
+                {(searching || searchResults.length > 0) && (
+                    <View className="bg-surface border border-gray-700 rounded-xl mt-2 overflow-hidden">
+                        <View className="flex-row justify-between items-center px-3 py-2 border-b border-gray-800">
+                            <Text className="text-gray-400 text-xs font-bold">
+                                {searching ? 'Searching…' : `Results (${searchResults.length})`}
+                            </Text>
+                            {!searching && (
+                                <TouchableOpacity onPress={clearSearch} className="p-1">
+                                    <Ionicons name="close" size={16} color="#666" />
+                                </TouchableOpacity>
+                            )}
+                        </View>
+                        {searching ? (
+                            <View className="py-4 items-center">
+                                <ActivityIndicator color="#E11D48" />
+                            </View>
+                        ) : (
+                            searchResults.map((result) => (
+                                <View
+                                    key={result.videoId}
+                                    className="flex-row items-center px-3 py-2 border-b border-gray-800/50"
+                                >
+                                    {result.thumbnail ? (
+                                        <Image
+                                            source={{ uri: result.thumbnail }}
+                                            style={{ width: 40, height: 40, borderRadius: 6 }}
+                                        />
+                                    ) : (
+                                        <View className="w-10 h-10 rounded-md bg-gray-800 items-center justify-center">
+                                            <Ionicons name="musical-note" size={16} color="#666" />
+                                        </View>
+                                    )}
+                                    <View className="flex-1 ml-3 mr-2">
+                                        <Text className="text-white text-sm" numberOfLines={1}>{result.title}</Text>
+                                        <Text className="text-gray-500 text-xs" numberOfLines={1}>
+                                            {result.artists}{result.duration ? `  ·  ${result.duration}` : ''}
+                                        </Text>
+                                    </View>
+                                    {isDJ && (
+                                        <TouchableOpacity
+                                            onPress={() => handlePlayResult(result)}
+                                            className="bg-primary w-8 h-8 rounded-full items-center justify-center mr-2"
+                                        >
+                                            <Ionicons name="play" size={14} color="white" />
+                                        </TouchableOpacity>
+                                    )}
+                                    <TouchableOpacity
+                                        onPress={() => handleQueueResult(result)}
+                                        className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
+                                    >
+                                        <Ionicons name="add" size={16} color="white" />
+                                    </TouchableOpacity>
+                                </View>
+                            ))
+                        )}
+                    </View>
+                )}
             </View>
         </View>
     );

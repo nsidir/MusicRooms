@@ -14,6 +14,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip and remove. When a track ends, the next one auto-plays for everyone.
+- **Track search** — type a song name to search YouTube Music (via [ytmusicapi](https://github.com/sigma67/ytmusicapi)) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices.
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
 - **Ownership** — the room's creator is its owner and can close the room for everyone.
@@ -30,7 +31,13 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 │                     │                          │        │         │
 │  YouTube IFrame     │  HTTP: /api/*            │        ▼         │
 │  player             │ ───────────────────────▶ │      Redis       │
-└─────────────────────┘                          └──────────────────┘
+└─────────────────────┘                          └────────┬─────────┘
+                                                          │ /api/search
+                                                          ▼
+                                                 ┌──────────────────┐
+                                                 │  Python sidecar  │
+                                                 │  ytmusicapi      │
+                                                 └──────────────────┘
 ```
 
 The **server is the single source of truth**. All room state — members, roles, current video, playhead, queue — lives in Redis and is mutated only by validated Socket.IO events. Clients render whatever the latest `room_state` broadcast says.
@@ -79,14 +86,15 @@ Membership is *sanitized* against the actually-connected sockets on every join/l
 ### Prerequisites
 
 - **Node.js** ≥ 18 (uses built-in `fetch`)
+- **Python** ≥ 3.9 with `venv` (for the YouTube Music search service)
 - **Redis** running locally (or set `USE_MOCK_REDIS=true` to use an in-memory mock)
 - **npm**
 
 ### Quick start (Makefile)
 
 ```bash
-make install       # install server + client dependencies
-make dev           # run server and web client together (Ctrl+C stops both)
+make install       # install server + client dependencies and the search service venv
+make dev           # run server, search service, and web client together (Ctrl+C stops all)
 ```
 
 Configure `server/.env` first:
@@ -123,6 +131,7 @@ Once the containers are built and running, open [http://localhost](http://localh
 
 ```bash
 make server        # server only  (cd server && npm run dev)
+make search        # search service only (uvicorn on :8001)
 make client        # web client only (cd client && npm run web)
 
 cd client

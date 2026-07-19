@@ -9,14 +9,22 @@ services:
     restart: unless-stopped
     # Redis is only accessible internally by default, no ports exposed to host
 
+  search:
+    build:
+      context: ./search
+    restart: unless-stopped
+    # Internal only: the Node server proxies /api/search to it
+
   server:
     build:
       context: ./server
     environment:
       - PORT=3000
       - REDIS_URL=redis://redis:6379
+      - SEARCH_SERVICE_URL=http://search:8001
     depends_on:
       - redis
+      - search
     restart: unless-stopped
     # No ports exposed directly; Nginx handles routing
 

@@ -10,6 +10,7 @@ Browser ──► nginx :80 ──┬── static files  (client/dist → /var/
                         ├── /api/*       ──► Node :3000 (localhost only)
                         └── /socket.io/* ──► Node :3000 (websockets)
 Node ──► Redis :6379 (localhost only)
+Node ──► Python search sidecar :8001 (localhost only, ytmusicapi)
 ```
 
 Everything is same-origin, so no CORS or mixed-content issues now or after HTTPS.
@@ -20,7 +21,7 @@ Everything is same-origin, so no CORS or mixed-content issues now or after HTTPS
 
 ```bash
 sudo apt update
-sudo apt install -y nginx redis-server git curl
+sudo apt install -y nginx redis-server git curl python3-venv
 
 # Node.js 20 LTS (or newer)
 curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
@@ -66,15 +67,17 @@ sudo useradd -r -s /usr/sbin/nologin musicrooms
 sudo chown -R musicrooms:musicrooms /opt/musicrooms
 
 sudo cp deploy/musicrooms.service /etc/systemd/system/
+sudo cp deploy/musicrooms-search.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now musicrooms
+sudo systemctl enable --now musicrooms-search musicrooms
 
 # Verify
-systemctl status musicrooms
-curl http://127.0.0.1:3000/api/health     # → {"ok":true}
+systemctl status musicrooms musicrooms-search
+curl http://127.0.0.1:3000/api/health                # → {"ok":true}
+curl "http://127.0.0.1:3000/api/search?q=daft+punk"  # → {"results":[...]}
 ```
 
-Logs: `journalctl -u musicrooms -f`
+Logs: `journalctl -u musicrooms -f` (and `-u musicrooms-search` for the search sidecar)
 
 ## 5. Configure nginx
 
@@ -105,7 +108,7 @@ sudo -u musicrooms git pull
 make install                       # only needed if dependencies changed
 make build
 sudo cp -r client/dist/* /var/www/musicrooms/
-sudo systemctl restart musicrooms
+sudo systemctl restart musicrooms musicrooms-search
 ```
 
 ---

@@ -36,6 +36,33 @@ app.post('/api/signup', authLimiter, authController.signup);
 app.post('/api/login', authLimiter, authController.login);
 app.get('/api/me', authController.me);
 
+// YouTube Music search, proxied to the Python ytmusicapi sidecar
+const SEARCH_SERVICE_URL = process.env.SEARCH_SERVICE_URL || 'http://localhost:8001';
+
+const searchLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30, // per IP per minute
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many searches, slow down a little' }
+});
+
+app.get('/api/search', searchLimiter, async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    if (!q) return res.status(400).json({ error: 'Missing search query' });
+
+    try {
+        const upstream = await fetch(
+            `${SEARCH_SERVICE_URL}/search?q=${encodeURIComponent(q)}`,
+            { signal: AbortSignal.timeout(8000) }
+        );
+        if (!upstream.ok) return res.status(502).json({ error: 'Search is unavailable right now' });
+        res.json(await upstream.json());
+    } catch (e) {
+        res.status(502).json({ error: 'Search is unavailable right now' });
+    }
+});
+
 const server = http.createServer(app);
 
 const io = new Server(server, {
