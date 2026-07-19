@@ -85,56 +85,30 @@ Membership is *sanitized* against the actually-connected sockets on every join/l
 
 ### Prerequisites
 
-- **Node.js** ≥ 18 (uses built-in `fetch`)
-- **Python** ≥ 3.9 with `venv` (for the YouTube Music search service)
-- **Redis** running locally (or set `USE_MOCK_REDIS=true` to use an in-memory mock)
-- **npm**
+- **Docker** with **Docker Compose**
 
-### Quick start (Makefile)
+### Run it
 
-```bash
-make install       # install server + client dependencies and the search service venv
-make dev           # run server, search service, and web client together (Ctrl+C stops all)
-```
-
-Configure `server/.env` first:
-
-```
-PORT=3000
-REDIS_URL=redis://localhost:6379
-```
-
-### Quick start (Docker)
-
-If you have Docker and Docker Compose installed, you can spin up the entire stack (Redis, Node Server, and Web Client in Nginx) with a single command from the project root:
+From the project root:
 
 ```bash
-docker compose up --build
+docker compose up -d --build     # or: make up
 ```
 
-Once the containers are built and running, open [http://localhost](http://localhost) in your browser.
-
-- **To run in the background (detached mode):**
-  ```bash
-  docker compose up -d --build
-  ```
-- **To stop the containers:**
-  ```bash
-  docker compose down
-  ```
-- **To view logs:**
-  ```bash
-  docker compose logs -f
-  ```
-
-### Running the pieces individually
+This builds and starts the whole stack — Redis, the Python search service, the Node server, and the web client behind nginx. Then open [http://localhost:4021](http://localhost:4021) in your browser.
 
 ```bash
-make server        # server only  (cd server && npm run dev)
-make search        # search service only (uvicorn on :8001)
-make client        # web client only (cd client && npm run web)
+make logs          # follow logs        (docker compose logs -f)
+make down          # stop everything    (docker compose down)
+make ps            # container status   (docker compose ps)
+```
 
-cd client
+### Native mobile apps
+
+The Android/iOS clients are built with Expo from `client/`:
+
+```bash
+cd client && npm install
 npm run android    # Android emulator/device
 npm run ios        # iOS simulator/device
 ```
@@ -143,7 +117,7 @@ npm run ios        # iOS simulator/device
 
 ### Try it
 
-Open two browser tabs → create a room in one, join it from the other → paste any YouTube link → pause, seek, and skip as the DJ and watch the other tab follow.
+Open two browser tabs → create a room in one, join it from the other → search for a song (or paste any YouTube link) → pause, seek, and skip as the DJ and watch the other tab follow.
 
 ---
 
@@ -151,6 +125,8 @@ Open two browser tabs → create a room in one, join it from the other → paste
 
 ```
 MusicRooms/
+├── search/
+│   └── main.py                   # FastAPI + ytmusicapi search sidecar (/search)
 ├── server/
 │   ├── index.js                  # Express app + Socket.IO bootstrap
 │   ├── socket.js                 # Connection auth + event wiring
@@ -202,12 +178,7 @@ Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `messa
 
 ## 🚢 Deployment
 
-- **Deployment (Manual):** See **[DEPLOY.md](DEPLOY.md)** for a complete guide (nginx + systemd + Redis, HTTP on a bare IP now, two-command HTTPS upgrade once you have a domain). Ready-made configs live in [`deploy/`](deploy/).
-- **Docker Compose Deployment:** For a containerized deployment, run:
-  ```bash
-  docker compose up -d --build
-  ```
-  This will build and run all services (Redis, Node Server, Nginx Web Client). Ensure port `80` is open on your host to route web traffic.
+Deployment is the same `docker compose up -d --build` as local — the stack is self-contained (Redis, search service, Node server, nginx web client). The web client listens on host port `4021`; point your reverse proxy or firewall at it (or change the port mapping in `docker-compose.yml`).
 
 ---
 
@@ -216,6 +187,8 @@ Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `messa
 **Client:** Expo / React Native, expo-router, NativeWind (Tailwind), socket.io-client, react-native-youtube-iframe (native), react-youtube (web)
 
 **Server:** Node.js, Express, Socket.IO, Redis (ioredis), bcryptjs
+
+**Search:** Python, FastAPI, [ytmusicapi](https://github.com/sigma67/ytmusicapi)
 
 ---
 

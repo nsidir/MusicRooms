@@ -47,6 +47,8 @@ const searchLimiter = rateLimit({
     message: { error: 'Too many searches, slow down a little' }
 });
 
+const { fetchVideoMeta } = require('./services/roomService');
+
 app.get('/api/search', searchLimiter, async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
     if (!q) return res.status(400).json({ error: 'Missing search query' });
@@ -57,7 +59,12 @@ app.get('/api/search', searchLimiter, async (req, res) => {
             { signal: AbortSignal.timeout(8000) }
         );
         if (!upstream.ok) return res.status(502).json({ error: 'Search is unavailable right now' });
-        res.json(await upstream.json());
+        const data = await upstream.json();
+
+        // Drop results the player couldn't embed anyway (verdicts are Redis-cached)
+        const results = Array.isArray(data.results) ? data.results : [];
+        const meta = await Promise.all(results.map(r => fetchVideoMeta(r.videoId)));
+        res.json({ results: results.filter((_, i) => meta[i].embeddable) });
     } catch (e) {
         res.status(502).json({ error: 'Search is unavailable right now' });
     }

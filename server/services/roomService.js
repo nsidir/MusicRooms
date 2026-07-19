@@ -40,7 +40,15 @@ const getAllRooms = async () => {
 // embedding (and age-restricted ones) return 401/403 here even though they
 // play fine on youtube.com. On network failure we assume embeddable rather
 // than blocking valid tracks.
+// Verdicts are cached in Redis so search-result filtering and repeat queue
+// adds don't re-probe YouTube. Only definitive HTTP answers are cached.
+const VIDEO_META_TTL = 3600 * 24; // 24 hours
+
 const fetchVideoMeta = async (videoId) => {
+    const cacheKey = `videometa:${videoId}`;
+    const cached = await redis.get(cacheKey).catch(() => null);
+    if (cached) return JSON.parse(cached);
+
     try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 3000);
@@ -49,11 +57,15 @@ const fetchVideoMeta = async (videoId) => {
             { signal: controller.signal }
         );
         clearTimeout(timer);
+        let meta;
         if (res.ok) {
             const data = await res.json();
-            return { title: data.title || null, embeddable: true };
+            meta = { title: data.title || null, embeddable: true };
+        } else {
+            meta = { title: null, embeddable: res.status !== 401 && res.status !== 403 };
         }
-        return { title: null, embeddable: res.status !== 401 && res.status !== 403 };
+        redis.set(cacheKey, JSON.stringify(meta), 'EX', VIDEO_META_TTL).catch(() => {});
+        return meta;
     } catch (e) {
         return { title: null, embeddable: true };
     }
@@ -366,6 +378,7 @@ const playNext = async (roomId) => {
 module.exports = {
     getRoom,
     saveRoom,
+    fetchVideoMeta,
     getAllRooms,
     createRoom,
     deleteRoom,
