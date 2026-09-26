@@ -7,36 +7,54 @@ services:
     volumes:
       - redis_data:/data
     restart: unless-stopped
-    # Redis is only accessible internally by default, no ports exposed to host
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: musicrooms-db
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    restart: unless-stopped
 
   search:
     build:
       context: ./search
     restart: unless-stopped
-    # Internal only: the Node server proxies /api/search to it
 
   server:
     build:
       context: ./server
+    user: root # Bypasses Alpine permission issues on mounted volumes
+    ports:
+      - "3000:3000" # Expose directly so you can hit it from your host
     environment:
+      - NODE_ENV=development # Remove in production, overrides PROD in Dockerfile
       - PORT=3000
       - REDIS_URL=redis://redis:6379
       - SEARCH_SERVICE_URL=http://search:8001
+      - DATABASE_URL=postgresql://postgres:password@db:5432/musicrooms-db
+    volumes:
+      - ./server:/usr/src/app # Syncs your local code changes live
+      - /usr/src/app/node_modules # Preserves container's installed dependencies
     depends_on:
       - redis
       - search
+      - db
     restart: unless-stopped
-    # No ports exposed directly; Nginx handles routing
 
   web:
     build:
       context: ./client
     ports:
       - "4021:80"
-      # Expose 443 here later if terminating SSL inside Docker
     depends_on:
       - server
     restart: unless-stopped
 
 volumes:
   redis_data:
+  db_data:
