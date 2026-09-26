@@ -6,6 +6,9 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const { setupSocket } = require('./socket');
 require('./redisClient'); // establish the Redis connection early
+const { pool } = require('./db'); // establish the PostgreSQL pool early
+const { getAllUsers, getUserByIdHandler, getUserByUsernameHandler } = require('./services/userService');
+
 
 const app = express();
 
@@ -31,7 +34,20 @@ const authLimiter = rateLimit({
 
 const authController = require('./controllers/authController');
 
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.get('/api/health', async (req, res) => {
+    let dbStatus = 'connected';
+    try {
+        await pool.query('SELECT 1');
+    } catch (e) {
+        dbStatus = 'disconnected';
+    }
+    res.json({ ok: true, postgres: dbStatus });
+});
+
+app.get('/api/users', getAllUsers);
+app.get('/api/users/:id', getUserByIdHandler);
+app.get('/api/users/username/:username', getUserByUsernameHandler);
+
 app.post('/api/signup', authLimiter, authController.signup);
 app.post('/api/login', authLimiter, authController.login);
 app.get('/api/me', authController.me);

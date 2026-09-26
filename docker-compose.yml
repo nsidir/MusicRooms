@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   redis:
     image: redis:7-alpine
@@ -28,18 +26,33 @@ services:
   server:
     build:
       context: ./server
-    user: root # Bypasses Alpine permission issues on mounted volumes
+      dockerfile: Dockerfile.dev
+
+    user: root
+
     ports:
-      - "3000:3000" # Expose directly so you can hit it from your host
+      - "3000:3000"
+
     environment:
-      - NODE_ENV=development # Remove in production, overrides PROD in Dockerfile
-      - PORT=3000
-      - REDIS_URL=redis://redis:6379
-      - SEARCH_SERVICE_URL=http://search:8001
-      - DATABASE_URL=postgresql://postgres:password@db:5432/musicrooms-db
+      NODE_ENV: development
+      PORT: 3000
+
+      REDIS_URL: redis://redis:6379
+
+      SEARCH_SERVICE_URL: http://search:8001
+
+      DATABASE_URL: postgresql://postgres:password@db:5432/musicrooms-db
+
     volumes:
-      - ./server:/usr/src/app # Syncs your local code changes live
-      - /usr/src/app/node_modules # Preserves container's installed dependencies
+      # Mount source code for live development
+      - ./server:/usr/src/app
+
+      # Keep node_modules inside Docker
+      - server_node_modules:/usr/src/app/node_modules
+
+    # Automatically install dependencies if the volume is empty
+    command: sh -c "if [ ! -d node_modules/drizzle-orm ]; then npm install; fi && npm start"
+
     depends_on:
       - redis
       - search
@@ -58,3 +71,4 @@ services:
 volumes:
   redis_data:
   db_data:
+  server_node_modules:
