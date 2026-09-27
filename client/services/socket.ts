@@ -1,6 +1,6 @@
-import io from 'socket.io-client';
-import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
+import io from 'socket.io-client';
 
 // Server URL resolution, in priority order:
 // 1. EXPO_PUBLIC_SERVER_URL — explicit override, baked in at build time
@@ -8,7 +8,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // 2. Web production: same origin — nginx proxies /api and /socket.io to Node
 // 3. Web dev: the Expo dev server's host, port 3000
 // 4. Native dev: your machine's LAN IP below
-const NATIVE_DEV_SERVER_IP = '172.31.224.211';
+// const NATIVE_DEV_SERVER_IP = '172.31.224.211';
+const NATIVE_DEV_SERVER_IP = '192.168.1.196';
 const DEV_SERVER_PORT = 3000;
 
 const resolveServerUrl = (): string => {
