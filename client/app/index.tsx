@@ -74,8 +74,8 @@ export default function HomeScreen() {
     const handleViewProfile = () => {
         setShowProfileMenu(false);
         router.push({
-            pathname: "/profile/[id]",
-            params: { id: username }
+            pathname: "/profile/[username]",
+            params: { username }
         });
     };
 
