@@ -43,8 +43,9 @@ services:
       # Keep node_modules inside Docker
       - server_node_modules:/usr/src/app/node_modules
 
-    # Automatically install dependencies if the volume is empty
-    command: sh -c "if [ ! -d node_modules/drizzle-orm ]; then npm install; fi && npm start"
+    # Sync the node_modules volume with package.json on every start, so newly
+    # added dependencies get installed (a no-op when already up to date)
+    command: sh -c "npm install --no-audit --no-fund && npm start"
 
     depends_on:
       - redis
