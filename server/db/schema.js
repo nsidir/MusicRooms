@@ -1,0 +1,169 @@
+const { pgTable, varchar, text, boolean, timestamp, jsonb, index, uniqueIndex } = require('drizzle-orm/pg-core');
+const { relations } = require('drizzle-orm');
+
+// Users Table
+const users = pgTable('users', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  username: varchar('username', { length: 255 }).notNull().unique(),
+  passwordHash: varchar('password_hash', { length: 255 }),
+  token: varchar('token', { length: 255 }),
+  isGuest: boolean('is_guest').default(false).notNull(),
+  avatarUrl: text('avatar_url'),
+  bio: text('bio'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('users_username_idx').on(table.username),
+]);
+
+// User Preferences Table
+const userPreferences = pgTable('user_preferences', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  userId: varchar('user_id', { length: 255 })
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  theme: varchar('theme', { length: 50 }).default('default').notNull(),
+  defaultRoomSettings: jsonb('default_room_settings'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+// Friendships Table
+const friendships = pgTable('friendships', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  userId: varchar('user_id', { length: 255 })
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  friendId: varchar('friend_id', { length: 255 })
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  status: varchar('status', { length: 50 }).default('pending').notNull(), // 'pending', 'accepted', 'rejected', 'blocked'
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('friendships_user_id_idx').on(table.userId),
+  index('friendships_friend_id_idx').on(table.friendId),
+  uniqueIndex('friendships_user_friend_unique').on(table.userId, table.friendId),
+]);
+
+// Rooms Table
+const rooms = pgTable('rooms', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  name: varchar('name', { length: 255 }).notNull(),
+  description: text('description'),
+  style: varchar('style', { length: 50 }).default('default').notNull(),
+  isPrivate: boolean('is_private').default(false).notNull(),
+  ownerId: varchar('owner_id', { length: 255 }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('rooms_owner_id_idx').on(table.ownerId),
+]);
+
+// Room Members Table
+const roomMembers = pgTable('room_members', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  roomId: varchar('room_id', { length: 255 })
+    .notNull()
+    .references(() => rooms.id, { onDelete: 'cascade' }),
+  userId: varchar('user_id', { length: 255 })
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  role: varchar('role', { length: 50 }).default('member').notNull(), // 'owner', 'admin', 'member'
+  joinedAt: timestamp('joined_at').defaultNow().notNull(),
+}, (table) => [
+  index('room_members_room_id_idx').on(table.roomId),
+  index('room_members_user_id_idx').on(table.userId),
+  uniqueIndex('room_members_room_user_unique').on(table.roomId, table.userId),
+]);
+
+// Watch / History Table
+const watchHistory = pgTable('watch_history', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  roomId: varchar('room_id', { length: 255 })
+    .references(() => rooms.id, { onDelete: 'set null' }),
+  userId: varchar('user_id', { length: 255 })
+    .references(() => users.id, { onDelete: 'set null' }),
+  videoId: varchar('video_id', { length: 255 }).notNull(),
+  title: text('title'),
+  playedAt: timestamp('played_at').defaultNow().notNull(),
+}, (table) => [
+  index('watch_history_room_id_idx').on(table.roomId),
+  index('watch_history_user_id_idx').on(table.userId),
+  index('watch_history_played_at_idx').on(table.playedAt),
+]);
+
+// Relationships
+const usersRelations = relations(users, ({ one, many }) => ({
+  preferences: one(userPreferences, {
+    fields: [users.id],
+    references: [userPreferences.userId],
+  }),
+  sentFriendRequests: many(friendships, { relationName: 'sentFriendRequests' }),
+  receivedFriendRequests: many(friendships, { relationName: 'receivedFriendRequests' }),
+  roomMemberships: many(roomMembers),
+  watchHistory: many(watchHistory),
+}));
+
+const userPreferencesRelations = relations(userPreferences, ({ one }) => ({
+  user: one(users, {
+    fields: [userPreferences.userId],
+    references: [users.id],
+  }),
+}));
+
+const friendshipsRelations = relations(friendships, ({ one }) => ({
+  user: one(users, {
+    fields: [friendships.userId],
+    references: [users.id],
+    relationName: 'sentFriendRequests',
+  }),
+  friend: one(users, {
+    fields: [friendships.friendId],
+    references: [users.id],
+    relationName: 'receivedFriendRequests',
+  }),
+}));
+
+const roomsRelations = relations(rooms, ({ many }) => ({
+  members: many(roomMembers),
+  watchHistory: many(watchHistory),
+}));
+
+const roomMembersRelations = relations(roomMembers, ({ one }) => ({
+  room: one(rooms, {
+    fields: [roomMembers.roomId],
+    references: [rooms.id],
+  }),
+  user: one(users, {
+    fields: [roomMembers.userId],
+    references: [users.id],
+  }),
+}));
+
+const watchHistoryRelations = relations(watchHistory, ({ one }) => ({
+  room: one(rooms, {
+    fields: [watchHistory.roomId],
+    references: [rooms.id],
+  }),
+  user: one(users, {
+    fields: [watchHistory.userId],
+    references: [users.id],
+  }),
+}));
+
+module.exports = {
+  users,
+  userPreferences,
+  friendships,
+  rooms,
+  roomMembers,
+  watchHistory,
+  usersRelations,
+  userPreferencesRelations,
+  friendshipsRelations,
+  roomsRelations,
+  roomMembersRelations,
+  watchHistoryRelations,
+};

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TextInput, TouchableOpacity, SafeAreaView, KeyboardAvoidingView, Platform, FlatList, RefreshControl, ScrollView } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, Pressable, KeyboardAvoidingView, Platform, FlatList, RefreshControl, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { registry, RoomInfo } from '../systems/registry/RegistryManager';
@@ -10,6 +11,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 export default function HomeScreen() {
     const [username, setUsername] = useState('');
     const [isAuthenticated, setIsAuthenticated] = useState(false);
+    const [showProfileMenu, setShowProfileMenu] = useState(false);
     const [roomName, setRoomName] = useState('');
     const [activeRooms, setActiveRooms] = useState<RoomInfo[]>([]);
     const [refreshing, setRefreshing] = useState(false);
@@ -69,6 +71,14 @@ export default function HomeScreen() {
         // Usually assume guest flow or simple reset
     };
 
+    const handleViewProfile = () => {
+        setShowProfileMenu(false);
+        router.push({
+            pathname: "/profile/[username]",
+            params: { username }
+        });
+    };
+
     const handleCreateRoom = async () => {
         if (!username.trim()) return alert('Please enter a username or login');
         if (!roomName.trim()) return alert('Please enter a room name');
@@ -123,24 +133,59 @@ export default function HomeScreen() {
                 behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
                 className="flex-1 p-6"
             >
+                {isAuthenticated && (
+                    <>
+                        <TouchableOpacity
+                            onPress={() => setShowProfileMenu(prev => !prev)}
+                            className="absolute top-6 right-6 z-20 w-10 h-10 rounded-full bg-primary items-center justify-center"
+                        >
+                            <Text className="text-white font-bold text-sm">
+                                {username?.charAt(0).toUpperCase()}
+                            </Text>
+                        </TouchableOpacity>
+
+                        {showProfileMenu && (
+                            <>
+                                {/* Backdrop to close on outside tap */}
+                                <Pressable
+                                    onPress={() => setShowProfileMenu(false)}
+                                    className="absolute inset-0 z-10"
+                                    style={{ width: '100%', height: '100%' }}
+                                />
+
+                                {/* Popup panel */}
+                                <View className="absolute top-20 right-6 z-20 bg-surface border border-gray-700 rounded-xl p-4 w-48 shadow-lg">
+                                    <Text className="text-gray-400 text-xs">Welcome back,</Text>
+                                    <Text className="text-white font-bold text-lg mb-3">{username}</Text>
+                                    <TouchableOpacity
+                                        onPress={handleViewProfile}
+                                        className="bg-gray-800 px-4 py-2 rounded-lg items-center mb-2"
+                                    >
+                                        <Text className="text-gray-300 font-bold text-xs">View Profile</Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        onPress={() => {
+                                            setShowProfileMenu(false);
+                                            handleLogout();
+                                        }}
+                                        className="bg-gray-800 px-4 py-2 rounded-lg items-center"
+                                    >
+                                        <Text className="text-gray-300 font-bold text-xs">Logout</Text>
+                                    </TouchableOpacity>
+                                </View>
+                            </>
+                        )}
+                    </>
+                )}
+
                 <View className="items-center mb-8 mt-4">
-                    <Text className="text-4xl text-primary font-bold tracking-tighter">MusicRoom</Text>
+                    <Text className="text-4xl text-primary font-bold tracking-tighter">MusicRooms</Text>
                     <Text className="text-gray-400 mt-1">Listen together, live.</Text>
                 </View>
 
                 {/* Auth Section */}
                 <View className="mb-6">
-                    {isAuthenticated ? (
-                        <View className="flex-row items-center justify-between bg-surface p-4 rounded-xl border border-gray-700 border-l-4 border-l-primary">
-                            <View>
-                                <Text className="text-gray-400 text-xs">Welcome back,</Text>
-                                <Text className="text-white font-bold text-lg">{username}</Text>
-                            </View>
-                            <TouchableOpacity onPress={handleLogout} className="bg-gray-800 px-4 py-2 rounded-lg">
-                                <Text className="text-gray-300 font-bold text-xs">Logout</Text>
-                            </TouchableOpacity>
-                        </View>
-                    ) : (
+                    {!isAuthenticated && (
                         <View className="flex-row gap-4">
                             <TouchableOpacity
                                 className="flex-1 bg-surface border border-gray-700 p-4 rounded-xl items-center active:bg-gray-800"
@@ -179,7 +224,7 @@ export default function HomeScreen() {
                     </View>
                     {!isAuthenticated && !username && (
                         <Text className="text-gray-500 text-xs mt-2 ml-1">
-                            * You can enter a guest nickname below if you don&apos;t want to login.
+                            * You can create a room with a guest nickname below if you don&apos;t want to login.
                         </Text>
                     )}
                 </View>

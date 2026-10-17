@@ -1,6 +1,8 @@
 const redis = require('../redisClient');
+const roomRepository = require('../repositories/roomRepository');
+const historyRepository = require('../repositories/historyRepository');
 
-const ROOM_TTL = 3600 * 24; // 24 hours
+const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
 
 /*
  * Video state model:
@@ -14,9 +16,49 @@ const ROOM_TTL = 3600 * 24; // 24 hours
  * Expected playhead = paused ? position : position + (serverNow - startedAt) / 1000
  */
 
+/**
+ * Cache-aside & recovery:
+ * 1. Read Redis for active room runtime state.
+ * 2. If Redis miss, fall back to PostgreSQL persistent source of truth and rebuild runtime state.
+ */
 const getRoom = async (roomId) => {
-    const data = await redis.get(`room:${roomId}`);
-    return data ? JSON.parse(data) : null;
+    if (!roomId) return null;
+
+    try {
+        const data = await redis.get(`room:${roomId}`);
+        if (data) {
+            return JSON.parse(data);
+        }
+    } catch (err) {
+        console.error('Redis error reading room, falling back to PostgreSQL:', err);
+    }
+
+    // Redis MISS / recovery from PostgreSQL
+    const dbRoom = await roomRepository.findRoomById(roomId);
+    if (!dbRoom) return null;
+
+    // Reconstruct active runtime state from PostgreSQL persistent metadata
+    const room = {
+        id: dbRoom.id,
+        roomId: dbRoom.id,
+        name: dbRoom.name,
+        style: dbRoom.style || 'default',
+        ownerId: dbRoom.ownerId,
+        hostId: dbRoom.ownerId,
+        djId: dbRoom.ownerId,
+        users: [],
+        usernames: {},
+        queue: [],
+        currentVideo: null,
+        isPlaying: false,
+        updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
+    };
+
+    // Repopulate Redis runtime state
+    await saveRoom(roomId, room);
+    await redis.sadd('active_rooms', roomId).catch(() => {});
+
+    return room;
 };
 
 const saveRoom = async (roomId, roomData) => {
@@ -24,24 +66,62 @@ const saveRoom = async (roomId, roomData) => {
     await redis.set(`room:${roomId}`, JSON.stringify(roomData), 'EX', ROOM_TTL);
 };
 
+/**
+ * Get all rooms: PostgreSQL is persistent authority, enriched by Redis active state
+ */
 const getAllRooms = async () => {
-    const roomIds = await redis.smembers('active_rooms');
-    const rooms = [];
-    for (const id of roomIds) {
-        const r = await getRoom(id);
-        if (r) rooms.push(r);
-        else redis.srem('active_rooms', id); // Cleanup stale
+    try {
+        const dbRooms = await roomRepository.findAllRooms();
+        const activeIds = new Set(await redis.smembers('active_rooms').catch(() => []));
+        const roomMap = new Map();
+
+        // 1. Load active rooms from Redis
+        for (const id of activeIds) {
+            const cached = await redis.get(`room:${id}`).catch(() => null);
+            if (cached) {
+                const parsed = JSON.parse(cached);
+                roomMap.set(id, parsed);
+            } else {
+                await redis.srem('active_rooms', id).catch(() => {});
+            }
+        }
+
+        // 2. Include all persistent rooms from PostgreSQL (even if inactive/idle)
+        for (const dbRoom of dbRooms) {
+            if (!roomMap.has(dbRoom.id)) {
+                roomMap.set(dbRoom.id, {
+                    id: dbRoom.id,
+                    roomId: dbRoom.id,
+                    name: dbRoom.name,
+                    style: dbRoom.style || 'default',
+                    ownerId: dbRoom.ownerId,
+                    hostId: dbRoom.ownerId,
+                    djId: dbRoom.ownerId,
+                    users: [],
+                    usernames: {},
+                    queue: [],
+                    currentVideo: null,
+                    isPlaying: false,
+                    updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
+                });
+            }
+        }
+
+        return Array.from(roomMap.values());
+    } catch (err) {
+        console.error('Error fetching all rooms:', err);
+        // Fallback to active Redis rooms if database is briefly unreachable
+        const activeIds = await redis.smembers('active_rooms').catch(() => []);
+        const rooms = [];
+        for (const id of activeIds) {
+            const r = await redis.get(`room:${id}`).catch(() => null);
+            if (r) rooms.push(JSON.parse(r));
+        }
+        return rooms;
     }
-    return rooms;
 };
 
-// Fetch a human-readable title without an API key via YouTube oEmbed.
-// oEmbed doubles as an embeddability probe: videos whose owner disabled
-// embedding (and age-restricted ones) return 401/403 here even though they
-// play fine on youtube.com. On network failure we assume embeddable rather
-// than blocking valid tracks.
-// Verdicts are cached in Redis so search-result filtering and repeat queue
-// adds don't re-probe YouTube. Only definitive HTTP answers are cached.
+// Fetch YouTube video metadata via oEmbed with Redis caching
 const VIDEO_META_TTL = 3600 * 24; // 24 hours
 
 const fetchVideoMeta = async (videoId) => {
@@ -71,9 +151,6 @@ const fetchVideoMeta = async (videoId) => {
     }
 };
 
-// Fetch playlist entries without an API key by parsing the ytInitialData blob
-// embedded in the playlist page. Returns [{ videoId, title }] or null on failure.
-// Only the first page of the playlist is embedded (up to 100 videos).
 const MAX_PLAYLIST_ITEMS = 100;
 
 const fetchPlaylistItems = async (playlistId) => {
@@ -106,7 +183,6 @@ const fetchPlaylistItems = async (playlistId) => {
                 node.forEach(walk);
                 return;
             }
-            // Current markup
             const lockup = node.lockupViewModel;
             if (lockup && lockup.contentType === 'LOCKUP_CONTENT_TYPE_VIDEO' && lockup.contentId) {
                 if (!seen.has(lockup.contentId)) {
@@ -118,7 +194,6 @@ const fetchPlaylistItems = async (playlistId) => {
                 }
                 return;
             }
-            // Legacy markup
             const legacy = node.playlistVideoRenderer;
             if (legacy && legacy.videoId && legacy.isPlayable !== false) {
                 if (!seen.has(legacy.videoId)) {
@@ -139,33 +214,54 @@ const fetchPlaylistItems = async (playlistId) => {
     }
 };
 
+/**
+ * Create room: Persistent in PostgreSQL + Runtime state initialized in Redis
+ */
 const createRoom = async (roomId, hostId, name, style) => {
     const existing = await getRoom(roomId);
     if (existing) return existing;
 
+    // 1. Persist room in PostgreSQL
+    const dbRoom = await roomRepository.createRoom({
+        id: roomId,
+        name: name || roomId,
+        style: style || 'default',
+        ownerId: hostId,
+    });
+
+    // 2. Persist room owner membership in PostgreSQL
+    if (hostId) {
+        await roomRepository.addRoomMember(roomId, hostId, 'owner').catch(() => {});
+    }
+
+    // 3. Initialize runtime state in Redis
     const room = {
         id: roomId,
         roomId: roomId,
-        name: name || roomId,
-        style: style || 'default',
+        name: dbRoom.name || name || roomId,
+        style: dbRoom.style || style || 'default',
 
         // Ownership & Roles
-        ownerId: hostId, // Creator is owner
-        hostId,          // Current Host (can change)
-        djId: hostId,    // Current DJ (can change)
+        ownerId: hostId,
+        hostId,
+        djId: hostId,
 
-        users: [hostId],
-        usernames: {},   // userId -> display name (presence only)
-        queue: [],       // [{ videoId, title }]
+        users: hostId ? [hostId] : [],
+        usernames: {},
+        queue: [],
         currentVideo: null,
         isPlaying: false,
         updatedAt: Date.now()
     };
+
     await saveRoom(roomId, room);
     await redis.sadd('active_rooms', roomId);
     return room;
 };
 
+/**
+ * Delete room: Deletes durable state from PostgreSQL and runtime state from Redis
+ */
 const deleteRoom = async (roomId, userId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
@@ -174,18 +270,31 @@ const deleteRoom = async (roomId, userId) => {
         return { error: 'Unauthorized' };
     }
 
+    // Delete from PostgreSQL
+    await roomRepository.deleteRoom(roomId);
+
+    // Delete from Redis
     await redis.del(`room:${roomId}`);
     await redis.srem('active_rooms', roomId);
 
     return { roomId, deleted: true };
 };
 
+/**
+ * Join room: Record persistent membership in PostgreSQL, track active participant in Redis
+ */
 const joinRoom = async (roomId, userId, username) => {
     let room = await getRoom(roomId);
     if (!room) {
-        // Deep-link into a non-existent room: create it on the fly
         room = await createRoom(roomId, userId, roomId, 'default');
     }
+
+    // Persist room membership in PostgreSQL
+    if (userId) {
+        await roomRepository.addRoomMember(roomId, userId, 'member').catch(() => {});
+    }
+
+    // Update ephemeral Redis state
     if (!room.users.includes(userId)) {
         room.users.push(userId);
     }
@@ -199,12 +308,12 @@ const joinRoom = async (roomId, userId, username) => {
     if (!room.djId) {
         room.djId = room.hostId;
     }
+
     await saveRoom(roomId, room);
     return room;
 };
 
-// Reconcile persisted room with the set of actually-connected users, and
-// make sure host/DJ are valid members.
+// Reconcile connected sockets with Redis runtime room state
 const syncRoomState = async (roomId, activeUsers) => {
     const room = await getRoom(roomId);
     if (!room) return null;
@@ -246,7 +355,7 @@ const setDj = async (roomId, userId) => {
     return room;
 };
 
-// --- Playback ---
+// --- Playback (High-frequency operations in Redis; durable history in PostgreSQL) ---
 
 const playVideo = async (roomId, videoId) => {
     const room = await getRoom(roomId);
@@ -265,6 +374,15 @@ const playVideo = async (roomId, videoId) => {
     room.isPlaying = true;
 
     await saveRoom(roomId, room);
+
+    // Asynchronously record watch history in PostgreSQL
+    historyRepository.recordWatchHistory({
+        roomId,
+        userId: room.djId,
+        videoId,
+        title: meta.title || videoId,
+    }).catch(err => console.error('Error logging watch history:', err));
+
     return { room };
 };
 
@@ -314,7 +432,7 @@ const seekVideo = async (roomId, position) => {
     return room;
 };
 
-// --- Queue ---
+// --- Queue (in-memory in Redis for active session) ---
 
 const addToQueue = async (roomId, videoId) => {
     const room = await getRoom(roomId);
@@ -355,7 +473,6 @@ const playNext = async (roomId) => {
 
     if (room.queue.length > 0) {
         const next = room.queue.shift();
-        // Old rooms may have plain-string queue entries
         const videoId = typeof next === 'string' ? next : next.videoId;
         const title = typeof next === 'string' ? next : next.title;
         room.currentVideo = {
@@ -366,6 +483,14 @@ const playNext = async (roomId) => {
             paused: false
         };
         room.isPlaying = true;
+
+        // Asynchronously record watch history in PostgreSQL
+        historyRepository.recordWatchHistory({
+            roomId,
+            userId: room.djId,
+            videoId,
+            title: title || videoId,
+        }).catch(err => console.error('Error logging watch history:', err));
     } else {
         room.currentVideo = null;
         room.isPlaying = false;

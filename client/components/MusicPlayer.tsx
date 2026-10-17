@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, ActivityIndicator, Platform, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Platform, useWindowDimensions, View } from 'react-native';
 import YoutubePlayer from 'react-native-youtube-iframe';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 
@@ -29,7 +29,11 @@ export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onCh
     );
 
     return (
-        <View className="w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center" onLayout={onLayout}>
+        <View
+            className="w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center"
+            style={{ height: containerHeight }}
+            onLayout={onLayout}
+        >
             {Platform.OS === 'web' ? (
                 <React.Suspense fallback={<View className="flex-1 justify-center items-center h-full bg-black"><ActivityIndicator color="#E11D48" /></View>}>
                     <WebMusicPlayer
@@ -44,25 +48,26 @@ export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onCh
                     />
                 </React.Suspense>
             ) : (
-                <YoutubePlayer
-                    // Remount when the role flips so the controls param takes effect
-                    key={isDJ ? 'dj' : 'listener'}
-                    ref={playerRef}
-                    height={containerHeight}
-                    play={!videoState.paused}
-                    videoId={videoState.videoId}
-                    initialPlayerParams={{
-                        modestbranding: true,
-                        controls: isDJ,
-                    }}
-                    onChangeState={onChangeState}
-                    onReady={onReady}
-                    onError={onPlayerError}
-                    webViewProps={{
-                        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.114 Safari/537.36',
-                        androidLayerType: 'hardware'
-                    }}
-                />
+                <View className="w-full h-full bg-transparent rounded-lg">
+                    <YoutubePlayer
+                        key={isDJ ? 'dj' : 'listener'}
+                        ref={playerRef}
+                        height={containerHeight}
+                        play={!videoState.paused}
+                        videoId={videoState.videoId}
+                        forceAndroidAutoplay={true}
+                        initialPlayerParams={{
+                            modestbranding: true,
+                            controls: isDJ,
+                        }}
+                        onChangeState={onChangeState}
+                        onReady={onReady}
+                        onError={onPlayerError}
+                        webViewProps={{
+                            androidLayerType: 'hardware'
+                        }}
+                    />
+                </View>
             )}
         </View>
     );
