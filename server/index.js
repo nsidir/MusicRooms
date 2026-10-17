@@ -7,7 +7,7 @@ const rateLimit = require('express-rate-limit');
 const { setupSocket } = require('./socket');
 require('./redisClient'); // establish the Redis connection early
 const { pool } = require('./db'); // establish the PostgreSQL pool early
-const { getAllUsers, getUserByIdHandler, getUserByUsernameHandler } = require('./services/userService');
+const { getAllUsers } = require('./services/userService');
 
 
 const app = express();
@@ -53,9 +53,25 @@ app.get('/api/health/db', async (req, res) => {
     res.json({ ok: true, postgres: dbStatus });
 });
 
+const social = require('./controllers/socialController');
+const { optionalAuth, requireAuth } = require('./middleware/auth');
+
+const followLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30, // per IP per minute
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many follow changes, slow down a little' }
+});
+
 app.get('/api/users', getAllUsers);
-app.get('/api/users/:id', getUserByIdHandler);
-app.get('/api/users/username/:username', getUserByUsernameHandler);
+app.get('/api/users/username/:username', optionalAuth, social.getProfileByUsername);
+app.get('/api/users/:id', optionalAuth, social.getProfileById);
+app.get('/api/users/:id/followers', social.listFollowers);
+app.get('/api/users/:id/following', social.listFollowing);
+app.get('/api/users/:id/rooms', social.listOwnedRooms);
+app.post('/api/users/:id/follow', followLimiter, requireAuth, social.follow);
+app.delete('/api/users/:id/follow', followLimiter, requireAuth, social.unfollow);
 
 app.post('/api/signup', authLimiter, authController.signup);
 app.post('/api/login', authLimiter, authController.login);

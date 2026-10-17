@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncPlayer } from '../../systems/sync/useSyncPlayer';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
 import MusicPlayer from '../../components/MusicPlayer';
+import UserPopup, { PopupTarget } from '../../components/UserPopup';
 import { socket, initializeSocket } from '../../services/socket';
 import { API_URL } from '../../services/api';
 
@@ -95,6 +96,7 @@ export default function Room() {
     });
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [djRequest, setDjRequest] = useState<{ requesterId: string; requesterName: string } | null>(null);
+    const [popupUser, setPopupUser] = useState<PopupTarget | null>(null);
 
     const [videoInput, setVideoInput] = useState('');
     const [chatInput, setChatInput] = useState('');
@@ -524,7 +526,16 @@ export default function Room() {
         const isMine = !!(userId && item.senderId === userId);
         return (
             <View className={`mb-2 p-2 rounded-lg max-w-[80%] ${isMine ? 'self-end bg-primary/20' : 'self-start bg-dark'}`}>
-                {!isMine && <Text className="text-primary text-xs font-bold mb-1">{item.sender}</Text>}
+                {!isMine && (
+                    <TouchableOpacity
+                        accessibilityRole="button"
+                        disabled={!item.senderId}
+                        onPress={() => item.senderId && setPopupUser({ userId: item.senderId, username: item.sender || 'User' })}
+                        className="self-start"
+                    >
+                        <Text className="text-primary text-xs font-bold mb-1">{item.sender}</Text>
+                    </TouchableOpacity>
+                )}
                 <Text className="text-white">{item.text}</Text>
             </View>
         );
@@ -625,6 +636,7 @@ export default function Room() {
                     )}
                 </Wrapper>
             </View>
+            <UserPopup target={popupUser} onClose={() => setPopupUser(null)} />
         </Container>
     );
 }

@@ -1,4 +1,4 @@
-const { pgTable, varchar, text, boolean, timestamp, jsonb, index, uniqueIndex } = require('drizzle-orm/pg-core');
+const { pgTable, varchar, text, boolean, timestamp, jsonb, index, uniqueIndex, primaryKey } = require('drizzle-orm/pg-core');
 const { relations } = require('drizzle-orm');
 
 // Users Table
@@ -45,6 +45,20 @@ const friendships = pgTable('friendships', {
   index('friendships_user_id_idx').on(table.userId),
   index('friendships_friend_id_idx').on(table.friendId),
   uniqueIndex('friendships_user_friend_unique').on(table.userId, table.friendId),
+]);
+
+// Follows Table (one-directional: follower -> following)
+const follows = pgTable('follows', {
+  followerId: varchar('follower_id', { length: 255 })
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  followingId: varchar('following_id', { length: 255 })
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.followerId, table.followingId] }),
+  index('follows_following_id_idx').on(table.followingId),
 ]);
 
 // Rooms Table
@@ -104,6 +118,8 @@ const usersRelations = relations(users, ({ one, many }) => ({
   receivedFriendRequests: many(friendships, { relationName: 'receivedFriendRequests' }),
   roomMemberships: many(roomMembers),
   watchHistory: many(watchHistory),
+  followers: many(follows, { relationName: 'followers' }),
+  following: many(follows, { relationName: 'following' }),
 }));
 
 const userPreferencesRelations = relations(userPreferences, ({ one }) => ({
@@ -123,6 +139,19 @@ const friendshipsRelations = relations(friendships, ({ one }) => ({
     fields: [friendships.friendId],
     references: [users.id],
     relationName: 'receivedFriendRequests',
+  }),
+}));
+
+const followsRelations = relations(follows, ({ one }) => ({
+  follower: one(users, {
+    fields: [follows.followerId],
+    references: [users.id],
+    relationName: 'following',
+  }),
+  following: one(users, {
+    fields: [follows.followingId],
+    references: [users.id],
+    relationName: 'followers',
   }),
 }));
 
@@ -157,12 +186,14 @@ module.exports = {
   users,
   userPreferences,
   friendships,
+  follows,
   rooms,
   roomMembers,
   watchHistory,
   usersRelations,
   userPreferencesRelations,
   friendshipsRelations,
+  followsRelations,
   roomsRelations,
   roomMembersRelations,
   watchHistoryRelations,

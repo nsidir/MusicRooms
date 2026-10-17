@@ -121,6 +121,30 @@ const getAllRooms = async () => {
     }
 };
 
+/**
+ * Rooms owned by a user (open = not closed by the owner), enriched with live
+ * runtime state from Redis in a single MGET. Rooms with no Redis state are
+ * idle: they exist but nobody is listening.
+ */
+const getRoomsByOwner = async (ownerId) => {
+    const dbRooms = await roomRepository.findRoomsByOwner(ownerId);
+    if (!dbRooms.length) return [];
+
+    const cached = await redis.mget(dbRooms.map(r => `room:${r.id}`)).catch(() => []);
+
+    return dbRooms.map((dbRoom, i) => {
+        const live = cached[i] ? JSON.parse(cached[i]) : null;
+        return {
+            roomId: dbRoom.id,
+            name: dbRoom.name,
+            style: dbRoom.style || 'default',
+            listeners: live?.users?.length || 0,
+            nowPlaying: live?.currentVideo?.title || null,
+            createdAt: new Date(dbRoom.createdAt).getTime(),
+        };
+    });
+};
+
 // Fetch YouTube video metadata via oEmbed with Redis caching
 const VIDEO_META_TTL = 3600 * 24; // 24 hours
 
@@ -505,6 +529,7 @@ module.exports = {
     saveRoom,
     fetchVideoMeta,
     getAllRooms,
+    getRoomsByOwner,
     createRoom,
     deleteRoom,
     joinRoom,
