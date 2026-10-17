@@ -1,8 +1,0 @@
-project_id           = "your-gcp-project-id"
-region               = "us-central1"
-app_name             = "musicrooms"
-redis_memory_size_gb = 1
-min_instances        = 1
-max_instances        = 1
-cpu_idle             = false
-image_tag            = "latest"

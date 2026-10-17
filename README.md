@@ -14,7 +14,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip and remove. When a track ends, the next one auto-plays for everyone.
-- **Track search** — type a song name to search YouTube Music (via [ytmusicapi](https://github.com/sigma67/ytmusicapi)) and add results to the queue with one tap — no need to leave the app to find a link.
+- **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices.
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
 - **Ownership** — the room's creator is its owner and can close the room for everyone.
@@ -27,16 +27,11 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 ┌─────────────────────┐        Socket.IO         ┌──────────────────┐
 │  Expo Client        │ ⟷ room state, chat,     │  Node.js Server  │
 │  (web / iOS /       │    playback commands,    │  Express +       │
-│   Android)          │    time sync             │  Socket.IO       │
-│                     │                          │        │         │
-│  YouTube IFrame     │  HTTP: /api/*            │        ▼         │
-│  player             │ ───────────────────────▶ │      Redis       │
-└─────────────────────┘                          └────────┬─────────┘
-                                                          │ /api/search
-                                                          ▼
-                                                 ┌──────────────────┐
-                                                 │  Python sidecar  │
-                                                 │  ytmusicapi      │
+│   Android)          │    time sync             │  Socket.IO +     │
+│                     │                          │  ytmusic-api     │
+│  YouTube IFrame     │  HTTP: /api/*            │     │      │     │
+│  player             │ ───────────────────────▶ │     ▼      ▼     │
+└─────────────────────┘                          │  Redis  Postgres │
                                                  └──────────────────┘
 ```
 
@@ -95,7 +90,7 @@ From the project root:
 docker compose up -d --build     # or: make up
 ```
 
-This builds and starts the whole stack — Redis, the Python search service, the Node server, and the web client behind nginx. Then open [http://localhost:4021](http://localhost:4021) in your browser.
+This builds and starts the whole stack — Redis, Postgres, the Node server, and the web client behind nginx. Then open [http://localhost:4021](http://localhost:4021) in your browser.
 
 ```bash
 make logs          # follow logs        (docker compose logs -f)
@@ -125,8 +120,6 @@ Open two browser tabs → create a room in one, join it from the other → searc
 
 ```
 MusicRooms/
-├── search/
-│   └── main.py                   # FastAPI + ytmusicapi search sidecar (/search)
 ├── server/
 │   ├── index.js                  # Express app + Socket.IO bootstrap
 │   ├── socket.js                 # Connection auth + event wiring
@@ -134,8 +127,10 @@ MusicRooms/
 │   ├── controllers/
 │   │   ├── authController.js     # /api/signup, /api/login, /api/me
 │   │   └── roomController.js     # Socket event handlers (rooms, DJ, playback, chat)
+│   ├── db/                       # Drizzle schema + PostgreSQL pool
 │   └── services/
 │       ├── roomService.js        # Room state model + Redis persistence
+│       ├── searchService.js      # YouTube Music search (ytmusic-api)
 │       └── userService.js        # Users, sessions, guest accounts
 └── client/
     ├── app/
@@ -178,7 +173,60 @@ Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `messa
 
 ## 🚢 Deployment
 
-Deployment is the same `docker compose up -d --build` as local — the stack is self-contained (Redis, search service, Node server, nginx web client). The web client listens on host port `4021`; point your reverse proxy or firewall at it (or change the port mapping in `docker-compose.yml`).
+The production setup runs entirely on free tiers:
+
+| Piece | Where | Notes |
+|---|---|---|
+| Web client | **Cloudflare Pages** | Static Expo export, unlimited bandwidth |
+| Node server | **Render** (or Koyeb / an Oracle Cloud VM) | One Docker service from `server/Dockerfile` |
+| Postgres | **Neon** | 0.5 GB, scales to zero when idle |
+| Redis | **Upstash** | 10k commands/day, TLS (`rediss://`) |
+
+Pick the same region for all three backends (e.g. Frankfurt / `eu-central-1`).
+
+### 1. Neon (Postgres)
+
+1. Create a project and copy the **pooled** connection string (host contains `-pooler`, keep `?sslmode=require`).
+2. Create the schema from your machine:
+   ```bash
+   cd server && npm install
+   DATABASE_URL='postgresql://...neon.tech/neondb?sslmode=require' npm run db:push
+   ```
+
+### 2. Upstash (Redis)
+
+Create a Redis database and copy its TLS URL: `rediss://default:<password>@<host>.upstash.io:6379`.
+
+### 3. Backend
+
+**Render:** New → Blueprint → select this repo. [`render.yaml`](render.yaml) defines the service; fill in `DATABASE_URL`, `REDIS_URL` and `CORS_ORIGIN` (your Pages URL, e.g. `https://musicrooms.pages.dev`) when prompted. Free instances sleep after 15 min without traffic, so the first request afterwards takes ~1 min.
+
+**Koyeb:** create a Web Service from this repo with builder *Dockerfile*, work directory `server`, port `3000`, health check `/api/health`, and the same three env vars plus `NODE_ENV=production`. The free instance doesn't sleep.
+
+**Oracle Cloud / any VM:** clone the repo, copy `server/.env.example` to `server/.env`, fill in the URLs, then:
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
+```
+Put TLS in front of port 3000 (Caddy, nginx, or a Cloudflare Tunnel) — the Pages site is HTTPS, so the API must be too.
+
+Keep a **single** backend instance: Socket.IO broadcasts are in-memory, so scaling out would need `@socket.io/redis-adapter`.
+
+### 4. Cloudflare Pages (web client)
+
+Connect the repo in Cloudflare Pages with:
+
+| Setting | Value |
+|---|---|
+| Root directory | `client` |
+| Build command | `npx expo export -p web` |
+| Output directory | `dist` |
+| Env vars | `EXPO_PUBLIC_SERVER_URL=https://<your-backend-host>`, `NODE_VERSION=20` |
+
+`EXPO_PUBLIC_SERVER_URL` is baked in at build time, so redeploy Pages if the backend URL changes. [`client/public/_redirects`](client/public/_redirects) maps deep links like `/room/<id>` to their pre-rendered pages.
+
+### Self-contained alternative
+
+`docker compose up -d --build` still runs everything (Redis, Postgres, server, nginx web client) on one host, with the web client on port `4021`.
 
 ---
 
@@ -186,9 +234,7 @@ Deployment is the same `docker compose up -d --build` as local — the stack is 
 
 **Client:** Expo / React Native, expo-router, NativeWind (Tailwind), socket.io-client, react-native-youtube-iframe (native), react-youtube (web)
 
-**Server:** Node.js, Express, Socket.IO, Redis (ioredis), bcryptjs
-
-**Search:** Python, FastAPI, [ytmusicapi](https://github.com/sigma67/ytmusicapi)
+**Server:** Node.js, Express, Socket.IO, Redis (ioredis), PostgreSQL (Drizzle ORM), bcryptjs, [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api)
 
 ---
 

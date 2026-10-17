@@ -12,7 +12,8 @@ const { getAllUsers, getUserByIdHandler, getUserByUsernameHandler } = require('.
 
 const app = express();
 
-// Behind nginx in production — trust the first proxy for correct client IPs
+// Behind a reverse proxy in production (nginx / Render / Koyeb edge) — trust
+// the first hop for correct client IPs
 app.set('trust proxy', 1);
 
 // Restrict in production via CORS_ORIGIN (comma-separated); default allows all (dev)
@@ -34,7 +35,15 @@ const authLimiter = rateLimit({
 
 const authController = require('./controllers/authController');
 
-app.get('/api/health', async (req, res) => {
+// Liveness probe for the hosting platform. Deliberately touches neither
+// Postgres nor Redis, so frequent health checks don't keep Neon awake or
+// burn Upstash's daily command quota.
+app.get('/api/health', (req, res) => {
+    res.json({ ok: true });
+});
+
+// Deep check, for manual debugging only
+app.get('/api/health/db', async (req, res) => {
     let dbStatus = 'connected';
     try {
         await pool.query('SELECT 1');
@@ -52,9 +61,7 @@ app.post('/api/signup', authLimiter, authController.signup);
 app.post('/api/login', authLimiter, authController.login);
 app.get('/api/me', authController.me);
 
-// YouTube Music search, proxied to the Python ytmusicapi sidecar
-const SEARCH_SERVICE_URL = process.env.SEARCH_SERVICE_URL || 'http://localhost:8001';
-
+// YouTube Music search (in-process, via ytmusic-api)
 const searchLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: 30, // per IP per minute
@@ -64,21 +71,16 @@ const searchLimiter = rateLimit({
 });
 
 const { fetchVideoMeta } = require('./services/roomService');
+const { searchTracks } = require('./services/searchService');
 
 app.get('/api/search', searchLimiter, async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
     if (!q) return res.status(400).json({ error: 'Missing search query' });
 
     try {
-        const upstream = await fetch(
-            `${SEARCH_SERVICE_URL}/search?q=${encodeURIComponent(q)}`,
-            { signal: AbortSignal.timeout(8000) }
-        );
-        if (!upstream.ok) return res.status(502).json({ error: 'Search is unavailable right now' });
-        const data = await upstream.json();
+        const results = await searchTracks(q);
 
         // Drop results the player couldn't embed anyway (verdicts are Redis-cached)
-        const results = Array.isArray(data.results) ? data.results : [];
         const meta = await Promise.all(results.map(r => fetchVideoMeta(r.videoId)));
         res.json({ results: results.filter((_, i) => meta[i].embeddable) });
     } catch (e) {

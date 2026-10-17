@@ -1,6 +1,6 @@
 .PHONY: up down restart build logs ps
 
-# Build and start the whole stack (Redis, search, server, web) in the background
+# Build and start the whole local stack (Redis, Postgres, server, web) in the background
 up:
 	docker compose up -d --build
 

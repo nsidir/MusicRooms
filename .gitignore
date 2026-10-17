@@ -4,3 +4,6 @@ server/node_modules/
 .env
 dist/
 *.log
+
+# Retired GCP Terraform: keep any leftover local state / tfvars out of git
+terraform/

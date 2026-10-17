@@ -1,0 +1,16 @@
+# Production backend for a plain VM (e.g. Oracle Cloud Always Free).
+# Postgres (Neon) and Redis (Upstash) are external; the web client is on
+# Cloudflare Pages. Put DATABASE_URL / REDIS_URL / CORS_ORIGIN in server/.env.
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+services:
+  server:
+    build:
+      context: ./server
+    env_file: ./server/.env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
