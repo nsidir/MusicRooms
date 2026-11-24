@@ -6,6 +6,10 @@ export interface RoomVideoState {
     position: number;   // seconds into the video when `startedAt` was stamped
     startedAt: number;  // server time (ms) when `position` was measured
     paused: boolean;
+    uid?: string;           // queue item id this track came from
+    deck?: 0 | 1;           // which player deck plays it (mix transitions alternate decks)
+    bpm?: number | null;
+    key?: string | null;
 }
 
 export class SyncManager {
@@ -17,8 +21,15 @@ export class SyncManager {
         if (videoState.paused) {
             return Math.max(0, videoState.position);
         }
-        const elapsed = (clock.now() - videoState.startedAt) / 1000;
+        // startedAt can be in the future for a scheduled mix transition:
+        // hold at the cue point until then.
+        const elapsed = Math.max(0, (clock.now() - videoState.startedAt) / 1000);
         return Math.max(0, videoState.position + elapsed);
+    }
+
+    /** True while a scheduled start (mix transition) hasn't arrived yet. */
+    public static isPending(videoState: RoomVideoState): boolean {
+        return !videoState.paused && clock.now() < videoState.startedAt;
     }
 
     /** Signed drift in seconds (positive = local player is ahead). */

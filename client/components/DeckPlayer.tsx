@@ -1,0 +1,109 @@
+import React, { MutableRefObject, useEffect, useMemo, useReducer } from 'react';
+import { Platform, View } from 'react-native';
+import MusicPlayer from './MusicPlayer';
+import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
+import { DeckRole, useSyncPlayer } from '../systems/sync/useSyncPlayer';
+import { clock } from '../systems/sync/Clock';
+import { gainsAt } from '../systems/mix/curves';
+import { RoomTransition } from '../systems/mix/types';
+import { useRerenderAt } from '../systems/mix/useRerenderAt';
+
+interface Props {
+    video: RoomVideoState;
+    role: DeckRole;
+    /** The active transition, if this deck is part of one. */
+    transition: RoomTransition | null;
+    /** The current track was started by a scheduled transition. */
+    scheduled: boolean;
+    isDJ: boolean;
+    roomId: string;
+    playerRef: MutableRefObject<any>;
+    width: number;
+    height: number;
+}
+
+// Volume ramps: web players take imperative setVolume calls cheaply; on native
+// each change is injected into a WebView, so update less often.
+const RAMP_INTERVAL_MS = Platform.OS === 'web' ? 50 : 100;
+
+const deckGain = (role: DeckRole, transition: RoomTransition | null): number => {
+    if (role === 'preload' || role === 'idle') return 0;
+    if (!transition) return role === 'current' ? 1 : 0;
+    const g = gainsAt(transition.spec, transition.startAt, clock.now());
+    return role === 'outgoing' ? g.out : g.in;
+};
+
+/** Gain of this deck (0..1), ramped against the shared clock during a transition. */
+const useDeckGain = (role: DeckRole, transition: RoomTransition | null): number => {
+    // Re-render on a fixed tick while blending; the gain itself is derived from the clock
+    const [, tick] = useReducer((x: number) => x + 1, 0);
+
+    useEffect(() => {
+        if (!transition || role === 'preload' || role === 'idle') return;
+
+        const interval = setInterval(() => {
+            tick();
+            if (clock.now() > transition.endsAt + 200) clearInterval(interval);
+        }, RAMP_INTERVAL_MS);
+        return () => clearInterval(interval);
+    }, [role, transition]);
+
+    return deckGain(role, transition);
+};
+
+/** One of the two player decks. Stacked by DeckStage; only the current deck is interactive. */
+export default function DeckPlayer({ video, role, transition, scheduled, isDJ, roomId, playerRef, width, height }: Props) {
+    // Wake up when a scheduled start arrives, and when the DJ takes back control of it
+    useRerenderAt([video.startedAt, scheduled ? video.startedAt + 1500 : null]);
+
+    const { onReady, onChangeState, onPlayerError } = useSyncPlayer(video, isDJ, roomId, {
+        role,
+        scheduled,
+        playerRef
+    });
+
+    const gain = useDeckGain(role, transition);
+
+    const pending = role === 'current' && SyncManager.isPending(video);
+    const shouldPause = role === 'preload' || role === 'idle' || pending;
+
+    // What the player itself is told: held paused while waiting or parked
+    const playerVideo = useMemo<RoomVideoState>(
+        () => (shouldPause && !video.paused ? { ...video, paused: true } : video),
+        [video, shouldPause]
+    );
+
+    // The DJ drives their current deck by hand — except while a mixed-in
+    // track is still spinning up, which we start for them.
+    const controlled = !isDJ || role !== 'current' || pending
+        || (scheduled && clock.now() < video.startedAt + 1500);
+
+    const isCurrent = role === 'current';
+    const opacity = isCurrent ? (transition ? Math.max(0.05, gain) : 1) : role === 'outgoing' ? 1 : 0;
+
+    return (
+        <View
+            pointerEvents={isCurrent ? 'auto' : 'none'}
+            style={{
+                position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                alignItems: 'center',
+                opacity,
+                zIndex: isCurrent ? 2 : 1
+            }}
+        >
+            <MusicPlayer
+                videoState={playerVideo}
+                isDJ={isDJ}
+                controlled={controlled}
+                volume={gain * 100}
+                allowJoinOverlay={isCurrent}
+                playerRef={playerRef}
+                width={width}
+                height={height}
+                onReady={onReady}
+                onChangeState={onChangeState}
+                onPlayerError={onPlayerError}
+            />
+        </View>
+    );
+}

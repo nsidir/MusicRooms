@@ -1,0 +1,91 @@
+import { MutableRefObject, useEffect, useRef } from 'react';
+import { socket } from '../../services/socket';
+import { clock } from '../sync/Clock';
+import { RoomVideoState } from '../sync/SyncManager';
+import { resolveTransition } from './resolve';
+import { MixSettings, QueueItem } from './types';
+
+interface Params {
+    isDJ: boolean;
+    roomId: string;
+    currentVideo: RoomVideoState | null;
+    transitionActive: boolean;
+    queue: QueueItem[];
+    mixSettings: MixSettings;
+    deckRefs: MutableRefObject<any>[];
+}
+
+const POLL_MS = 250;
+/** Ask the server this far ahead of the mix point so every client gets the schedule in time. */
+const SCHEDULE_AHEAD_S = 2;
+/** Shortest track we'll try to mix out of. */
+const MIN_TRACK_S = 10;
+
+/**
+ * DJ only: watches the current deck and, when the mix point of the next
+ * transition approaches, asks the server to schedule it.
+ *
+ * Only the DJ's client knows the track duration (from its player), which is
+ * why the trigger lives here rather than on the server. If the request is
+ * rejected or never sent (mode off), playback falls back to the normal
+ * "next track when this one ends".
+ */
+export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs }: Params) => {
+    const latest = useRef({ currentVideo, transitionActive, queue, mixSettings });
+    useEffect(() => {
+        latest.current = { currentVideo, transitionActive, queue, mixSettings };
+    });
+
+    // uid of the track we've already requested a mix out of
+    const requestedFor = useRef<string | null>(null);
+
+    useEffect(() => {
+        if (!isDJ) return;
+
+        let busy = false;
+        const interval = setInterval(async () => {
+            const { currentVideo: cur, transitionActive: active, queue: q, mixSettings: settings } = latest.current;
+            if (busy || !cur || cur.paused || active || q.length === 0) return;
+            if (!cur.uid || requestedFor.current === cur.uid) return;
+
+            const spec = resolveTransition(settings, cur, q[0]);
+            if (!spec) return;
+
+            const player = deckRefs[cur.deck ?? 0]?.current;
+            if (!player?.getDuration || !player?.getCurrentTime) return;
+
+            busy = true;
+            try {
+                const [duration, position] = await Promise.all([player.getDuration(), player.getCurrentTime()]);
+                if (!duration || duration < MIN_TRACK_S) return;
+
+                // The blend ends `outroTrim` seconds before the track does
+                const mixOut = Math.max(1, duration - spec.outroTrim);
+                let length = Math.min(spec.length, Math.max(0, mixOut - 1));
+                let untilStart = mixOut - length - position;
+
+                if (untilStart > SCHEDULE_AHEAD_S) return;
+                if (untilStart < 0) {
+                    // Past the mix point already (e.g. the DJ scrubbed near the end):
+                    // squeeze the blend into what's left.
+                    length = Math.max(0, Math.min(length, mixOut - position - 0.5));
+                    untilStart = 0;
+                }
+
+                requestedFor.current = cur.uid;
+                socket.emit('start_transition', {
+                    roomId,
+                    fromVideoId: cur.videoId,
+                    startAt: clock.now() + untilStart * 1000,
+                    transition: { ...spec, length }
+                });
+            } catch (e) {
+                // player mid-load; retry next tick
+            } finally {
+                busy = false;
+            }
+        }, POLL_MS);
+
+        return () => clearInterval(interval);
+    }, [isDJ, roomId, deckRefs]);
+};

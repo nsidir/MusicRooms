@@ -1,74 +1,71 @@
-import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, Platform, useWindowDimensions, View } from 'react-native';
+import React from 'react';
+import { ActivityIndicator, Platform, View } from 'react-native';
 import YoutubePlayer from 'react-native-youtube-iframe';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 
 interface Props {
     videoState: RoomVideoState;
     isDJ: boolean;
-    roomId: string;
+    /** Enforce play/pause from `videoState` (web; native always follows the `play` prop). */
+    controlled: boolean;
+    /** 0..100 — mix gain for this deck. */
+    volume: number;
+    allowJoinOverlay: boolean;
     playerRef: any;
+    width: number;
+    height: number;
     onReady: () => void;
     onChangeState: (state: string) => void;
     onPlayerError: (reason: string) => void;
 }
 
-export default function MusicPlayer({ videoState, isDJ, playerRef, onReady, onChangeState, onPlayerError }: Props) {
-    const { height: windowHeight } = useWindowDimensions();
-    const [containerWidth, setContainerWidth] = useState(0);
-
-    const onLayout = useCallback((event: any) => {
-        setContainerWidth(event.nativeEvent.layout.width);
-    }, []);
-
-    // 16:9, but never taller than half the window so the queue and
-    // track input below the player stay on screen
-    const containerHeight = Math.min(
-        containerWidth > 0 ? containerWidth * 9 / 16 : 220,
-        Math.max(220, windowHeight * 0.5)
-    );
+/** One YouTube player, sized by its parent (see DeckStage). */
+export default function MusicPlayer({
+    videoState, isDJ, controlled, volume, allowJoinOverlay, playerRef, width, height,
+    onReady, onChangeState, onPlayerError
+}: Props) {
+    if (Platform.OS === 'web') {
+        return (
+            <React.Suspense fallback={<View className="flex-1 justify-center items-center h-full bg-black"><ActivityIndicator color="#E11D48" /></View>}>
+                <WebMusicPlayer
+                    videoState={videoState}
+                    isDJ={isDJ}
+                    controlled={controlled}
+                    volume={volume}
+                    allowJoinOverlay={allowJoinOverlay}
+                    onReady={onReady}
+                    onChangeState={onChangeState}
+                    onPlayerError={onPlayerError}
+                    playerRef={playerRef}
+                    width={width}
+                    height={height}
+                />
+            </React.Suspense>
+        );
+    }
 
     return (
-        <View
-            className="w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center"
-            style={{ height: containerHeight }}
-            onLayout={onLayout}
-        >
-            {Platform.OS === 'web' ? (
-                <React.Suspense fallback={<View className="flex-1 justify-center items-center h-full bg-black"><ActivityIndicator color="#E11D48" /></View>}>
-                    <WebMusicPlayer
-                        videoState={videoState}
-                        isDJ={isDJ}
-                        onReady={onReady}
-                        onChangeState={onChangeState}
-                        onPlayerError={onPlayerError}
-                        playerRef={playerRef}
-                        width={containerHeight * 16 / 9}
-                        height={containerHeight}
-                    />
-                </React.Suspense>
-            ) : (
-                <View className="w-full h-full bg-transparent rounded-lg">
-                    <YoutubePlayer
-                        key={isDJ ? 'dj' : 'listener'}
-                        ref={playerRef}
-                        height={containerHeight}
-                        play={!videoState.paused}
-                        videoId={videoState.videoId}
-                        forceAndroidAutoplay={true}
-                        initialPlayerParams={{
-                            modestbranding: true,
-                            controls: isDJ,
-                        }}
-                        onChangeState={onChangeState}
-                        onReady={onReady}
-                        onError={onPlayerError}
-                        webViewProps={{
-                            androidLayerType: 'hardware'
-                        }}
-                    />
-                </View>
-            )}
+        <View className="w-full h-full bg-transparent rounded-lg">
+            <YoutubePlayer
+                key={isDJ ? 'dj' : 'listener'}
+                ref={playerRef}
+                height={height}
+                play={!videoState.paused}
+                videoId={videoState.videoId}
+                volume={Math.round(volume)}
+                mute={volume <= 0}
+                forceAndroidAutoplay={true}
+                initialPlayerParams={{
+                    modestbranding: true,
+                    controls: isDJ,
+                }}
+                onChangeState={onChangeState}
+                onReady={onReady}
+                onError={onPlayerError}
+                webViewProps={{
+                    androidLayerType: 'hardware'
+                }}
+            />
         </View>
     );
 }
