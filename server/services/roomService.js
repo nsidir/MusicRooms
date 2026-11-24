@@ -1,6 +1,17 @@
+const crypto = require('crypto');
 const redis = require('../redisClient');
 const roomRepository = require('../repositories/roomRepository');
 const historyRepository = require('../repositories/historyRepository');
+const {
+    DEFAULT_MIX_SETTINGS,
+    sanitizeMixSettings,
+    sanitizeTransition,
+    sanitizeResolvedTransition,
+    sanitizeBpm,
+    sanitizeKey,
+    clampStartAt,
+    isTransitionActive
+} = require('./mixService');
 
 const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
 
@@ -11,10 +22,45 @@ const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
  *     title: string,
  *     position: number,   // seconds into the video at the moment `startedAt` was stamped
  *     startedAt: number,  // server time (ms) when `position` was measured
- *     paused: boolean
+ *     paused: boolean,
+ *     uid: string,        // queue item id the track came from
+ *     deck: 0 | 1,        // which client-side player deck plays it (see mixService)
+ *     bpm, key            // optional DJ metadata carried over from the queue item
  *   }
  * Expected playhead = paused ? position : position + (serverNow - startedAt) / 1000
+ * (startedAt may lie slightly in the future when a mix transition is scheduled.)
+ *
+ * Queue items: { uid, videoId, title, bpm?, key?, transition? }
  */
+
+const newUid = () => crypto.randomUUID();
+
+const makeQueueItem = (videoId, title) => ({ uid: newUid(), videoId, title: title || videoId });
+
+const toVideoState = (item, { position = 0, startedAt = Date.now(), deck = 0 } = {}) => ({
+    videoId: item.videoId,
+    title: item.title || item.videoId,
+    position,
+    startedAt,
+    paused: false,
+    uid: item.uid || newUid(),
+    deck,
+    bpm: item.bpm ?? null,
+    key: item.key ?? null
+});
+
+// Bring rooms stored by older versions up to the current shape, and drop
+// transitions whose blend has already finished.
+const normalizeRoom = (room) => {
+    room.mixSettings = sanitizeMixSettings(room.mixSettings, DEFAULT_MIX_SETTINGS);
+    room.queue = (room.queue || []).map(item =>
+        typeof item === 'string' ? makeQueueItem(item, item) : (item.uid ? item : { ...item, uid: newUid() })
+    );
+    if (room.transition && !isTransitionActive(room.transition)) {
+        room.transition = null;
+    }
+    return room;
+};
 
 /**
  * Cache-aside & recovery:
@@ -27,7 +73,7 @@ const getRoom = async (roomId) => {
     try {
         const data = await redis.get(`room:${roomId}`);
         if (data) {
-            return JSON.parse(data);
+            return normalizeRoom(JSON.parse(data));
         }
     } catch (err) {
         console.error('Redis error reading room, falling back to PostgreSQL:', err);
@@ -50,6 +96,8 @@ const getRoom = async (roomId) => {
         usernames: {},
         queue: [],
         currentVideo: null,
+        transition: null,
+        mixSettings: { ...DEFAULT_MIX_SETTINGS },
         isPlaying: false,
         updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
     };
@@ -274,6 +322,8 @@ const createRoom = async (roomId, hostId, name, style) => {
         usernames: {},
         queue: [],
         currentVideo: null,
+        transition: null,
+        mixSettings: { ...DEFAULT_MIX_SETTINGS },
         isPlaying: false,
         updatedAt: Date.now()
     };
@@ -388,13 +438,12 @@ const playVideo = async (roomId, videoId) => {
     const meta = await fetchVideoMeta(videoId);
     if (!meta.embeddable) return { error: 'not_embeddable' };
 
-    room.currentVideo = {
-        videoId,
-        title: meta.title || videoId,
-        position: 0,
-        startedAt: Date.now(),
-        paused: false
-    };
+    // A hard switch stays on the current deck (reusing its player)
+    room.currentVideo = toVideoState(
+        { videoId, title: meta.title || videoId },
+        { deck: room.currentVideo?.deck ?? 0 }
+    );
+    room.transition = null;
     room.isPlaying = true;
 
     await saveRoom(roomId, room);
@@ -420,6 +469,8 @@ const pauseVideo = async (roomId, position) => {
         startedAt: Date.now(),
         paused: true
     };
+    // Pausing mid-mix cuts the outgoing track
+    room.transition = null;
     room.isPlaying = false;
 
     await saveRoom(roomId, room);
@@ -451,6 +502,7 @@ const seekVideo = async (roomId, position) => {
         position: Math.max(0, position),
         startedAt: Date.now()
     };
+    room.transition = null;
 
     await saveRoom(roomId, room);
     return room;
@@ -465,7 +517,7 @@ const addToQueue = async (roomId, videoId) => {
     const meta = await fetchVideoMeta(videoId);
     if (!meta.embeddable) return { error: 'not_embeddable' };
 
-    room.queue.push({ videoId, title: meta.title || videoId });
+    room.queue.push(makeQueueItem(videoId, meta.title));
     await saveRoom(roomId, room);
     return { room };
 };
@@ -477,7 +529,7 @@ const addPlaylistToQueue = async (roomId, playlistId) => {
     const items = await fetchPlaylistItems(playlistId);
     if (!items || items.length === 0) return { room: null, added: 0 };
 
-    room.queue.push(...items);
+    room.queue.push(...items.map(i => makeQueueItem(i.videoId, i.title)));
     await saveRoom(roomId, room);
     return { room, added: items.length };
 };
@@ -497,30 +549,127 @@ const playNext = async (roomId) => {
 
     if (room.queue.length > 0) {
         const next = room.queue.shift();
-        const videoId = typeof next === 'string' ? next : next.videoId;
-        const title = typeof next === 'string' ? next : next.title;
-        room.currentVideo = {
-            videoId,
-            title: title || videoId,
-            position: 0,
-            startedAt: Date.now(),
-            paused: false
-        };
+        room.currentVideo = toVideoState(next, { deck: room.currentVideo?.deck ?? 0 });
         room.isPlaying = true;
 
         // Asynchronously record watch history in PostgreSQL
         historyRepository.recordWatchHistory({
             roomId,
             userId: room.djId,
-            videoId,
-            title: title || videoId,
+            videoId: next.videoId,
+            title: next.title || next.videoId,
         }).catch(err => console.error('Error logging watch history:', err));
     } else {
         room.currentVideo = null;
         room.isPlaying = false;
     }
+    room.transition = null;
 
     await saveRoom(roomId, room);
+    return room;
+};
+
+// --- DJ mix ---
+
+const updateMixSettings = async (roomId, settings) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+
+    room.mixSettings = sanitizeMixSettings(settings, room.mixSettings);
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/**
+ * Set or clear custom transitions on queue items.
+ * `transitions` maps queue item uid -> transition spec (or null to clear).
+ */
+const setTransitions = async (roomId, transitions) => {
+    const room = await getRoom(roomId);
+    if (!room || !transitions || typeof transitions !== 'object') return null;
+
+    let changed = 0;
+    for (const item of room.queue) {
+        if (!Object.prototype.hasOwnProperty.call(transitions, item.uid)) continue;
+        const spec = sanitizeTransition(transitions[item.uid]);
+        if (spec) {
+            item.transition = spec;
+        } else {
+            delete item.transition;
+        }
+        changed++;
+    }
+    if (!changed) return null;
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** Set BPM / musical key on a queue item or the current track (by uid). */
+const setTrackMeta = async (roomId, uid, { bpm, key } = {}) => {
+    const room = await getRoom(roomId);
+    if (!room || typeof uid !== 'string') return null;
+
+    const targets = room.queue.filter(item => item.uid === uid);
+    if (room.currentVideo?.uid === uid) targets.push(room.currentVideo);
+    if (!targets.length) return null;
+
+    const cleanBpm = sanitizeBpm(bpm);
+    const cleanKey = sanitizeKey(key);
+    if (cleanBpm === undefined && cleanKey === undefined) return null;
+
+    for (const target of targets) {
+        if (cleanBpm !== undefined) target.bpm = cleanBpm;
+        if (cleanKey !== undefined) target.key = cleanKey;
+    }
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/**
+ * Start a DJ-style transition into the next queued track.
+ *
+ * The outgoing track keeps its timeline (it is copied to `transition.from`)
+ * and the incoming track goes onto the *other* deck, scheduled to start at
+ * `startAt` (server ms). Clients ramp both decks' volume between `startAt`
+ * and `endsAt` using the shared clock.
+ */
+const startTransition = async (roomId, { fromVideoId, startAt, transition }) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.currentVideo || room.currentVideo.paused) return null;
+    if (room.currentVideo.videoId !== fromVideoId) return null;
+    if (room.transition || room.queue.length === 0) return null;
+
+    const spec = sanitizeResolvedTransition(transition);
+    if (!spec) return null;
+
+    const begin = clampStartAt(startAt);
+    const from = { ...room.currentVideo };
+    const next = room.queue.shift();
+
+    room.currentVideo = toVideoState(next, {
+        position: spec.introSkip,
+        startedAt: begin,
+        deck: from.deck === 1 ? 0 : 1
+    });
+    room.transition = {
+        from,
+        toUid: room.currentVideo.uid,
+        startAt: begin,
+        endsAt: begin + Math.round(spec.length * 1000),
+        spec
+    };
+    room.isPlaying = true;
+
+    await saveRoom(roomId, room);
+
+    historyRepository.recordWatchHistory({
+        roomId,
+        userId: room.djId,
+        videoId: next.videoId,
+        title: next.title || next.videoId,
+    }).catch(err => console.error('Error logging watch history:', err));
+
     return room;
 };
 
@@ -542,5 +691,9 @@ module.exports = {
     addToQueue,
     addPlaylistToQueue,
     removeFromQueue,
-    playNext
+    playNext,
+    updateMixSettings,
+    setTransitions,
+    setTrackMeta,
+    startTransition
 };

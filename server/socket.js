@@ -18,6 +18,10 @@ const {
     handleAddToQueue,
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
+    handleUpdateMixSettings,
+    handleSetTransitions,
+    handleSetTrackMeta,
+    handleStartTransition,
     handleSendMessage
 } = require('./controllers/roomController');
 
@@ -113,6 +117,12 @@ const setupSocket = (io) => {
         socket.on('add_to_queue', (data) => handleAddToQueue(io, socket, data));
         socket.on('add_playlist_to_queue', (data) => handleAddPlaylistToQueue(io, socket, data));
         socket.on('remove_from_queue', (data) => handleRemoveFromQueue(io, socket, data));
+
+        // --- DJ mix (validated server-side: DJ only) ---
+        socket.on('update_mix_settings', (data) => handleUpdateMixSettings(io, socket, data));
+        socket.on('set_transitions', (data) => handleSetTransitions(io, socket, data));
+        socket.on('set_track_meta', (data) => handleSetTrackMeta(io, socket, data));
+        socket.on('start_transition', (data) => handleStartTransition(io, socket, data));
 
         // --- Chat ---
         socket.on('message', (data) => handleSendMessage(io, socket, data));
