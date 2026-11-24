@@ -14,6 +14,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip and remove. When a track ends, the next one auto-plays for everyone.
+- **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). Tag tracks with BPM (tap tempo) and key (Camelot) for bar-accurate blends and harmonic-match hints, or auto-mix the whole queue in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices.
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
@@ -63,6 +64,35 @@ Audio/video is never streamed between users — every client runs its own YouTub
    - **Listeners follow**: a once-per-second loop compares the local playhead against the expected one and seeks when drift exceeds ~1.25 s. Play/pause is enforced from room state.
 
 Every playback command is validated server-side — only the current DJ's socket can control the room.
+
+### How DJ mixing works
+
+Every client renders **two player decks** stacked in the same frame. Each track carries a `deck` index (0/1); a transition puts the incoming track on the *other* deck:
+
+```js
+transition: {
+  from,       // the outgoing track's video state (its timeline keeps running)
+  toUid,      // the incoming track (now `currentVideo`, on the other deck)
+  startAt,    // server time (ms) the blend begins
+  endsAt,     // server time (ms) the blend ends
+  spec        // { preset, curve, length (s), introSkip (s) }
+}
+```
+
+1. **Scheduling.** Only the DJ's player knows the track's duration, so the DJ client watches the current deck and, ~2 s before the mix point, sends `start_transition` with the desired `startAt`. The server validates it (DJ only, correct track, nothing already blending), clamps `startAt` to 0.4–6 s ahead, and broadcasts.
+2. **Blending.** Each client ramps both decks' volume from the transition's gain curves against the shared clock, so everyone hears the same blend. The incoming deck is held at its cue point until `startAt`.
+3. **Preloading.** When transitions are enabled, the idle deck silently loads the next queued track and parks on it, so gapless and mixed starts are instant.
+
+Pausing, seeking, skipping, or playing a new track mid-blend cancels it. Mixing is volume-only: YouTube's IFrame players don't expose the audio stream, so EQ, filters, beat-detection and time-stretching aren't possible — BPM and key come from the DJ's tags.
+
+| Mode | Behaviour |
+|---|---|
+| Standard | Next track starts when the current one ends (default) |
+| Gapless | Next track is preloaded and switched in with no pause |
+| Crossfade | Equal-power fade over N seconds |
+| Automix | Per pair: long 8-bar blend when tempo is within 6 % and keys are harmonic, short 2-bar fade on a clash, 4-bar fade otherwise |
+
+With **Custom transitions** on, a transition set on a queued track overrides the mode for that handoff.
 
 ### Roles
 
@@ -129,6 +159,7 @@ MusicRooms/
 │   │   └── roomController.js     # Socket event handlers (rooms, DJ, playback, chat)
 │   ├── db/                       # Drizzle schema + PostgreSQL pool
 │   └── services/
+│       ├── mixService.js         # DJ mix settings / transition validation
 │       ├── roomService.js        # Room state model + Redis persistence
 │       ├── searchService.js      # YouTube Music search (ytmusic-api)
 │       └── userService.js        # Users, sessions, guest accounts
@@ -138,9 +169,13 @@ MusicRooms/
     │   ├── room/[id].tsx         # Room: player, queue, chat, DJ controls
     │   └── auth/                 # Login / signup screens
     ├── components/
+    │   ├── DeckStage.tsx         # Two stacked player decks + mix scheduling
+    │   ├── DeckPlayer.tsx        # One deck: sync role + volume ramp
+    │   ├── mix/                  # Mix panel, transition + BPM/key editors
     │   ├── MusicPlayer.tsx       # Platform switch (native ⟷ web player)
     │   └── WebMusicPlayer.tsx    # Web IFrame player + autoplay fallback
     ├── systems/
+    │   ├── mix/                  # Gain curves, Camelot keys, transition resolver
     │   ├── sync/                 # Clock, SyncManager, useSyncPlayer hook
     │   └── registry/             # Live room list manager
     └── services/
@@ -163,6 +198,10 @@ MusicRooms/
 | `video_ended` / `play_next` | `{ roomId }` | DJ | Advance to the next queued track |
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
 | `remove_from_queue` | `{ roomId, index }` | DJ | Curate the queue |
+| `update_mix_settings` | `{ roomId, settings: { mode, crossfadeSeconds, mixEnabled } }` | DJ | Room-wide transition mode |
+| `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
+| `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |
+| `start_transition` | `{ roomId, fromVideoId, startAt, transition }` | DJ | Schedule a blend into the next queued track |
 | `message` | `{ roomId, text }` | anyone | Room chat |
 | `sync_time` | `{}` + ack | anyone | Clock calibration |
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
