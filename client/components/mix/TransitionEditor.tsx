@@ -6,10 +6,12 @@ import { autoTransition, barsToSeconds, CURVE_LABELS, materialize, PRESET_LABELS
 import { keysCompatible, toCamelot } from '../../systems/mix/camelot';
 import { sampleGains } from '../../systems/mix/curves';
 import { ACCENT, Chip, MetaBadges, SectionLabel } from './ui';
+import WaveformMixer from './WaveformMixer';
+import { AnalysisState, useTrackAnalysis } from '../../services/analysis';
 
 interface Props {
     visible: boolean;
-    from: TrackMeta & { title: string };
+    from: TrackMeta & { title: string; videoId?: string };
     to: QueueItem;
     /** What plays when no custom transition is set, e.g. "Crossfade 6s". */
     defaultLabel: string;
@@ -31,6 +33,21 @@ const PRESET_HINTS: Record<TransitionPreset, string> = {
     center_cut: 'Both tracks hold, then swap quickly at the halfway point.',
     cut: 'Hard switch — instant when the length is 0.'
 };
+
+/** Why the waveform editor isn't showing yet. */
+function AnalysisStatus({ states }: { states: AnalysisState[] }) {
+    const unavailable = states.find((s): s is Extract<AnalysisState, { status: 'unavailable' }> => s.status === 'unavailable');
+    return (
+        <View className="flex-row items-center bg-dark rounded-lg px-3 py-2 mb-2 border border-gray-800">
+            <Ionicons name={unavailable ? 'information-circle-outline' : 'pulse'} size={14} color="#9CA3AF" />
+            <Text className="text-gray-400 text-xs ml-2 flex-1">
+                {unavailable
+                    ? `Waveforms unavailable: ${unavailable.reason}`
+                    : 'Analysing audio for waveforms, BPM and key…'}
+            </Text>
+        </View>
+    );
+}
 
 const DEFAULT_SPEC: TransitionSpec = { preset: 'fade', curve: 'equal_power', bars: 8, outroTrim: 0, introSkip: 0 };
 
@@ -65,7 +82,11 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, onSa
 
     const update = (patch: Partial<TransitionSpec>) => setSpec(s => ({ ...s, ...patch, auto: false }));
     const useBars = spec.bars !== undefined;
-    const resolved = materialize(spec, from.bpm);
+    const resolved = materialize(spec, from, to);
+
+    // Waveforms for the cue editor (needs the analysis service)
+    const fromAnalysis = useTrackAnalysis(from.videoId);
+    const toAnalysis = useTrackAnalysis(to.videoId);
 
     const delta = tempoDelta(from.bpm, to.bpm);
     const harmonic = keysCompatible(from.key, to.key);
@@ -170,19 +191,33 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, onSa
                                 : `${resolved.length.toFixed(0)}s blend`}
                         </Text>
 
-                        <SectionLabel>Mix out — skip the end of the current track</SectionLabel>
-                        <View className="flex-row flex-wrap">
-                            {TRIM_OPTIONS.map(s => (
-                                <Chip key={s} label={s === 0 ? 'Play to end' : `Last ${s}s`} active={spec.outroTrim === s} onPress={() => update({ outroTrim: s })} />
-                            ))}
-                        </View>
-
-                        <SectionLabel>Mix in — skip the start of the next track</SectionLabel>
-                        <View className="flex-row flex-wrap">
-                            {TRIM_OPTIONS.map(s => (
-                                <Chip key={s} label={s === 0 ? 'From start' : `First ${s}s`} active={spec.introSkip === s} onPress={() => update({ introSkip: s })} />
-                            ))}
-                        </View>
+                        <SectionLabel>Cue points</SectionLabel>
+                        {fromAnalysis.status === 'ready' && toAnalysis.status === 'ready' ? (
+                            <WaveformMixer
+                                from={fromAnalysis.analysis}
+                                to={toAnalysis.analysis}
+                                length={resolved.length}
+                                outroTrim={spec.outroTrim}
+                                introSkip={spec.introSkip}
+                                onChange={(cues) => update(cues)}
+                            />
+                        ) : (
+                            <View>
+                                <AnalysisStatus states={[fromAnalysis, toAnalysis]} />
+                                <Text className="text-gray-400 text-xs mb-2">Mix out — how early before the current track&apos;s music ends</Text>
+                                <View className="flex-row flex-wrap">
+                                    {TRIM_OPTIONS.map(s => (
+                                        <Chip key={s} label={s === 0 ? 'At the end' : `${s}s early`} active={spec.outroTrim === s} onPress={() => update({ outroTrim: s })} />
+                                    ))}
+                                </View>
+                                <Text className="text-gray-400 text-xs mb-2">Mix in — how far into the next track&apos;s music</Text>
+                                <View className="flex-row flex-wrap">
+                                    {TRIM_OPTIONS.map(s => (
+                                        <Chip key={s} label={s === 0 ? 'From the start' : `${s}s in`} active={spec.introSkip === s} onPress={() => update({ introSkip: s })} />
+                                    ))}
+                                </View>
+                            </View>
+                        )}
                     </ScrollView>
 
                     <View className="flex-row justify-between px-4 py-3 border-t border-gray-800">

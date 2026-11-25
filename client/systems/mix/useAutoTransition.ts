@@ -2,7 +2,7 @@ import { MutableRefObject, useEffect, useRef } from 'react';
 import { socket } from '../../services/socket';
 import { clock } from '../sync/Clock';
 import { RoomVideoState } from '../sync/SyncManager';
-import { resolveTransition } from './resolve';
+import { musicEnd, resolveTransition, snapToGrid } from './resolve';
 import { MixSettings, QueueItem } from './types';
 
 interface Params {
@@ -59,9 +59,16 @@ export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive
                 const [duration, position] = await Promise.all([player.getDuration(), player.getCurrentTime()]);
                 if (!duration || duration < MIN_TRACK_S) return;
 
-                // The blend ends `outroTrim` seconds before the track does
-                const mixOut = Math.max(1, duration - spec.outroTrim);
+                // The blend ends `outroTrim` seconds before the music does
+                // (the analysed end skips trailing silence / fade tails)
+                const end = musicEnd(cur, duration);
+                let mixOut = Math.min(duration, Math.max(1, end - spec.outroTrim));
                 let length = Math.min(spec.length, Math.max(0, mixOut - 1));
+                if (spec.beatSync) {
+                    // Start the blend on a bar line of the outgoing track
+                    const start = snapToGrid(cur, mixOut - length, { beats: 4, direction: 'down' });
+                    if (start > 1 && start < mixOut) mixOut = Math.min(duration, start + length);
+                }
                 let untilStart = mixOut - length - position;
 
                 if (untilStart > SCHEDULE_AHEAD_S) return;
@@ -77,7 +84,7 @@ export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive
                     roomId,
                     fromVideoId: cur.videoId,
                     startAt: clock.now() + untilStart * 1000,
-                    transition: { ...spec, length }
+                    transition: { preset: spec.preset, curve: spec.curve, length, introSkip: spec.introSkip }
                 });
             } catch (e) {
                 // player mid-load; retry next tick

@@ -5,7 +5,7 @@ import { RoomVideoState } from '../systems/sync/SyncManager';
 import { DeckRole } from '../systems/sync/useSyncPlayer';
 import { clock } from '../systems/sync/Clock';
 import { MixSettings, QueueItem, RoomTransition } from '../systems/mix/types';
-import { wantsPreload } from '../systems/mix/resolve';
+import { resolveTransition, wantsPreload } from '../systems/mix/resolve';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
 import { useAutoTransition } from '../systems/mix/useAutoTransition';
 
@@ -77,7 +77,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     if (transitionActive && ours) {
         spare = { video: ours.from, role: 'outgoing' };
     } else if (wantsPreload(mixSettings, next)) {
-        const introSkip = mixSettings.mixEnabled && next.transition ? next.transition.introSkip : 0;
+        const introSkip = resolveTransition(mixSettings, currentVideo, next)?.introSkip ?? 0;
         spare = {
             video: { videoId: next.videoId, title: next.title, uid: next.uid, position: introSkip, startedAt: 0, paused: true },
             role: 'preload'

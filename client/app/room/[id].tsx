@@ -279,10 +279,10 @@ export default function Room() {
         socket.emit('set_transitions', { roomId, transitions });
 
     // The track that plays before queue item `index` (the current one for index 0)
-    const trackBefore = (index: number): (TrackMeta & { title: string }) | null => {
+    const trackBefore = (index: number): (TrackMeta & { title: string; videoId?: string }) | null => {
         if (index > 0) return roomState.queue[index - 1];
         const cur = roomState.currentVideo;
-        return cur ? { title: cur.title || cur.videoId, bpm: cur.bpm, key: cur.key } : null;
+        return cur ? { title: cur.title || cur.videoId, videoId: cur.videoId, bpm: cur.bpm, key: cur.key, analysis: cur.analysis } : null;
     };
 
     // "Auto" for a whole queue: a suggested transition into every track

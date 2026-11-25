@@ -1,4 +1,5 @@
 import { clock } from './Clock';
+import type { TrackAnalysis } from '../mix/types';
 
 export interface RoomVideoState {
     videoId: string;
@@ -10,6 +11,7 @@ export interface RoomVideoState {
     deck?: 0 | 1;           // which player deck plays it (mix transitions alternate decks)
     bpm?: number | null;
     key?: string | null;
+    analysis?: TrackAnalysis | null;
 }
 
 export class SyncManager {
