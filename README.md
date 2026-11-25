@@ -96,9 +96,11 @@ The `analysis/` service (FastAPI) downloads a track's audio with **yt-dlp**, dec
 | `key` — Krumhansl–Schmuckler profiles over a chromagram | Camelot display, harmonic-match hints, Automix choices |
 | `waveform` — peaks + low/high band energy at 10 points/s | The waveform cue editor |
 
-The server analyses the current track and the next 3 queued ones in the background, caches results in Redis (30 days; failures for 1 h), attaches a compact summary to each track in `room_state`, and serves the full result (with waveform) at `GET /api/analysis/:videoId` (`202` while pending). Detected BPM/key never overwrite values the DJ tagged by hand. Audio is only kept in a temp dir during analysis — playback still uses the YouTube players.
+The server analyses the current track and the next 3 queued ones in the background, caches results in Redis (30 days; failures for 1 h), attaches a compact summary to each track in `room_state`, and serves the full result (with waveform) at `GET /api/analysis/:videoId` (`202` while pending). Detected BPM/key never overwrite values the DJ tagged by hand.
 
-Without `ANALYSIS_SERVICE_URL` the server skips all of this and the app falls back to manual BPM/key tags and chip-based cue points.
+**Audio delivery.** The downloaded audio is kept (AAC in an `.m4a` container, transcoded with ffmpeg if YouTube has no m4a stream) in a cache at `AUDIO_CACHE_DIR` (default `/data/audio`, the `analysis_audio` volume in Compose), capped at `AUDIO_CACHE_MAX_MB` (default 2048) with least-recently-used eviction. Each video is downloaded once, for both analysis and playback. The server streams it to the client's Web Audio engine at `GET /api/audio/:videoId` with HTTP Range support (`206`), and every `room_state` carries `audioAvailable` so clients know whether they can use it.
+
+Without `ANALYSIS_SERVICE_URL` the server skips all of this (`/api/audio` answers `503`, `audioAvailable` is `false`) and the app falls back to manual BPM/key tags, chip-based cue points and the YouTube players.
 
 > **Heads-up:** downloading audio from YouTube is against YouTube's Terms of Service, and YouTube often asks datacenter IPs to sign in. Keep `yt-dlp` up to date (rebuild the image), and if downloads fail with a sign-in prompt, mount a cookies file and set `YTDLP_COOKIES` (see `docker-compose.prod.yml`). The Render blueprint doesn't include this service.
 
@@ -168,7 +170,7 @@ Open two browser tabs → create a room in one, join it from the other → searc
 ```
 MusicRooms/
 ├── analysis/
-│   └── main.py                   # FastAPI + yt-dlp + librosa track analysis (BPM, key, silence, waveform)
+│   └── main.py                   # FastAPI + yt-dlp + librosa track analysis (BPM, key, silence, waveform) + audio cache
 ├── server/
 │   ├── index.js                  # Express app + Socket.IO bootstrap
 │   ├── socket.js                 # Connection auth + event wiring
