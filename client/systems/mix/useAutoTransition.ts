@@ -84,7 +84,7 @@ export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive
                     roomId,
                     fromVideoId: cur.videoId,
                     startAt: clock.now() + untilStart * 1000,
-                    transition: { preset: spec.preset, curve: spec.curve, length, introSkip: spec.introSkip }
+                    transition: { preset: spec.preset, automation: spec.automation, length, introSkip: spec.introSkip }
                 });
             } catch (e) {
                 // player mid-load; retry next tick

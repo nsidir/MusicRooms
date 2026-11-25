@@ -1,4 +1,5 @@
 import { RoomVideoState } from '../sync/SyncManager';
+import type { Automation, MixPreset } from './automation';
 
 /** Compact audio analysis attached to tracks by the server (see analysis service). */
 export interface TrackAnalysis {
@@ -30,11 +31,6 @@ export interface FullAnalysis extends TrackAnalysis {
 /** Room-wide playback transition mode (Spotify-style "Track transitions"). */
 export type MixMode = 'off' | 'gapless' | 'crossfade' | 'automix';
 
-/** Volume-shape presets. YouTube players only expose volume, so every preset is a pair of gain curves. */
-export type TransitionPreset = 'fade' | 'rise' | 'overlap' | 'center_cut' | 'cut';
-
-export type FadeCurve = 'linear' | 'equal_power' | 's_curve' | 'exponential';
-
 export type Bars = 1 | 2 | 4 | 8 | 16;
 
 export interface MixSettings {
@@ -46,8 +42,10 @@ export interface MixSettings {
 
 /** A transition as stored on the incoming queue item (length may be in bars). */
 export interface TransitionSpec {
-    preset: TransitionPreset;
-    curve: FadeCurve;
+    /** Which top-level preset produced the automation ('custom' once edited). */
+    preset: MixPreset;
+    /** Volume / EQ / filter / effect lanes for both decks (see automation.ts). */
+    automation: Automation;
     bars?: Bars;
     seconds?: number;
     /**
@@ -63,8 +61,8 @@ export interface TransitionSpec {
 
 /** A transition ready to play: length resolved to seconds. */
 export interface ResolvedTransition {
-    preset: TransitionPreset;
-    curve: FadeCurve;
+    preset: MixPreset;
+    automation: Automation;
     length: number;
     /** Seconds before the outgoing track's music end that the blend ends. */
     outroTrim: number;

@@ -1,4 +1,5 @@
 import { keysCompatible } from './camelot';
+import { buildAutomation, PRESET_LABELS } from './automation';
 import { Bars, MixSettings, ResolvedTransition, TrackAnalysis, TrackMeta, TransitionSpec } from './types';
 
 export const MAX_TRANSITION_SECONDS = 32;
@@ -72,7 +73,7 @@ export const materialize = (spec: TransitionSpec, outgoing: TrackMeta, incoming:
     }
     return {
         preset: spec.preset,
-        curve: spec.curve,
+        automation: spec.automation,
         length: Math.min(MAX_TRANSITION_SECONDS, Math.max(0, length)),
         outroTrim: spec.outroTrim || 0,
         introSkip: Math.max(0, musicStart(incoming) + (spec.introSkip || 0))
@@ -80,10 +81,11 @@ export const materialize = (spec: TransitionSpec, outgoing: TrackMeta, incoming:
 };
 
 /**
- * Automix heuristic, from BPM / key (detected by analysis, or tagged by the DJ):
- *  - tempo within 6% and harmonically compatible → long, smooth 8-bar blend
- *  - tempo or key clash → short 2-bar fade so the clash is barely audible
- *  - unknown → a medium 4-bar equal-power fade
+ * The "Auto" preset, from BPM / key (detected by analysis, or tagged by the DJ):
+ *  - tempo within 6% and harmonically compatible → 8-bar DJ blend: overlap,
+ *    bass swap at the end, low-pass in / high-pass out
+ *  - tempo or key clash → short 2-bar smooth crossfade so the clash is barely audible
+ *  - unknown → 4-bar smooth crossfade with a center bass swap
  */
 export const autoTransition = (outgoing: TrackMeta, incoming: TrackMeta): TransitionSpec => {
     const delta = tempoDelta(outgoing.bpm, incoming.bpm);
@@ -91,14 +93,15 @@ export const autoTransition = (outgoing: TrackMeta, incoming: TrackMeta): Transi
     const hasBpm = !!outgoing.bpm;
 
     const sized = (bars: Bars, seconds: number) => (hasBpm ? { bars } : { seconds });
+    const base = { preset: 'auto' as const, outroTrim: 0, introSkip: 0, auto: true };
 
     if ((delta !== null && delta > 0.06) || harmonic === false) {
-        return { preset: 'fade', curve: 'equal_power', ...sized(2, 4), outroTrim: 0, introSkip: 0, auto: true };
+        return { ...base, automation: buildAutomation('smooth_crossfade', 'none', 'none'), ...sized(2, 4) };
     }
     if (delta !== null && harmonic === true) {
-        return { preset: 'fade', curve: 's_curve', ...sized(8, 12), outroTrim: 0, introSkip: 0, auto: true };
+        return { ...base, automation: buildAutomation('overlap', 'end_bass_swap', 'lpf_in_hpf_out'), ...sized(8, 15) };
     }
-    return { preset: 'fade', curve: 'equal_power', ...sized(4, 8), outroTrim: 0, introSkip: 0, auto: true };
+    return { ...base, automation: buildAutomation('smooth_crossfade', 'center_bass_swap', 'none'), ...sized(4, 8) };
 };
 
 /**
@@ -119,11 +122,11 @@ export const resolveTransition = (
             return null;
         case 'gapless':
             // Straight from the last audible moment into the first one
-            return { preset: 'cut', curve: 'linear', length: 0, outroTrim: 0, introSkip: start };
+            return { preset: 'cut', automation: buildAutomation('center_cut', 'none', 'none'), length: 0, outroTrim: 0, introSkip: start };
         case 'crossfade':
             return {
                 preset: 'fade',
-                curve: 'equal_power',
+                automation: buildAutomation('smooth_crossfade', 'none', 'none'),
                 length: settings.crossfadeSeconds,
                 outroTrim: 0,
                 introSkip: start
@@ -157,17 +160,3 @@ export const describeMode = (settings: MixSettings): string => {
     }
 };
 
-export const PRESET_LABELS: Record<TransitionSpec['preset'], string> = {
-    fade: 'Fade',
-    rise: 'Rise',
-    overlap: 'Overlap',
-    center_cut: 'Center cut',
-    cut: 'Cut'
-};
-
-export const CURVE_LABELS: Record<TransitionSpec['curve'], string> = {
-    linear: 'Linear',
-    equal_power: 'Equal power',
-    s_curve: 'S-curve',
-    exponential: 'Exponential'
-};

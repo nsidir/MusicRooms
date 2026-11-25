@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Modal, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Bars, FadeCurve, QueueItem, TrackMeta, TransitionPreset, TransitionSpec } from '../../systems/mix/types';
-import { autoTransition, barsToSeconds, CURVE_LABELS, materialize, PRESET_LABELS, tempoDelta } from '../../systems/mix/resolve';
+import { Bars, QueueItem, TrackMeta, TransitionSpec } from '../../systems/mix/types';
+import { autoTransition, barsToSeconds, materialize, tempoDelta } from '../../systems/mix/resolve';
 import { keysCompatible, toCamelot } from '../../systems/mix/camelot';
-import { sampleGains } from '../../systems/mix/curves';
+import { Lane, MixPreset, PRESET_AUTOMATION, PRESET_LABELS, sampleCurve, VOLUME_LABELS, VolumeShape, volumeShape } from '../../systems/mix/automation';
 import { ACCENT, Chip, MetaBadges, SectionLabel } from './ui';
 import WaveformMixer from './WaveformMixer';
 import { AnalysisState, useTrackAnalysis } from '../../services/analysis';
@@ -20,19 +20,11 @@ interface Props {
     onClose: () => void;
 }
 
-const PRESETS: TransitionPreset[] = ['fade', 'rise', 'overlap', 'center_cut', 'cut'];
-const CURVES: FadeCurve[] = ['equal_power', 'linear', 's_curve', 'exponential'];
+const PRESETS: Exclude<MixPreset, 'auto' | 'custom'>[] = ['fade', 'rise', 'blend', 'cut'];
+const VOLUME_SHAPES = Object.keys(VOLUME_LABELS).filter(k => k !== 'custom') as Exclude<VolumeShape, 'custom'>[];
 const BAR_OPTIONS: Bars[] = [1, 2, 4, 8, 16];
 const SECOND_OPTIONS = [0, 2, 4, 6, 8, 12, 16];
 const TRIM_OPTIONS = [0, 5, 10, 15, 30];
-
-const PRESET_HINTS: Record<TransitionPreset, string> = {
-    fade: 'Smooth crossfade across the whole length.',
-    rise: 'The next track swells in under the current one, which drops out late.',
-    overlap: 'Both tracks play at full volume through the middle of the blend.',
-    center_cut: 'Both tracks hold, then swap quickly at the halfway point.',
-    cut: 'Hard switch — instant when the length is 0.'
-};
 
 /** Why the waveform editor isn't showing yet. */
 function AnalysisStatus({ states }: { states: AnalysisState[] }) {
@@ -49,11 +41,14 @@ function AnalysisStatus({ states }: { states: AnalysisState[] }) {
     );
 }
 
-const DEFAULT_SPEC: TransitionSpec = { preset: 'fade', curve: 'equal_power', bars: 8, outroTrim: 0, introSkip: 0 };
+const DEFAULT_SPEC: TransitionSpec = { preset: 'blend', automation: PRESET_AUTOMATION.blend(), bars: 8, outroTrim: 0, introSkip: 0 };
 
-/** Fade-out / fade-in curves drawn as two rows of bars. */
-function CurvePreview({ preset, curve }: { preset: TransitionPreset; curve: FadeCurve }) {
-    const samples = useMemo(() => sampleGains(preset, curve, 28), [preset, curve]);
+/** Fade-out / fade-in volume curves drawn as two rows of bars. */
+function CurvePreview({ lane }: { lane: Lane }) {
+    const samples = useMemo(() => Array.from({ length: 28 }, (_, i) => ({
+        out: sampleCurve(lane.out, i / 27),
+        in: sampleCurve(lane.in, i / 27)
+    })), [lane]);
     const row = (pick: 'out' | 'in', color: string) => (
         <View className="flex-row items-end" style={{ height: 28 }}>
             {samples.map((g, i) => (
@@ -146,18 +141,22 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, onSa
                         <SectionLabel>Preset</SectionLabel>
                         <View className="flex-row flex-wrap">
                             {PRESETS.map(p => (
-                                <Chip key={p} label={PRESET_LABELS[p]} active={spec.preset === p} onPress={() => update({ preset: p })} />
+                                <Chip key={p} label={PRESET_LABELS[p]} active={spec.preset === p} onPress={() => update({ preset: p, automation: PRESET_AUTOMATION[p]() })} />
                             ))}
                         </View>
-                        <Text className="text-gray-500 text-xs mb-2">{PRESET_HINTS[spec.preset]}</Text>
 
-                        <SectionLabel>Volume curve</SectionLabel>
+                        <SectionLabel>Volume</SectionLabel>
                         <View className="flex-row flex-wrap">
-                            {CURVES.map(c => (
-                                <Chip key={c} label={CURVE_LABELS[c]} active={spec.curve === c} onPress={() => update({ curve: c })} />
+                            {VOLUME_SHAPES.map(v => (
+                                <Chip
+                                    key={v}
+                                    label={VOLUME_LABELS[v]}
+                                    active={spec.automation.volume.shape === v}
+                                    onPress={() => update({ preset: 'custom', automation: { ...spec.automation, volume: { shape: v, lane: volumeShape(v) } } })}
+                                />
                             ))}
                         </View>
-                        <CurvePreview preset={spec.preset} curve={spec.curve} />
+                        <CurvePreview lane={spec.automation.volume.lane} />
 
                         <SectionLabel>Length</SectionLabel>
                         <View className="flex-row mb-2">

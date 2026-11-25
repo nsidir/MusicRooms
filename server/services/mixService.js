@@ -1,10 +1,10 @@
 /*
  * DJ mix model: validation + defaults for track transitions.
  *
- * Playback is done by YouTube IFrame players on every client, so the only
- * audio parameter we can automate is per-player volume. Everything here is
- * built on that: two "decks" per client, with volume curves ramped against
- * the shared server clock so every listener hears the same blend.
+ * Each client plays two "decks". A transition carries automation lanes for
+ * both (volume, 3-band EQ, low/high-pass filter, effect), applied against the
+ * shared server clock so every listener hears the same blend. The audio
+ * engine applies all lanes; the YouTube-player fallback only the volume lane.
  *
  * Room-level settings (DJ controlled):
  *   mixSettings: {
@@ -15,8 +15,13 @@
  *
  * Per-track custom transition (stored on the *incoming* queue item):
  *   transition: {
- *     preset: 'fade' | 'rise' | 'overlap' | 'center_cut' | 'cut',
- *     curve: 'linear' | 'equal_power' | 's_curve' | 'exponential',
+ *     preset: 'auto' | 'fade' | 'rise' | 'blend' | 'cut' | 'custom',
+ *     automation: {                 // see client/systems/mix/automation.ts
+ *       volume: { shape, lane },
+ *       eq:     { shape, low: lane, mid: lane, high: lane },
+ *       filter: { shape, outType, inType, lane },  // types: 'lowpass' | 'highpass' | null
+ *       effect: { shape }
+ *     },                            // lane = { out: [[x, y], ...], in: [[x, y], ...] }, x and y in 0..1
  *     bars?: 1 | 2 | 4 | 8 | 16,  // length in bars (needs the outgoing BPM)
  *     seconds?: number,           // length in seconds (fallback / no BPM)
  *     outroTrim: number,          // seconds before the outgoing track's music ends that the blend ends
@@ -31,9 +36,14 @@
  */
 
 const MODES = ['off', 'gapless', 'crossfade', 'automix'];
-const PRESETS = ['fade', 'rise', 'overlap', 'center_cut', 'cut'];
-const CURVES = ['linear', 'equal_power', 's_curve', 'exponential'];
+const PRESETS = ['auto', 'fade', 'rise', 'blend', 'cut', 'custom'];
+const VOLUME_SHAPES = ['smooth_crossfade', 'overlap', 'fade_in_fade_out', 'cut_in_fade_out', 'fade_in_cut_out', 'center_cut', 'custom'];
+const EQ_SHAPES = ['none', 'center_bass_swap', 'end_bass_swap', 'start_bass_swap', 'three_band_fade', 'quick_bass_cut', 'long_bass_cut', 'custom'];
+const FILTER_SHAPES = ['none', 'lpf_in', 'lpf_out', 'lpf_in_lpf_out', 'lpf_in_hpf_out', 'hpf_in', 'hpf_out', 'hpf_in_hpf_out', 'custom'];
+const FILTER_TYPES = ['lowpass', 'highpass'];
+const EFFECT_SHAPES = ['none', 'echo_out'];
 const BARS = [1, 2, 4, 8, 16];
+const MAX_LANE_POINTS = 32;
 
 const MAX_TRANSITION_SECONDS = 32;
 const MIN_CUE_SECONDS = -30;       // relative cue points may reach a little into the silence
@@ -68,14 +78,58 @@ const sanitizeMixSettings = (input, current = DEFAULT_MIX_SETTINGS) => {
 
 const roundCue = (n) => Math.round(n * 100) / 100;
 
+const FLAT_CURVE = [[0, 1], [1, 1]];
+
+/** A lane curve: up to MAX_LANE_POINTS [x, y] pairs in 0..1, sorted by x. */
+const sanitizeCurve = (points, fallback = FLAT_CURVE) => {
+    if (!Array.isArray(points)) return fallback;
+    const clean = points
+        .filter(p => Array.isArray(p) && p.length === 2 && p.every(v => typeof v === 'number' && Number.isFinite(v)))
+        .slice(0, MAX_LANE_POINTS)
+        .map(([x, y]) => [Math.min(1, Math.max(0, Math.round(x * 1000) / 1000)), Math.min(1, Math.max(0, Math.round(y * 1000) / 1000))])
+        .sort((a, b) => a[0] - b[0]);
+    return clean.length ? clean : fallback;
+};
+
+const sanitizeLane = (lane) => ({
+    out: sanitizeCurve(lane?.out),
+    in: sanitizeCurve(lane?.in)
+});
+
+const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
+
+/** Validate transition automation; missing parts fall back to "no change" (flat). */
+const sanitizeAutomation = (input) => {
+    const a = input && typeof input === 'object' ? input : {};
+    return {
+        volume: {
+            shape: pick(a.volume?.shape, VOLUME_SHAPES, 'custom'),
+            lane: sanitizeLane(a.volume?.lane)
+        },
+        eq: {
+            shape: pick(a.eq?.shape, EQ_SHAPES, 'none'),
+            low: sanitizeLane(a.eq?.low),
+            mid: sanitizeLane(a.eq?.mid),
+            high: sanitizeLane(a.eq?.high)
+        },
+        filter: {
+            shape: pick(a.filter?.shape, FILTER_SHAPES, 'none'),
+            outType: pick(a.filter?.outType, FILTER_TYPES, null),
+            inType: pick(a.filter?.inType, FILTER_TYPES, null),
+            lane: sanitizeLane(a.filter?.lane)
+        },
+        effect: { shape: pick(a.effect?.shape, EFFECT_SHAPES, 'none') }
+    };
+};
+
 /** Validate a stored (unresolved) per-track transition. Returns null if unusable. */
 const sanitizeTransition = (input) => {
     if (!input || typeof input !== 'object') return null;
-    if (!PRESETS.includes(input.preset)) return null;
+    if (!PRESETS.includes(input.preset) || !input.automation) return null;
 
     const spec = {
         preset: input.preset,
-        curve: CURVES.includes(input.curve) ? input.curve : 'equal_power',
+        automation: sanitizeAutomation(input.automation),
         outroTrim: roundCue(clampNumber(input.outroTrim, MIN_CUE_SECONDS, MAX_CUE_SECONDS, 0)),
         introSkip: roundCue(clampNumber(input.introSkip, MIN_CUE_SECONDS, MAX_CUE_SECONDS, 0))
     };
@@ -93,10 +147,10 @@ const sanitizeTransition = (input) => {
 /** Validate a resolved transition (what actually plays): length is in seconds. */
 const sanitizeResolvedTransition = (input) => {
     if (!input || typeof input !== 'object') return null;
-    if (!PRESETS.includes(input.preset)) return null;
+    if (!PRESETS.includes(input.preset) || !input.automation) return null;
     return {
         preset: input.preset,
-        curve: CURVES.includes(input.curve) ? input.curve : 'equal_power',
+        automation: sanitizeAutomation(input.automation),
         length: clampNumber(input.length, 0, MAX_TRANSITION_SECONDS, 0),
         // absolute position (seconds) the incoming track starts from
         introSkip: roundCue(clampNumber(input.introSkip, 0, MAX_START_POSITION, 0))
@@ -130,10 +184,10 @@ const isTransitionActive = (transition, now = Date.now()) =>
 module.exports = {
     MODES,
     PRESETS,
-    CURVES,
     DEFAULT_MIX_SETTINGS,
     sanitizeMixSettings,
     sanitizeTransition,
+    sanitizeAutomation,
     sanitizeResolvedTransition,
     sanitizeBpm,
     sanitizeKey,
