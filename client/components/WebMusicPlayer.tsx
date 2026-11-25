@@ -1,7 +1,8 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import YouTube, { YouTubeProps } from 'react-youtube';
-import { View, Text, TouchableOpacity } from 'react-native';
+import { View } from 'react-native';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
+import TapToListen from './TapToListen';
 
 interface Props {
     videoState: RoomVideoState;
@@ -158,23 +159,7 @@ export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, a
                 onStateChange={onPlayerStateChange}
                 onError={onPlayerErrorEvent}
             />
-            {showJoinOverlay && (
-                <TouchableOpacity
-                    onPress={handleJoinPlayback}
-                    style={{
-                        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                        backgroundColor: 'rgba(0,0,0,0.75)',
-                        justifyContent: 'center', alignItems: 'center'
-                    }}
-                >
-                    <View style={{
-                        backgroundColor: '#E11D48', paddingHorizontal: 24, paddingVertical: 12,
-                        borderRadius: 999
-                    }}>
-                        <Text style={{ color: 'white', fontWeight: 'bold', fontSize: 16 }}>▶  Tap to listen</Text>
-                    </View>
-                </TouchableOpacity>
-            )}
+            {showJoinOverlay && <TapToListen onPress={handleJoinPlayback} />}
         </View>
     );
 }

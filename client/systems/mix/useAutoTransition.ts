@@ -13,6 +13,11 @@ interface Params {
     queue: QueueItem[];
     mixSettings: MixSettings;
     deckRefs: MutableRefObject<any>[];
+    /**
+     * Duration / position of the current track from the audio engine, or null
+     * when the engine isn't playing it (then the YouTube deck is asked).
+     */
+    engineTiming?: () => { duration: number; position: number } | null;
 }
 
 const POLL_MS = 250;
@@ -25,15 +30,16 @@ const MIN_TRACK_S = 10;
  * DJ only: watches the current deck and, when the mix point of the next
  * transition approaches, asks the server to schedule it.
  *
- * Only the DJ's client knows the track duration (from its player), which is
+ * Only the DJ's client knows the track duration (from its player, or the
+ * decoded audio when the audio engine plays the track), which is
  * why the trigger lives here rather than on the server. If the request is
  * rejected or never sent (mode off), playback falls back to the normal
  * "next track when this one ends".
  */
-export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs }: Params) => {
-    const latest = useRef({ currentVideo, transitionActive, queue, mixSettings });
+export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs, engineTiming }: Params) => {
+    const latest = useRef({ currentVideo, transitionActive, queue, mixSettings, engineTiming });
     useEffect(() => {
-        latest.current = { currentVideo, transitionActive, queue, mixSettings };
+        latest.current = { currentVideo, transitionActive, queue, mixSettings, engineTiming };
     });
 
     // uid of the track we've already requested a mix out of
@@ -51,12 +57,15 @@ export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive
             const spec = resolveTransition(settings, cur, q[0]);
             if (!spec) return;
 
+            const fromEngine = latest.current.engineTiming?.() ?? null;
             const player = deckRefs[cur.deck ?? 0]?.current;
-            if (!player?.getDuration || !player?.getCurrentTime) return;
+            if (!fromEngine && (!player?.getDuration || !player?.getCurrentTime)) return;
 
             busy = true;
             try {
-                const [duration, position] = await Promise.all([player.getDuration(), player.getCurrentTime()]);
+                const [duration, position] = fromEngine
+                    ? [fromEngine.duration, fromEngine.position]
+                    : await Promise.all([player.getDuration(), player.getCurrentTime()]);
                 if (!duration || duration < MIN_TRACK_S) return;
 
                 // The blend ends `outroTrim` seconds before the music does
