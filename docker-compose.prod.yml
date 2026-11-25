@@ -22,9 +22,14 @@ services:
   analysis:
     build:
       context: ./analysis
-    # Optional: a Netscape cookies.txt for YouTube if it starts asking servers to sign in
-    # environment:
-    #   YTDLP_COOKIES: /cookies/cookies.txt
-    # volumes:
-    #   - ./analysis/cookies.txt:/cookies/cookies.txt:ro
+    environment:
+      AUDIO_CACHE_MAX_MB: 2048   # LRU-evicted audio cache, served at /api/audio/:videoId
+      # Optional: a Netscape cookies.txt for YouTube if it starts asking servers to sign in
+      # YTDLP_COOKIES: /cookies/cookies.txt
+    volumes:
+      - analysis_audio:/data/audio
+      # - ./analysis/cookies.txt:/cookies/cookies.txt:ro
     restart: unless-stopped
+
+volumes:
+  analysis_audio:

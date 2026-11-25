@@ -23,6 +23,10 @@ services:
   analysis:
     build:
       context: ./analysis
+    environment:
+      AUDIO_CACHE_MAX_MB: 2048   # LRU-evicted audio cache, served at /api/audio/:videoId
+    volumes:
+      - analysis_audio:/data/audio
     restart: unless-stopped
 
   server:
@@ -75,3 +79,4 @@ volumes:
   redis_data:
   db_data:
   server_node_modules:
+  analysis_audio:

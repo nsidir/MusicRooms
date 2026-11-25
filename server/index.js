@@ -129,6 +129,19 @@ app.get('/api/analysis/:videoId', analysisLimiter, async (req, res) => {
     res.status(202).json({ pending: true });
 });
 
+// Track audio (AAC m4a) for the client's Web Audio engine, streamed from the
+// analysis service's cache. Range requests pass through (206); 503 when the
+// analysis service isn't configured.
+const audioLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60, // per IP per minute (each track is one or a few range requests)
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many requests' }
+});
+
+app.get('/api/audio/:videoId', audioLimiter, (req, res) => analysisService.proxyAudio(req.params.videoId, req, res));
+
 const server = http.createServer(app);
 
 const io = new Server(server, {
