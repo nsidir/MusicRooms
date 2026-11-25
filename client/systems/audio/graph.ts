@@ -64,7 +64,8 @@ export interface Voice {
     /** Context time the source starts at, and the buffer offset it starts from. */
     when: number;
     offset: number;
-    fadeIn: boolean;
+    /** Fade-in length (s), 0 = none. */
+    fadeIn: number;
     /** Context time the source is scheduled to stop at (null = plays to the end). */
     stopAt: number | null;
 }
@@ -151,10 +152,10 @@ export class DeckGraph {
 
     /**
      * Start `buffer` at context time `when` from `offset` seconds, replacing
-     * any current voice (which fades out). `fadeIn` adds a short ramp for
-     * mid-track starts; scheduled starts (mix/gapless) begin sample-exact.
+     * any current voice (which fades out). `fadeIn` (s) ramps mid-track
+     * starts in; scheduled starts (mix/gapless) use 0 and begin sample-exact.
      */
-    start(buffer: BufferLike, when: number, offset: number, opts: { videoId: string; uid?: string; fadeIn: boolean }) {
+    start(buffer: BufferLike, when: number, offset: number, opts: { videoId: string; uid?: string; fadeIn: number }) {
         const now = this.ctx.currentTime;
         this.release(now);
 
@@ -164,7 +165,7 @@ export class DeckGraph {
         source.connect(gain);
         gain.connect(this.highpass);
 
-        applyEvents(gain.gain, voiceEnvelope(when, opts.fadeIn, null, now), now, opts.fadeIn ? 0 : 1);
+        applyEvents(gain.gain, voiceEnvelope(when, opts.fadeIn, null, now), now, opts.fadeIn > 0 ? 0 : 1);
         source.start(when, Math.max(0, offset));
         this.voice = {
             source, gain, buffer, videoId: opts.videoId, uid: opts.uid,
@@ -188,27 +189,29 @@ export class DeckGraph {
     }
 
     /**
-     * Stop whatever is playing now, with a short fade. `killEcho` also silences
-     * a ringing echo tail (pause / seek), otherwise it rings out.
+     * Stop whatever is playing now, fading out over `fade` s (a click-free
+     * few ms by default). `killEcho` also silences a ringing echo tail
+     * (pause / seek / engine off), otherwise it rings out.
      */
-    release(now: number, opts: { killEcho?: boolean } = {}) {
+    release(now: number, opts: { killEcho?: boolean; fade?: number } = {}) {
+        const fade = opts.fade ?? CLICK_RAMP_S;
         const v = this.voice;
         this.voice = null;
         if (v) {
-            applyEvents(v.gain.gain, planHold(0, now), now);
+            applyEvents(v.gain.gain, planHold(0, now, fade), now);
             try {
-                v.source.stop(now + CLICK_RAMP_S + 0.002);
+                v.source.stop(now + fade + 0.002);
             } catch {
                 // never started or already stopped
             }
             // Disconnect once the fade is done
             setTimeout(() => {
                 try { v.gain.disconnect(); } catch { }
-            }, 200);
+            }, fade * 1000 + 200);
         }
         if (opts.killEcho) {
-            applyEvents(this.echoSend.gain, planHold(0, now), now);
-            applyEvents(this.echoReturn.gain, planHold(0, now), now);
+            applyEvents(this.echoSend.gain, planHold(0, now, fade), now);
+            applyEvents(this.echoReturn.gain, planHold(0, now, fade), now);
         }
     }
 

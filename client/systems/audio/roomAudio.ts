@@ -38,11 +38,12 @@ interface Params {
     transition: RoomTransition | null;
     queue: QueueItem[];
     isDJ: boolean;
-    audioAvailable?: boolean;
+    /** Play through the engine (see mode.ts shouldUseEngine). */
+    enabled: boolean;
 }
 
 /** Drive the engine from the room state (mounted by DeckStage). */
-export const useRoomAudio = ({ roomId, currentVideo, transition, queue, isDJ, audioAvailable }: Params): EngineSnapshot => {
+export const useRoomAudio = ({ roomId, currentVideo, transition, queue, isDJ, enabled }: Params): EngineSnapshot => {
     const nextId = queue[0]?.videoId;
     useEffect(() => {
         roomAudio.update({
@@ -51,9 +52,9 @@ export const useRoomAudio = ({ roomId, currentVideo, transition, queue, isDJ, au
             transition,
             upcoming: nextId ? [nextId] : [],
             isDJ,
-            audioAvailable
+            enabled
         });
-    }, [roomId, currentVideo, transition, nextId, isDJ, audioAvailable]);
+    }, [roomId, currentVideo, transition, nextId, isDJ, enabled]);
 
     useEffect(() => () => roomAudio.clear(), []);
 

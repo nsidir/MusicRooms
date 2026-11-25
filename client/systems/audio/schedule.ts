@@ -136,22 +136,26 @@ export const planHold = (value: number, now: number, ramp = CLICK_RAMP_S): Param
     { type: 'ramp', value, time: now + ramp }
 ];
 
+/** Cross-fade between YouTube audio and the engine when DJ Mix is toggled mid-track (s). */
+export const HANDOVER_FADE_S = 0.15;
+
 /**
- * Gain envelope of one source ("voice"): an optional short fade-in at its
- * start and a short fade-out ending exactly at its stop time, as seen from `now`.
+ * Gain envelope of one source ("voice"): a fade-in of `fadeIn` seconds at its
+ * start (0 = none, sample-exact) and a short fade-out ending exactly at its
+ * stop time, as seen from `now`.
  */
 export const voiceEnvelope = (
     when: number,
-    fadeIn: boolean,
+    fadeIn: number,
     stopAt: number | null,
     now: number,
     ramp = CLICK_RAMP_S
 ): ParamEvent[] => {
     const events: ParamEvent[] = [];
-    const fullAt = fadeIn ? when + ramp : when;
-    if (fadeIn && now < when) {
+    const fullAt = when + Math.max(0, fadeIn);
+    if (fadeIn > 0 && now < when) {
         events.push({ type: 'set', value: 0, time: when }, { type: 'ramp', value: 1, time: fullAt });
-    } else if (fadeIn && now < fullAt) {
+    } else if (fadeIn > 0 && now < fullAt) {
         events.push({ type: 'ramp', value: 1, time: fullAt });
     } else {
         events.push({ type: 'set', value: 1, time: now });

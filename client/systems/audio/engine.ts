@@ -11,7 +11,9 @@ import type { RoomTransition } from '../mix/types';
 import type { RoomVideoState } from '../sync/SyncManager';
 import { BufferLike, CtxLike, DeckGraph, GainLike } from './graph';
 import { automationKey, DeckPlan, expectedPosition, planDecks } from './plan';
-import { applyEvents, makeTimeBase, outputLatencyOf, planHold, startPoint, timelineConstant, TimeBase } from './schedule';
+import {
+    applyEvents, CLICK_RAMP_S, HANDOVER_FADE_S, makeTimeBase, outputLatencyOf, planHold, startPoint, timelineConstant, TimeBase
+} from './schedule';
 
 export interface RoomInput {
     roomId: string;
@@ -20,8 +22,11 @@ export interface RoomInput {
     /** Upcoming queue videoIds (the first one is preloaded). */
     upcoming: string[];
     isDJ: boolean;
-    /** Server hint: false = audio endpoint disabled, don't even try. */
-    audioAvailable?: boolean;
+    /**
+     * Play through the engine at all (see mode.ts: DJ Mix on, audio available,
+     * Web Audio supported). Off = every deck stays on YouTube audio.
+     */
+    enabled: boolean;
 }
 
 export interface EngineDeps {
@@ -142,7 +147,7 @@ export class RoomAudioEngine {
 
     private preload() {
         const input = this.input;
-        if (!input || input.audioAvailable === false || !this.deps.getContext()) return;
+        if (!input || !input.enabled || !this.deps.getContext()) return;
         const ids = [
             input.currentVideo?.videoId,
             input.transition?.from?.videoId,
@@ -176,8 +181,17 @@ export class RoomAudioEngine {
     /** Bring both decks in line with the room. `checkDrift` also re-syncs drifted timelines. */
     reconcile(checkDrift: boolean) {
         const input = this.input;
-        const ctx = input && input.audioAvailable !== false ? this.deps.getContext() : null;
+        const ctx = input?.enabled ? this.deps.getContext() : null;
         if (!input || !ctx) {
+            // Engine off (DJ Mix turned off mid-track): YouTube takes over at
+            // full volume while we fade out
+            if (this.ctx) {
+                const now = this.ctx.currentTime;
+                this.decks.forEach(d => {
+                    if (d.voice) d.release(now, { killEcho: true, fade: HANDOVER_FADE_S });
+                    d.autoKey = '';
+                });
+            }
             this.setSnapshot({ ...this.snapshot, active: [false, false], needsUnlock: false });
             return;
         }
@@ -213,7 +227,10 @@ export class RoomAudioEngine {
                 else deck.applyNeutral(base.ctxNow);
                 deck.autoKey = key;
             }
-            this.syncVoice(deck, plan, buffer, base, checkDrift);
+            // Taking over from the YouTube player (track just loaded, or DJ Mix
+            // switched on mid-track): cross-fade instead of a hard start
+            const handover = !this.snapshot.active[i];
+            this.syncVoice(deck, plan, buffer, base, checkDrift, handover);
         });
 
         const suspended = ctx.state !== 'running';
@@ -221,7 +238,9 @@ export class RoomAudioEngine {
         this.setSnapshot({ ...this.snapshot, active, needsUnlock: suspended && wantsSound });
     }
 
-    private syncVoice(deck: DeckGraph, plan: DeckPlan, buffer: BufferLike, base: TimeBase, checkDrift: boolean) {
+    private syncVoice(
+        deck: DeckGraph, plan: DeckPlan, buffer: BufferLike, base: TimeBase, checkDrift: boolean, handover: boolean
+    ) {
         if (plan.paused) {
             if (deck.voice) deck.release(base.ctxNow, { killEcho: true });
             return;
@@ -247,9 +266,10 @@ export class RoomAudioEngine {
         }
 
         // A start scheduled by the room (mix / gapless) begins sample-exact; anything
-        // joining mid-track gets a short fade-in.
+        // joining mid-track fades in (longer when taking over from YouTube).
         const scheduled = plan.startedAt > base.serverNow && sp.offset === plan.position;
-        deck.start(buffer, sp.when, sp.offset, { videoId: plan.videoId, uid: plan.uid, fadeIn: !scheduled });
+        const fadeIn = scheduled ? 0 : handover ? HANDOVER_FADE_S : CLICK_RAMP_S;
+        deck.start(buffer, sp.when, sp.offset, { videoId: plan.videoId, uid: plan.uid, fadeIn });
         if (stopCtx !== null) deck.scheduleStop(stopCtx);
     }
 

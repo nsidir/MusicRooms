@@ -7,7 +7,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAutomation } from '../systems/mix/automation';
-import { RoomTransition } from '../systems/mix/types';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import {
     ECHO_DEFAULT_DELAY_S, ECHO_SEND_LANE, EQ_MIN_DB, FILTER_MAX_HZ, FILTER_MIN_HZ, HIGHPASS_CLOSED_HZ,
@@ -21,6 +20,8 @@ import { AsyncLRU } from '../systems/audio/lru';
 import { activeTransition, automationKey, expectedPosition, planDecks } from '../systems/audio/plan';
 import { previewTimeline } from '../systems/audio/previewTimeline';
 import { RoomAudioEngine, EngineDeps } from '../systems/audio/engine';
+import { isDjMixOn, shouldUseEngine } from '../systems/audio/mode';
+import { DEFAULT_MIX_SETTINGS, MixSettings, RoomTransition } from '../systems/mix/types';
 import { BufferLike, CtxLike } from '../systems/audio/graph';
 
 const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`);
@@ -209,12 +210,14 @@ test('applyEvents cancels, pins the current value, then schedules', () => {
 });
 
 test('voice envelope: fade-in for joins, exact silence at the stop time', () => {
-    assert.deepEqual(voiceEnvelope(10, false, null, 9), [{ type: 'set', value: 1, time: 9 }]);
-    assert.deepEqual(voiceEnvelope(10, true, null, 9, 0.01), [
+    assert.deepEqual(voiceEnvelope(10, 0, null, 9), [{ type: 'set', value: 1, time: 9 }]);
+    assert.deepEqual(voiceEnvelope(10, 0.15, null, 9, 0.01), [
         { type: 'set', value: 0, time: 10 },
-        { type: 'ramp', value: 1, time: 10.01 }
+        { type: 'ramp', value: 1, time: 10.15 }
     ]);
-    const stop = voiceEnvelope(10, false, 20, 15, 0.01);
+    // Joining mid-fade just finishes the ramp
+    assert.deepEqual(voiceEnvelope(10, 0.15, null, 10.1), [{ type: 'ramp', value: 1, time: 10.15 }]);
+    const stop = voiceEnvelope(10, 0, 20, 15, 0.01);
     assert.deepEqual(stop.slice(-2), [{ type: 'set', value: 1, time: 19.99 }, { type: 'ramp', value: 0, time: 20 }]);
 });
 
@@ -364,7 +367,7 @@ const makeEngine = (opts: { buffers?: Record<string, number>; now?: number; ctx?
 };
 
 const input = (currentVideo: RoomVideoState | null, transition: RoomTransition | null = null, isDJ = false) => ({
-    roomId: 'r', currentVideo, transition, upcoming: [], isDJ
+    roomId: 'r', currentVideo, transition, upcoming: [], isDJ, enabled: true
 });
 
 test('engine starts a playing track at the room position (with a fade-in)', () => {
@@ -387,9 +390,9 @@ test('engine reports which decks it plays; unloaded tracks stay on YouTube', () 
     engine.clear();
 });
 
-test('engine stays off when the room says audio is unavailable', () => {
+test('engine stays off when disabled (DJ Mix off / no audio)', () => {
     const { engine, ctx } = makeEngine({ buffers: { cur: 200 } });
-    engine.update({ ...input(video()), audioAvailable: false });
+    engine.update({ ...input(video()), enabled: false });
     assert.deepEqual(engine.getSnapshot().active, [false, false]);
     assert.equal(ctx.sources.length, 0);
     engine.clear();
@@ -491,4 +494,63 @@ test('suspended context asks for a tap', () => {
     engine.update(input(video({ paused: true })));
     assert.equal(engine.getSnapshot().needsUnlock, false);
     engine.clear();
+});
+
+test('handover: switching the engine on mid-track cross-fades in at the room playhead', () => {
+    const { engine, ctx } = makeEngine({ buffers: { cur: 200 } });
+    const cur = video({ startedAt: 990_000, position: 30 });
+    engine.update({ ...input(cur), enabled: false });
+    assert.equal(ctx.sources.length, 0);
+    assert.deepEqual(engine.getSnapshot().active, [false, false]);
+
+    engine.update({ ...input(cur), enabled: true });
+    assert.deepEqual(engine.getSnapshot().active, [false, true]);
+    const [when, offset] = ctx.sources[0].started!;
+    near(offset, 40.03); // the room's expected playhead at the start time
+    // The voice gain ramps 0 → 1 over the 150 ms handover
+    const voiceGain = (engine as unknown as { decks: { voice: { gain: { gain: FakeParam } } }[] }).decks[1].voice.gain.gain;
+    assert.deepEqual(voiceGain.calls.slice(-2), [['set', 0, when], ['ramp', 1, when + 0.15]]);
+
+    // A later resync is a short click-free fade, not another handover
+    ctx.currentTime += 1.2;
+    engine.reconcile(true);
+    const resync = ctx.sources[1];
+    assert.ok(resync, 'drifted → restarted');
+    const g2 = (engine as unknown as { decks: { voice: { gain: { gain: FakeParam } } }[] }).decks[1].voice.gain.gain;
+    near(g2.calls[g2.calls.length - 1][2] - resync.started![0], 0.008);
+    engine.clear();
+});
+
+test('handover: switching the engine off fades it out over 150 ms', () => {
+    const { engine, ctx } = makeEngine({ buffers: { cur: 200 } });
+    engine.update(input(video()));
+    engine.update({ ...input(video()), enabled: false });
+    assert.deepEqual(engine.getSnapshot().active, [false, false]);
+    near(ctx.sources[0].stopped!, 100 + 0.15 + 0.002);
+    engine.clear();
+});
+
+// --- Mode ---
+
+const settings = (over: Partial<MixSettings> = {}): MixSettings => ({ ...DEFAULT_MIX_SETTINGS, ...over });
+
+test('DJ Mix is on with a transition mode, or honored custom transitions in the queue', () => {
+    assert.equal(isDjMixOn(settings(), []), false);
+    assert.equal(isDjMixOn(settings({ mode: 'crossfade' }), []), true);
+    assert.equal(isDjMixOn(settings({ mode: 'gapless' }), []), true);
+    assert.equal(isDjMixOn(settings({ mode: 'automix' }), []), true);
+    assert.equal(isDjMixOn(settings(), [{}, { transition: { preset: 'fade' } }]), true);
+    assert.equal(isDjMixOn(settings({ mixEnabled: false }), [{ transition: { preset: 'fade' } }]), false);
+    assert.equal(isDjMixOn(settings(), [{}, { transition: undefined }]), false);
+});
+
+test('engine only with DJ Mix on, audio available and Web Audio supported', () => {
+    const on = settings({ mode: 'crossfade' });
+    assert.equal(shouldUseEngine(on, [], true, true), true);
+    assert.equal(shouldUseEngine(on, [], undefined, true), false);
+    assert.equal(shouldUseEngine(on, [], false, true), false);
+    assert.equal(shouldUseEngine(on, [], true, false), false);
+    assert.equal(shouldUseEngine(settings(), [], true, true), false);
+    // Default support check: no Web Audio under node
+    assert.equal(shouldUseEngine(on, [], true), false);
 });

@@ -6,10 +6,11 @@
  */
 import { ResolvedTransition } from '../mix/types';
 import { loadTrackBuffer } from './buffers';
-import { audioContextSupported, getAudioContext, resumeAudioContext } from './context';
+import { getAudioContext, resumeAudioContext } from './context';
+import { isAudioEngineSupported as engineSupported } from './mode';
 import { DeckGraph, GainLike } from './graph';
 import { roomAudio } from './roomAudio';
-import { applyEvents, planHold } from './schedule';
+import { applyEvents, CLICK_RAMP_S, planHold } from './schedule';
 import { previewTimeline } from './previewTimeline';
 
 export interface PreviewRequest {
@@ -38,7 +39,7 @@ const LEAD_S = 0.08;
 let currentPreview: PreviewHandle | null = null;
 
 export function isAudioEngineSupported(): boolean {
-    return audioContextSupported();
+    return engineSupported();
 }
 
 /** Rejects if audio can't be loaded. Plays locally only (never touches the room); ducks this client's room playback while previewing and restores it after. */
@@ -85,9 +86,9 @@ export async function previewTransition(req: PreviewRequest): Promise<PreviewHan
     outDeck.applyBlend({ ...blend, side: 'out' }, base);
     inDeck.applyBlend({ ...blend, side: 'in' }, base);
 
-    outDeck.start(outBuffer, t.start, t.outOffset, { videoId: req.fromVideoId, fadeIn: true });
+    outDeck.start(outBuffer, t.start, t.outOffset, { videoId: req.fromVideoId, fadeIn: CLICK_RAMP_S });
     outDeck.scheduleStop(t.outStop);
-    inDeck.start(inBuffer, t.blendStart, req.inStart, { videoId: req.toVideoId, fadeIn: t.length > 0 });
+    inDeck.start(inBuffer, t.blendStart, req.inStart, { videoId: req.toVideoId, fadeIn: 0 });
     inDeck.scheduleStop(t.end);
 
     roomAudio.duck(DUCK_LEVEL);
