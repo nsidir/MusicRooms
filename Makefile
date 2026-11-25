@@ -1,4 +1,4 @@
-.PHONY: up down restart build logs ps
+.PHONY: up down restart build logs ps db-push
 
 # Build and start the whole local stack (Redis, Postgres, server, web) in the background
 up:
@@ -18,3 +18,8 @@ logs:
 
 ps:
 	docker compose ps
+
+# Create / update the PostgreSQL tables from server/db/schema.js (drizzle-kit push).
+# Run after the first `make up`, and again whenever the schema changes.
+db-push:
+	docker compose exec server npm run db:push
