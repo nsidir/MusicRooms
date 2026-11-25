@@ -1,7 +1,7 @@
-"""Track analysis service for DJ mixing.
+"""Track analysis and audio delivery service for DJ mixing.
 
-GET /analyze/{video_id} downloads a YouTube video's audio with yt-dlp,
-decodes it with ffmpeg and returns:
+GET /analyze/{video_id} fetches a YouTube video's audio (see the cache
+below), decodes it with ffmpeg and returns:
 
 - where the music actually starts and ends (leading/trailing silence and
   fade tails trimmed), used for gapless switches
@@ -9,21 +9,37 @@ decodes it with ffmpeg and returns:
 - musical key (Krumhansl-Schmuckler key profiles over a harmonic chromagram)
 - a compact waveform (peaks plus low/high band energy) for the mix editor
 
-Audio is only held in a temp dir for the duration of the request; playback
-still happens in the YouTube players on each client. The Node server caches
-results in Redis, so each video is analysed once.
+The Node server caches results in Redis, so each video is analysed once.
+
+GET /audio/{video_id} serves the track's audio (AAC in an m4a container, so
+any browser's decodeAudioData can handle it, Safari included) with HTTP Range
+support, for the client's Web Audio engine. The Node server proxies it at
+/api/audio/:videoId.
+
+Audio cache: each video is downloaded once with yt-dlp (one download per
+video even under concurrent requests), transcoded to AAC m4a if YouTube had
+no m4a stream, and stored as AUDIO_CACHE_DIR/<id>.m4a (default /data/audio).
+Files are written under a temp name and renamed into place. Every use sets
+the file's atime (mtime stays put, so Last-Modified / ETag and If-Range stay
+valid); after each new file the least recently used ones are evicted until
+the cache is under AUDIO_CACHE_MAX_MB (default 2048).
+Videos longer than MAX_DURATION and live streams are refused.
 """
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
+import time
+from contextlib import contextmanager
 
 import librosa
 import numpy as np
 import yt_dlp
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 
 app = FastAPI()
 
@@ -42,8 +58,16 @@ NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 MAJOR_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
 MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 
-# Downloads and DSP are heavy: cap concurrent analyses
+AUDIO_CACHE_DIR = os.getenv("AUDIO_CACHE_DIR", "/data/audio")
+AUDIO_CACHE_MAX_BYTES = int(float(os.getenv("AUDIO_CACHE_MAX_MB", "2048")) * 1024 * 1024)
+STALE_TEMP_AGE = 3600      # leftover download dirs older than this are removed
+
+# Downloads, transcodes and DSP are heavy: cap concurrent jobs
 _slots = threading.BoundedSemaphore(int(os.getenv("MAX_CONCURRENT", "2")))
+
+# Per-video locks so concurrent requests for one video share a single download
+_video_locks: dict[str, list] = {}   # video_id -> [lock, users]
+_video_locks_guard = threading.Lock()
 
 
 class AnalysisError(Exception):
@@ -55,7 +79,8 @@ class AnalysisError(Exception):
 
 def download_audio(video_id: str, workdir: str) -> str:
     opts = {
-        "format": "bestaudio/best",
+        # AAC/m4a decodes everywhere (Safari's decodeAudioData has no Opus/WebM)
+        "format": "bestaudio[ext=m4a]/bestaudio",
         "outtmpl": os.path.join(workdir, "%(id)s.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
@@ -83,6 +108,113 @@ def download_audio(video_id: str, workdir: str) -> str:
             return info["requested_downloads"][0]["filepath"]
     except yt_dlp.utils.DownloadError as exc:
         raise AnalysisError(502, f"Download failed: {exc}") from exc
+
+
+def to_m4a(src: str, dst: str) -> None:
+    """Transcode any audio file to AAC in an m4a container (moov atom up front)."""
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", src, "-vn", "-c:a", "aac", "-b:a", "160k",
+         "-movflags", "+faststart", "-f", "mp4", dst],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not os.path.isfile(dst):
+        raise AnalysisError(502, "Could not convert audio")
+
+
+# --- Audio cache -------------------------------------------------------------
+
+def cache_path(video_id: str, cache_dir: str | None = None) -> str:
+    return os.path.join(cache_dir or AUDIO_CACHE_DIR, f"{video_id}.m4a")
+
+
+def touch(path: str) -> None:
+    """Mark a cached file as just used: LRU order is by atime, set explicitly
+    (works on noatime mounts) while keeping mtime, which the ETag is built on."""
+    os.utime(path, (time.time(), os.stat(path).st_mtime))
+
+
+def cache_entries(cache_dir: str) -> list[tuple[float, int, str]]:
+    """(atime, size, path) of every cached track, least recently used first."""
+    entries = []
+    with os.scandir(cache_dir) as it:
+        for entry in it:
+            if entry.is_file() and entry.name.endswith(".m4a") and not entry.name.startswith("."):
+                st = entry.stat()
+                entries.append((st.st_atime, st.st_size, entry.path))
+    entries.sort()
+    return entries
+
+
+def evict(cache_dir: str, max_bytes: int, keep: str | None = None) -> list[str]:
+    """Delete least recently used tracks until the cache fits in max_bytes.
+
+    `keep` (the file just added or requested) is never evicted. Returns the
+    removed paths.
+    """
+    entries = cache_entries(cache_dir)
+    total = sum(size for _, size, _ in entries)
+    removed = []
+    for _, size, path in entries:
+        if total <= max_bytes:
+            break
+        if keep and os.path.abspath(path) == os.path.abspath(keep):
+            continue
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        total -= size
+        removed.append(path)
+    return removed
+
+
+def clean_stale_downloads(cache_dir: str, max_age: float = STALE_TEMP_AGE) -> None:
+    """Remove temp download dirs left behind by a crash."""
+    now = time.time()
+    with os.scandir(cache_dir) as it:
+        for entry in it:
+            if entry.name.startswith(".dl-") and now - entry.stat().st_mtime > max_age:
+                shutil.rmtree(entry.path, ignore_errors=True)
+
+
+@contextmanager
+def video_lock(video_id: str):
+    with _video_locks_guard:
+        entry = _video_locks.setdefault(video_id, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _video_locks_guard:
+            entry[1] -= 1
+            if entry[1] == 0:
+                del _video_locks[video_id]
+
+
+def ensure_audio(video_id: str) -> str:
+    """Path of the cached m4a for a video, downloading it first if needed."""
+    cache_dir = AUDIO_CACHE_DIR
+    path = cache_path(video_id, cache_dir)
+    with video_lock(video_id):
+        if os.path.isfile(path):
+            touch(path)
+            return path
+        with _slots:
+            os.makedirs(cache_dir, exist_ok=True)
+            clean_stale_downloads(cache_dir)
+            # Temp dir inside the cache dir: same filesystem, so the rename is atomic
+            with tempfile.TemporaryDirectory(dir=cache_dir, prefix=".dl-") as workdir:
+                src = download_audio(video_id, workdir)
+                if os.path.splitext(src)[1].lower() != ".m4a":
+                    converted = os.path.join(workdir, "converted.m4a")
+                    to_m4a(src, converted)
+                    src = converted
+                os.replace(src, path)
+        touch(path)
+        evict(cache_dir, AUDIO_CACHE_MAX_BYTES, keep=path)
+        return path
 
 
 def decode(path: str) -> np.ndarray:
@@ -225,11 +357,25 @@ def analyze(video_id: str):
     if not VIDEO_ID.match(video_id):
         raise HTTPException(status_code=400, detail="Invalid video id")
 
-    with _slots, tempfile.TemporaryDirectory() as workdir:
-        try:
-            y = decode(download_audio(video_id, workdir))
+    try:
+        path = ensure_audio(video_id)
+        with _slots:
+            y = decode(path)
             if y.size < SR:
                 raise AnalysisError(422, "Audio is too short")
             return {"videoId": video_id, **analyse(y)}
-        except AnalysisError as exc:
-            raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    except AnalysisError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+
+
+@app.get("/audio/{video_id}")
+def audio(video_id: str):
+    """The cached m4a; FileResponse handles Range (206 / 416) and Content-Length."""
+    if not VIDEO_ID.match(video_id):
+        raise HTTPException(status_code=400, detail="Invalid video id")
+
+    try:
+        path = ensure_audio(video_id)
+    except AnalysisError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    return FileResponse(path, media_type="audio/mp4", stat_result=os.stat(path))
