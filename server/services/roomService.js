@@ -25,12 +25,13 @@ const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
  *     paused: boolean,
  *     uid: string,        // queue item id the track came from
  *     deck: 0 | 1,        // which client-side player deck plays it (see mixService)
- *     bpm, key            // optional DJ metadata carried over from the queue item
+ *     bpm, key,           // optional DJ metadata carried over from the queue item
+ *     analysis            // optional audio analysis summary (see analysisService)
  *   }
  * Expected playhead = paused ? position : position + (serverNow - startedAt) / 1000
  * (startedAt may lie slightly in the future when a mix transition is scheduled.)
  *
- * Queue items: { uid, videoId, title, bpm?, key?, transition? }
+ * Queue items: { uid, videoId, title, bpm?, key?, analysis?, transition? }
  */
 
 const newUid = () => crypto.randomUUID();
@@ -46,7 +47,8 @@ const toVideoState = (item, { position = 0, startedAt = Date.now(), deck = 0 } =
     uid: item.uid || newUid(),
     deck,
     bpm: item.bpm ?? null,
-    key: item.key ?? null
+    key: item.key ?? null,
+    analysis: item.analysis ?? null
 });
 
 // Bring rooms stored by older versions up to the current shape, and drop
@@ -627,6 +629,35 @@ const setTrackMeta = async (roomId, uid, { bpm, key } = {}) => {
 };
 
 /**
+ * Attach an analysis summary to every track in the room with this videoId.
+ * Detected BPM / key only fill in values the DJ hasn't tagged by hand.
+ * Returns the room if anything changed, else null.
+ */
+const applyAnalysis = async (roomId, videoId, summary) => {
+    const room = await getRoom(roomId);
+    if (!room || !summary) return null;
+
+    const tracks = [...room.queue, room.currentVideo, room.transition?.from]
+        .filter(t => t && t.videoId === videoId);
+    if (!tracks.length) return null;
+
+    for (const track of tracks) {
+        track.analysis = summary;
+        if (track.bpm == null && summary.bpm) track.bpm = summary.bpm;
+        if (track.key == null && summary.key) track.key = summary.key;
+    }
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** Video ids worth analysing now: the current track and the next few in the queue. */
+const pendingAnalysis = (room, lookahead = 3) => {
+    if (!room) return [];
+    const tracks = [room.currentVideo, ...room.queue.slice(0, lookahead)];
+    return [...new Set(tracks.filter(t => t && !t.analysis).map(t => t.videoId))];
+};
+
+/**
  * Start a DJ-style transition into the next queued track.
  *
  * The outgoing track keeps its timeline (it is copied to `transition.from`)
@@ -695,5 +726,7 @@ module.exports = {
     updateMixSettings,
     setTransitions,
     setTrackMeta,
-    startTransition
+    startTransition,
+    applyAnalysis,
+    pendingAnalysis
 };

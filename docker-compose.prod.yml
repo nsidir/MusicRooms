@@ -11,6 +11,20 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
+      # Optional audio analysis for DJ mixing; drop this and the service below to run without
+      ANALYSIS_SERVICE_URL: http://analysis:8002
     ports:
       - "3000:3000"
+    depends_on:
+      - analysis
+    restart: unless-stopped
+
+  analysis:
+    build:
+      context: ./analysis
+    # Optional: a Netscape cookies.txt for YouTube if it starts asking servers to sign in
+    # environment:
+    #   YTDLP_COOKIES: /cookies/cookies.txt
+    # volumes:
+    #   - ./analysis/cookies.txt:/cookies/cookies.txt:ro
     restart: unless-stopped
