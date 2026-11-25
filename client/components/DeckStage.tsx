@@ -1,3 +1,9 @@
+'use no memo';
+// Opted out of the React Compiler: this file computes values from the shared
+// clock during render (playhead, blend gains, scheduled starts) and re-renders
+// on a timer to advance them. Auto-memoization would cache those values on
+// their props and freeze them.
+
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import DeckPlayer from './DeckPlayer';

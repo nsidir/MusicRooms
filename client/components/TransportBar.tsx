@@ -1,3 +1,9 @@
+'use no memo';
+// Opted out of the React Compiler: this file computes values from the shared
+// clock during render (playhead, blend gains, scheduled starts) and re-renders
+// on a timer to advance them. Auto-memoization would cache those values on
+// their props and freeze them.
+
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { GestureResponderEvent, LayoutChangeEvent, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';

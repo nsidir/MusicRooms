@@ -1,3 +1,9 @@
+'use no memo';
+// Opted out of the React Compiler: this file computes values from the shared
+// clock during render (playhead, blend gains, scheduled starts) and re-renders
+// on a timer to advance them. Auto-memoization would cache those values on
+// their props and freeze them.
+
 import React, { MutableRefObject, useEffect, useMemo, useReducer, useState } from 'react';
 import { Platform, View } from 'react-native';
 import MusicPlayer from './MusicPlayer';
@@ -113,7 +119,10 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
         || (scheduled && clock.now() < video.startedAt + 1500);
 
     const isCurrent = role === 'current';
-    const opacity = isCurrent ? (transition ? Math.max(0.05, gain) : 1) : role === 'outgoing' ? 1 : 0;
+    // Visual crossfade follows the blend: the incoming video fades in on top
+    // while the outgoing one fades out (so YouTube's end screen, shown when the
+    // outgoing video runs out, is never visible)
+    const opacity = isCurrent ? (transition ? Math.max(0.05, gain) : 1) : role === 'outgoing' ? gain : 0;
 
     return (
         <View
