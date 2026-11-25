@@ -1,4 +1,4 @@
-import React, { MutableRefObject, useEffect, useMemo, useReducer } from 'react';
+import React, { MutableRefObject, useEffect, useMemo, useReducer, useState } from 'react';
 import { Platform, View } from 'react-native';
 import MusicPlayer from './MusicPlayer';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
@@ -18,6 +18,13 @@ interface Props {
     isDJ: boolean;
     roomId: string;
     playerRef: MutableRefObject<any>;
+    /**
+     * The audio engine plays this deck's track: the player is a muted visual
+     * that follows the room and never drives it.
+     */
+    engine: boolean;
+    /** Room playback level (ducked while a transition preview plays). */
+    duck: number;
     width: number;
     height: number;
 }
@@ -51,18 +58,44 @@ const useDeckGain = (role: DeckRole, transition: RoomTransition | null): number 
     return deckGain(role, transition);
 };
 
+/** How long the YouTube audio takes to fade out when the engine takes over (ms). */
+const HANDOVER_MS = 150;
+
+/**
+ * Level (0..1) of the YouTube audio around an engine handover: ramps 1 → 0
+ * over HANDOVER_MS when the engine takes over (it fades in meanwhile), and
+ * jumps straight back to 1 when it lets go (it fades out meanwhile).
+ */
+const useHandoverLevel = (engine: boolean): number => {
+    const [since, setSince] = useState({ engine, at: 0 });
+    if (since.engine !== engine) setSince({ engine, at: clock.now() });
+
+    const [, tick] = useReducer((x: number) => x + 1, 0);
+    useEffect(() => {
+        if (!engine) return;
+        const interval = setInterval(tick, 30);
+        const stop = setTimeout(() => clearInterval(interval), HANDOVER_MS + 60);
+        return () => { clearInterval(interval); clearTimeout(stop); };
+    }, [engine]);
+
+    if (!engine) return 1;
+    return Math.max(0, 1 - (clock.now() - since.at) / HANDOVER_MS);
+};
+
 /** One of the two player decks. Stacked by DeckStage; only the current deck is interactive. */
-export default function DeckPlayer({ video, role, transition, scheduled, isDJ, roomId, playerRef, width, height }: Props) {
+export default function DeckPlayer({ video, role, transition, scheduled, isDJ, roomId, playerRef, engine, duck, width, height }: Props) {
     // Wake up when a scheduled start arrives, and when the DJ takes back control of it
     useRerenderAt([video.startedAt, scheduled ? video.startedAt + 1500 : null]);
 
     const { onReady, onChangeState, onPlayerError } = useSyncPlayer(video, isDJ, roomId, {
         role,
         scheduled,
-        playerRef
+        playerRef,
+        followerOnly: engine
     });
 
     const gain = useDeckGain(role, transition);
+    const youtubeLevel = useHandoverLevel(engine);
 
     const pending = role === 'current' && SyncManager.isPending(video);
     const shouldPause = role === 'preload' || role === 'idle' || pending;
@@ -75,7 +108,8 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
 
     // The DJ drives their current deck by hand — except while a mixed-in
     // track is still spinning up, which we start for them.
-    const controlled = !isDJ || role !== 'current' || pending
+    // In engine mode the player is a follower like a listener's.
+    const controlled = engine || !isDJ || role !== 'current' || pending
         || (scheduled && clock.now() < video.startedAt + 1500);
 
     const isCurrent = role === 'current';
@@ -83,7 +117,9 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
 
     return (
         <View
-            pointerEvents={isCurrent ? 'auto' : 'none'}
+            /* In engine mode the player's own controls don't drive the room
+               (the transport bar does), so they aren't clickable either */
+            pointerEvents={isCurrent && !engine ? 'auto' : 'none'}
             style={{
                 position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
                 alignItems: 'center',
@@ -95,8 +131,8 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
                 videoState={playerVideo}
                 isDJ={isDJ}
                 controlled={controlled}
-                volume={gain * 100}
-                allowJoinOverlay={isCurrent}
+                volume={gain * duck * youtubeLevel * 100}
+                allowJoinOverlay={isCurrent && !engine}
                 playerRef={playerRef}
                 width={width}
                 height={height}

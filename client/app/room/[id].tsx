@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
 import UserPopup, { PopupTarget } from '../../components/UserPopup';
 import DeckStage from '../../components/DeckStage';
+import TransportBar from '../../components/TransportBar';
 import MixPanel from '../../components/mix/MixPanel';
 import TransitionEditor from '../../components/mix/TransitionEditor';
 import TrackMetaEditor from '../../components/mix/TrackMetaEditor';
@@ -37,7 +38,7 @@ interface RoomState {
     queue: QueueItem[];
     transition?: RoomTransition | null;
     mixSettings?: MixSettings;
-    /** The server can stream track audio to the audio engine. */
+    /** The server can stream track audio to the audio engine (absent = no). */
     audioAvailable?: boolean;
 }
 
@@ -498,6 +499,7 @@ export default function Room() {
                         mixSettings={mixSettings}
                         isDJ={isDJ}
                         roomId={roomId}
+                        audioAvailable={roomState.audioAvailable}
                     />
                 ) : (
                     <View className="w-full aspect-video bg-surface rounded-2xl justify-center items-center border border-gray-800">
@@ -509,6 +511,9 @@ export default function Room() {
                             <Text className="text-gray-600 text-xs mt-1">Waiting for the DJ…</Text>
                         )}
                     </View>
+                )}
+                {roomState.currentVideo && (
+                    <TransportBar currentVideo={roomState.currentVideo} isDJ={isDJ} roomId={roomId} />
                 )}
             </View>
 

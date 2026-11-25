@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import DeckPlayer from './DeckPlayer';
+import TapToListen from './TapToListen';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import { DeckRole } from '../systems/sync/useSyncPlayer';
 import { clock } from '../systems/sync/Clock';
@@ -8,6 +9,8 @@ import { MixSettings, QueueItem, RoomTransition } from '../systems/mix/types';
 import { resolveTransition, wantsPreload } from '../systems/mix/resolve';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
 import { useAutoTransition } from '../systems/mix/useAutoTransition';
+import { roomAudio, unlockRoomAudio, useRoomAudio } from '../systems/audio/roomAudio';
+import { shouldUseEngine } from '../systems/audio/mode';
 
 interface Props {
     currentVideo: RoomVideoState;
@@ -16,7 +19,12 @@ interface Props {
     mixSettings: MixSettings;
     isDJ: boolean;
     roomId: string;
+    /** Server hint that track audio can be fetched (false = don't try the audio engine). */
+    audioAvailable?: boolean;
 }
+
+/** Current-track duration / position from the audio engine, when it plays it. */
+const engineTiming = () => roomAudio.timing();
 
 interface DeckSlot {
     video: RoomVideoState;
@@ -45,7 +53,7 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  *    mix or gapless switch starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
-export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId }: Props) {
+export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const [containerWidth, setContainerWidth] = useState(0);
     const onLayout = useCallback((event: any) => setContainerWidth(event.nativeEvent.layout.width), []);
@@ -92,7 +100,18 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     slots[cur] = { video: currentVideo, role: 'current' };
     slots[other] = spare ?? (kept[other] ? { video: kept[other] as RoomVideoState, role: 'idle' } : null);
 
-    useAutoTransition({ isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs });
+    // Web Audio engine, only while DJ Mix is on (and the server has audio):
+    // plays every deck whose track audio loaded; the rest — and everything
+    // with DJ Mix off, or on native — stays on YouTube audio
+    const audio = useRoomAudio({
+        roomId, currentVideo, transition, queue, isDJ,
+        enabled: shouldUseEngine(mixSettings, queue, audioAvailable)
+    });
+
+    useAutoTransition({
+        isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs,
+        engineTiming
+    });
 
     return (
         <View
@@ -110,10 +129,13 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
                     isDJ={isDJ}
                     roomId={roomId}
                     playerRef={deckRefs[i]}
+                    engine={audio.active[i]}
+                    duck={audio.duck}
                     width={width}
                     height={height}
                 />
             ))}
+            {audio.needsUnlock && <TapToListen onPress={unlockRoomAudio} />}
         </View>
     );
 }

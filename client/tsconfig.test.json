@@ -10,5 +10,5 @@
     "outDir": ".test-build",
     "rootDir": "."
   },
-  "files": ["tests/mix.test.ts"]
+  "include": ["tests/**/*.test.ts"]
 }
