@@ -83,7 +83,16 @@ transition: {
 2. **Blending.** Each client ramps both decks' volume from the transition's gain curves against the shared clock, so everyone hears the same blend. The incoming deck is held at its cue point until `startAt`.
 3. **Preloading.** When transitions are enabled, the idle deck silently loads the next queued track and parks on it, so gapless and mixed starts are instant.
 
-Pausing, seeking, skipping, or playing a new track mid-blend cancels it. Playback mixing is volume-only: YouTube's IFrame players don't expose the audio stream, so EQ, filters and time-stretching (true beatmatching) aren't possible.
+Pausing, seeking, skipping, or playing a new track mid-blend cancels it.
+
+#### Audio engine (web)
+
+YouTube's IFrame players don't expose their audio, so while **DJ Mix is on** (a transition mode, or honored custom transitions in the queue) and the server reports `audioAvailable`, the web client plays the room through a Web Audio engine (`client/systems/audio/`) fed by `GET /api/audio/:videoId`. With DJ Mix off, playback is the plain YouTube embeds. Toggling it mid-track cross-fades between the YouTube audio and the engine (~150 ms) at the room's playhead.
+
+- Each deck is `source → highpass → lowpass → low/mid/high EQ → gain`, plus an echo send for *Echo out*. A transition's volume, EQ and filter lanes are sampled onto the AudioParams against the shared clock, so the blend is identical on every client; gapless starts are sample-accurate.
+- The engine follows the room exactly like the YouTube followers (scheduled starts, the outgoing deck playing until `endsAt`, a drift check every 2 s with 60 ms tolerance). The YouTube players stay on screen, muted, as followers; the DJ drives the room from the transport bar under the player.
+- Per track fallback: if the audio can't be loaded (endpoint disabled, error, decode failure — or on native), that deck plays YouTube audio as before, with volume-only mixing and the DJ leading through the YouTube controls.
+- The transition editor can preview a blend locally (`systems/audio/preview.ts`) without touching the room.
 
 #### Track analysis (optional)
 
@@ -191,10 +200,12 @@ MusicRooms/
     ├── components/
     │   ├── DeckStage.tsx         # Two stacked player decks + mix scheduling
     │   ├── DeckPlayer.tsx        # One deck: sync role + volume ramp
+    │   ├── TransportBar.tsx      # Progress bar; DJ play/pause/seek/skip
     │   ├── mix/                  # Mix panel, transition + BPM/key editors
     │   ├── MusicPlayer.tsx       # Platform switch (native ⟷ web player)
     │   └── WebMusicPlayer.tsx    # Web IFrame player + autoplay fallback
     ├── systems/
+    │   ├── audio/                # Web Audio engine: decks, automation, buffer cache, preview
     │   ├── mix/                  # Gain curves, Camelot keys, transition resolver
     │   ├── sync/                 # Clock, SyncManager, useSyncPlayer hook
     │   └── registry/             # Live room list manager
