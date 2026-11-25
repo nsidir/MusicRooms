@@ -170,3 +170,39 @@ test('analysis attaches to matching tracks and only fills untagged BPM / key', a
     assert.ok(!rs.pendingAnalysis(updated).includes(queue[0]));
     assert.equal(await rs.applyAnalysis(roomId, 'zzzzzzzzzzz', summary), null);
 });
+
+test('concurrent mutations of one room never overwrite each other', async () => {
+    const { roomId } = await setupRoom(0);
+    // add_to_queue waits on a (slow) YouTube lookup while the DJ changes mix settings
+    // and an analysis result lands — all three must survive.
+    const slowId = videoId();
+    const realFetch = global.fetch;
+    global.fetch = async (url, opts) => {
+        if (String(url).includes(slowId)) await new Promise(r => setTimeout(r, 150));
+        return realFetch(url, opts);
+    };
+    try {
+        const room = await rs.getRoom(roomId);
+        const summary = { duration: 100, audioStart: 0, audioEnd: 99, bpm: 120, beatOffset: 0, key: 'Am' };
+        await Promise.all([
+            rs.addToQueue(roomId, slowId),
+            rs.updateMixSettings(roomId, { mode: 'crossfade' }),
+            rs.applyAnalysis(roomId, room.currentVideo.videoId, summary),
+            ...Array.from({ length: 5 }, () => rs.addToQueue(roomId, videoId()))
+        ]);
+    } finally {
+        global.fetch = realFetch;
+    }
+    const after = await rs.getRoom(roomId);
+    assert.equal(after.mixSettings.mode, 'crossfade', 'mix settings kept');
+    assert.equal(after.queue.length, 6, 'every queued track kept');
+    assert.ok(after.queue.some(q => q.videoId === slowId));
+    assert.equal(after.currentVideo.analysis.bpm, 120, 'analysis kept');
+});
+
+test('a failing mutation does not block the next ones on that room', async () => {
+    const { roomId } = await setupRoom(0);
+    await assert.rejects(rs.setTransitions(roomId, { get x() { throw new Error('boom'); } }).then(() => { throw new Error('boom'); }));
+    const updated = await rs.updateMixSettings(roomId, { mode: 'gapless' });
+    assert.equal(updated.mixSettings.mode, 'gapless');
+});
