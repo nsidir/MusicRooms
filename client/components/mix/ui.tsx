@@ -1,6 +1,6 @@
 import React from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
-import { formatKey } from '../../systems/mix/camelot';
+import { formatKey, toCamelot } from '../../systems/mix/camelot';
 import { TrackMeta } from '../../systems/mix/types';
 
 export const ACCENT = '#E11D48';
@@ -53,3 +53,46 @@ export function MetaBadges({ meta, onPress }: { meta: TrackMeta; onPress?: () =>
     );
     return onPress ? <TouchableOpacity onPress={onPress}>{content}</TouchableOpacity> : content;
 }
+
+// --- Track display helpers (queue rows, editor headers) ---
+
+/** Key-wheel colours (as in common DJ software): hue walks round the wheel from 1 = teal. */
+const CAMELOT_HUES = [175, 145, 95, 55, 32, 12, 350, 325, 290, 262, 228, 200];
+
+export const camelotColor = (code: string | undefined | null): string => {
+    const c = toCamelot(code);
+    if (!c) return '#374151';
+    const hue = CAMELOT_HUES[c.number - 1];
+    // Majors (B) a little more saturated than minors (A)
+    return c.letter === 'B' ? `hsl(${hue}, 75%, 52%)` : `hsl(${hue}, 60%, 66%)`;
+};
+
+/** Coloured Camelot code badge, e.g. "8A". */
+export function CamelotBadge({ keyName }: { keyName?: string | null }) {
+    const c = toCamelot(keyName);
+    if (!c) return null;
+    return (
+        <View style={{ backgroundColor: camelotColor(c.code), borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1 }}>
+            <Text style={{ color: '#111', fontSize: 12, fontWeight: '800' }}>{c.code}</Text>
+        </View>
+    );
+}
+
+export const thumbnailUrl = (videoId: string) => `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
+
+/** 237.4 → "03:57" */
+export const formatDuration = (seconds?: number | null): string | null => {
+    if (!seconds || !Number.isFinite(seconds)) return null;
+    const s = Math.round(seconds);
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+
+/** Accent colour per automation page, used for curves, handles and labels. */
+export const PAGE_COLORS = {
+    volume: '#3BA3E6',
+    eq: '#F5C518',
+    filter: '#E98BEA',
+    effect: '#34D399'
+} as const;
+
+export const SPARKLE_GREEN = '#1ED760';
