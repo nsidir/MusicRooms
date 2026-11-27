@@ -156,6 +156,14 @@ make down          # stop everything    (docker compose down)
 make ps            # container status   (docker compose ps)
 ```
 
+#### Other devices on your LAN
+
+Open **http://musicrooms.local:4021**, not `http://<lan-ip>:4021`. YouTube refuses to play embeds on a page opened by a bare IP address (every video fails with error 150 and gets skipped). The `mdns` service announces `musicrooms.local` on the LAN when the stack boots. `docker compose logs mdns` prints the URL.
+
+- The host firewall must let mDNS in (multicast UDP 5353 to 224.0.0.251). UFW's default rules already allow this; with other firewalls, open it explicitly.
+- If a client can't resolve `.local` names (some Android versions), use `http://<lan-ip>.nip.io:4021` instead.
+- Change the name with `MDNS_HOSTNAME` in `docker-compose.yml`, or pin the address with `LAN_IP` if the wrong interface is picked.
+
 ### Native mobile apps
 
 The Android/iOS clients are built with Expo from `client/`:

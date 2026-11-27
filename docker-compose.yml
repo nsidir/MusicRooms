@@ -75,6 +75,20 @@ services:
       - server
     restart: unless-stopped
 
+  # Announces the web client on the LAN as http://musicrooms.local:4021 (mDNS).
+  # YouTube won't play embeds on a page opened by a bare IP (error 150), so
+  # phones / other laptops must use a hostname. Needs UDP 5353 open in the host
+  # firewall; the open URL is printed in `docker compose logs mdns`.
+  mdns:
+    build:
+      context: ./mdns
+    network_mode: host
+    environment:
+      MDNS_HOSTNAME: musicrooms
+      WEB_PORT: 4021
+      # LAN_IP: 192.168.1.50   # pin it if the auto-detected interface is wrong
+    restart: unless-stopped
+
 volumes:
   redis_data:
   db_data:
