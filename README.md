@@ -173,6 +173,17 @@ Open **http://musicrooms.local:4021**, not `http://<lan-ip>:4021`. YouTube refus
 - If a client can't resolve `.local` names (some Android versions), use `http://<lan-ip>.nip.io:4021` instead.
 - Change the name with `MDNS_HOSTNAME` in `docker-compose.yml`, or pin the address with `LAN_IP` if the wrong interface is picked.
 
+#### Public access (Cloudflare Tunnel)
+
+To reach your local stack from anywhere over HTTPS, without port forwarding and with a dynamic home IP, use the optional `cloudflared` service. You need a domain on Cloudflare.
+
+1. In the Cloudflare dashboard, go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*), and copy the token from the install command.
+2. Put it in `./.env` (gitignored): `CLOUDFLARE_TUNNEL_TOKEN=eyJ...`
+3. In the tunnel's **Public hostname** tab, add e.g. `musicrooms.example.com` with service **HTTP** → `web:80`.
+4. Run `make tunnel` and open `https://musicrooms.example.com`.
+
+nginx in `web` already proxies `/api` and `/socket.io`, so one hostname covers everything. To limit who can open it, add a Cloudflare Access application for that hostname.
+
 ### Native mobile apps
 
 The Android/iOS clients are built with Expo from `client/`:

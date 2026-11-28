@@ -1,11 +1,15 @@
-.PHONY: up down restart build logs ps db-push
+.PHONY: up down restart build logs ps db-push tunnel
 
 # Build and start the whole local stack (Redis, Postgres, server, web) in the background
 up:
 	docker compose up -d --build
 
+# Same as `up`, plus the Cloudflare Tunnel (needs CLOUDFLARE_TUNNEL_TOKEN in ./.env)
+tunnel:
+	docker compose --profile tunnel up -d --build
+
 down:
-	docker compose down
+	docker compose --profile tunnel down
 
 restart:
 	docker compose restart

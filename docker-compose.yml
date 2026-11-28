@@ -89,6 +89,20 @@ services:
       # LAN_IP: 192.168.1.50   # pin it if the auto-detected interface is wrong
     restart: unless-stopped
 
+  # Optional: public HTTPS access through a Cloudflare Tunnel (no port
+  # forwarding, works with a dynamic IP / CGNAT). Opt-in via the "tunnel"
+  # profile: `make tunnel`. Put CLOUDFLARE_TUNNEL_TOKEN in ./.env, and in the
+  # tunnel's public hostname set the service to http://web:80.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.0
+    profiles: [tunnel]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - web
+    restart: unless-stopped
+
 volumes:
   redis_data:
   db_data:
