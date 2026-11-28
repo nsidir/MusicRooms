@@ -17,6 +17,12 @@ import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
 import { autoTransition, describeMode } from '../../systems/mix/resolve';
 import { socket, initializeSocket } from '../../services/socket';
+import ChatMessageItem from '../../components/chat/ChatMessageItem';
+import ChatComposer from '../../components/chat/ChatComposer';
+import ReactionPicker from '../../components/chat/ReactionPicker';
+import type { ChatMessage, Reactions } from '../../systems/chat/types';
+import { applyReactions, reactionPills } from '../../systems/chat/reactions';
+import type { GifResult } from '../../services/gifs';
 import { API_URL } from '../../services/api';
 
 interface SearchResult {
@@ -42,14 +48,8 @@ interface RoomState {
     audioAvailable?: boolean;
 }
 
-interface ChatMessage {
-    id: string;
-    sender?: string;
-    senderId?: string;
-    system?: boolean;
-    text: string;
-    timestamp: number;
-}
+/** Most messages kept on screen (the server keeps the last 100 with reactions). */
+const MAX_MESSAGES = 200;
 
 // Cross-platform alert (Alert.alert is a no-op on react-native-web)
 const showAlert = (title: string, message: string) => {
@@ -107,7 +107,8 @@ export default function Room() {
     const [popupUser, setPopupUser] = useState<PopupTarget | null>(null);
 
     const [videoInput, setVideoInput] = useState('');
-    const [chatInput, setChatInput] = useState('');
+    // Message whose reaction picker is open
+    const [reactingTo, setReactingTo] = useState<ChatMessage | null>(null);
     const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
     const [searching, setSearching] = useState(false);
     // Mix editors: the queue item whose incoming transition is being edited,
@@ -153,11 +154,28 @@ export default function Room() {
             setRoomState(prev => ({ ...prev, ...state }));
         };
 
-        const onMessage = (msg: Omit<ChatMessage, 'id'>) => {
+        const onMessage = (msg: ChatMessage) => {
             if (!mounted) return;
             msgCounter.current += 1;
-            setMessages(prev => [...prev.slice(-199), { ...msg, id: `m${msgCounter.current}` }]);
+            const message = { ...msg, id: msg.id || `local-${msgCounter.current}` };
+            setMessages(prev => (prev.some(m => m.id === message.id) ? prev : [...prev.slice(-(MAX_MESSAGES - 1)), message]));
             setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+        };
+
+        // Recent history on (re)join: stored messages, then anything newer already shown
+        const onChatHistory = ({ roomId: rid, messages: history }: { roomId: string; messages: ChatMessage[] }) => {
+            if (!mounted || rid !== roomId || !Array.isArray(history)) return;
+            setMessages(prev => {
+                const ids = new Set(history.map(m => m.id));
+                const last = history.length ? history[history.length - 1].timestamp : 0;
+                const newer = prev.filter(m => !ids.has(m.id) && m.timestamp > last);
+                return [...history, ...newer].slice(-MAX_MESSAGES);
+            });
+            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 100);
+        };
+
+        const onMessageReactions = ({ messageId, reactions }: { messageId: string; reactions: Reactions }) => {
+            if (mounted) setMessages(prev => applyReactions(prev, messageId, reactions));
         };
 
         const onDjRequest = (req: { requesterId: string; requesterName: string }) => {
@@ -178,6 +196,8 @@ export default function Room() {
         socket.on('auth_success', onAuthSuccess);
         socket.on('room_state', onRoomState);
         socket.on('message', onMessage);
+        socket.on('chat_history', onChatHistory);
+        socket.on('message_reactions', onMessageReactions);
         socket.on('dj_request', onDjRequest);
         socket.on('dj_denied', onDjDenied);
         socket.on('error_message', onErrorMessage);
@@ -203,6 +223,8 @@ export default function Room() {
             socket.off('auth_success', onAuthSuccess);
             socket.off('room_state', onRoomState);
             socket.off('message', onMessage);
+            socket.off('chat_history', onChatHistory);
+            socket.off('message_reactions', onMessageReactions);
             socket.off('dj_request', onDjRequest);
             socket.off('dj_denied', onDjDenied);
             socket.off('error_message', onErrorMessage);
@@ -339,11 +361,22 @@ export default function Room() {
         setDjRequest(null);
     };
 
-    const handleSendMessage = () => {
-        if (!chatInput.trim()) return;
-        socket.emit('message', { roomId, text: chatInput });
-        setChatInput('');
+    const handleSendMessage = (text: string) => {
+        if (!text.trim()) return;
+        socket.emit('message', { roomId, text });
     };
+
+    const handleSendGif = (gif: GifResult, query: string) => {
+        const { slug, title, url, width, height, preview } = gif;
+        socket.emit('message', { roomId, gif: { slug, title, url, width, height, preview }, gifQuery: query });
+    };
+
+    const handleReact = useCallback((messageId: string, emoji: string) => {
+        socket.emit('react', { roomId, messageId, emoji });
+    }, [roomId]);
+
+    const openReactionPicker = useCallback((message: ChatMessage) => setReactingTo(message), []);
+    const openSenderPopup = useCallback((uid: string, username: string) => setPopupUser({ userId: uid, username }), []);
 
     const handleLeave = () => {
         router.replace('/');
@@ -619,51 +652,17 @@ export default function Room() {
         </View>
     );
 
-    const renderChatMessage = ({ item }: { item: ChatMessage }) => {
-        if (item.system) {
-            return (
-                <View className="my-1 items-center">
-                    <Text className="text-gray-500 text-xs italic">{item.text}</Text>
-                </View>
-            );
-        }
-        const isMine = !!(userId && item.senderId === userId);
-        return (
-            <View className={`mb-2 p-2 rounded-lg max-w-[80%] ${isMine ? 'self-end bg-primary/20' : 'self-start bg-dark'}`}>
-                {!isMine && (
-                    <TouchableOpacity
-                        accessibilityRole="button"
-                        disabled={!item.senderId}
-                        onPress={() => item.senderId && setPopupUser({ userId: item.senderId, username: item.sender || 'User' })}
-                        className="self-start"
-                    >
-                        <Text className="text-primary text-xs font-bold mb-1">{item.sender}</Text>
-                    </TouchableOpacity>
-                )}
-                <Text className="text-white">{item.text}</Text>
-            </View>
-        );
-    };
-
-    const renderChatInput = () => (
-        <View className="flex-row p-2 bg-dark/30 border-t border-gray-700">
-            <TextInput
-                className={`flex-1 bg-dark text-white p-2 rounded-xl border border-gray-700 mr-2 ${isWeb ? 'outline-none' : ''}`}
-                placeholder="Say something..."
-                placeholderTextColor="#666"
-                value={chatInput}
-                onChangeText={setChatInput}
-                onSubmitEditing={handleSendMessage}
-                blurOnSubmit={false}
-            />
-            <TouchableOpacity
-                className="bg-gray-700 w-10 h-10 rounded-full items-center justify-center"
-                onPress={handleSendMessage}
-            >
-                <Ionicons name="send" size={18} color="white" />
-            </TouchableOpacity>
-        </View>
+    const renderChatMessage = ({ item }: { item: ChatMessage }) => (
+        <ChatMessageItem
+            message={item}
+            userId={userId}
+            onReact={handleReact}
+            onOpenPicker={openReactionPicker}
+            onSenderPress={openSenderPopup}
+        />
     );
+
+    const renderChatInput = () => <ChatComposer onSendText={handleSendMessage} onSendGif={handleSendGif} />;
 
     return (
         <Container className="flex-1 bg-dark">
@@ -789,6 +788,12 @@ export default function Room() {
                 </Wrapper>
             </View>
             <UserPopup target={popupUser} onClose={() => setPopupUser(null)} />
+            <ReactionPicker
+                visible={!!reactingTo}
+                mine={reactionPills(messages.find(m => m.id === reactingTo?.id)?.reactions, userId).filter(p => p.mine).map(p => p.emoji)}
+                onPick={(emoji) => reactingTo && handleReact(reactingTo.id, emoji)}
+                onClose={() => setReactingTo(null)}
+            />
         </Container>
     );
 }

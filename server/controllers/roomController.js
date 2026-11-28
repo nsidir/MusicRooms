@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const {
     getRoom,
     getAllRooms,
@@ -23,6 +24,8 @@ const {
     pendingAnalysis
 } = require('../services/roomService');
 const analysisService = require('../services/analysisService');
+const chatService = require('../services/chatService');
+const gifService = require('../services/gifService');
 
 // Reconcile the persisted room with the sockets actually connected to it.
 // `excludeSocketId` lets us drop a socket that is mid-disconnect (still listed
@@ -49,7 +52,7 @@ const emitRoomState = (io, roomId, room) => {
 };
 
 const systemMessage =(io, roomId, text) => {
-    io.to(roomId).emit('message', { system: true, text, timestamp: Date.now() });
+    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, timestamp: Date.now() });
 };
 
 // Kick off audio analysis (BPM, key, silence bounds, waveform) for the
@@ -92,6 +95,7 @@ const handleDeleteRoom = async (io, socket, { roomId }) => {
         console.log(`[Controller] Room ${roomId} deleted by ${socket.userId}`);
 
         io.to(roomId).emit('room_closed');
+        chatService.clearHistory(roomId).catch(() => {});
 
         const sockets = await io.in(roomId).fetchSockets();
         sockets.forEach(s => s.leave(roomId));
@@ -113,6 +117,9 @@ const handleJoinRoom = async (io, socket, { roomId }) => {
     const room = await sanitizeRoom(io, roomId);
 
     console.log(`[Controller] ${username} (${socket.userId}) joined room ${roomId}`);
+
+    // Recent chat (with reactions) for the joiner, before the "joined" notice
+    socket.emit('chat_history', { roomId, messages: await chatService.getHistory(roomId) });
 
     systemMessage(io, roomId, `${username} joined the room`);
     emitRoomState(io, roomId, room);
@@ -383,14 +390,27 @@ const handleSetTempo = async (io, socket, { roomId, uid, at, length, rate } = {}
 
 // --- Chat ---
 
-const handleSendMessage = (io, socket, { roomId, text }) => {
-    if (!text || !text.trim()) return;
-    io.to(roomId).emit('message', {
-        sender: socket.user?.username || 'User',
-        senderId: socket.userId,
-        text: text.trim().slice(0, 500),
-        timestamp: Date.now()
-    });
+// Only members of the room (sockets that joined it) may chat or react there
+const inRoom = (socket, roomId) => typeof roomId === 'string' && (!socket.rooms || socket.rooms.has(roomId));
+
+/** A text and/or GIF message: { roomId, text?, gif?, gifQuery? }. */
+const handleSendMessage = async (io, socket, { roomId, text, gif, gifQuery } = {}) => {
+    if (!inRoom(socket, roomId)) return;
+    const message = await chatService.addMessage(
+        roomId,
+        { userId: socket.userId, username: socket.user?.username },
+        { text, gif }
+    );
+    if (!message) return;
+    io.to(roomId).emit('message', message);
+    if (message.gif) gifService.registerShare({ slug: message.gif.slug, q: gifQuery, userId: socket.userId });
+};
+
+/** Toggle the sender's emoji reaction on a message: { roomId, messageId, emoji }. */
+const handleReact = async (io, socket, { roomId, messageId, emoji } = {}) => {
+    if (!inRoom(socket, roomId)) return;
+    const result = await chatService.toggleReaction(roomId, messageId, emoji, socket.userId);
+    if (result) io.to(roomId).emit('message_reactions', result);
 };
 
 module.exports = {
@@ -418,5 +438,6 @@ module.exports = {
     handleSetTrackMeta,
     handleStartTransition,
     handleSetTempo,
-    handleSendMessage
+    handleSendMessage,
+    handleReact
 };

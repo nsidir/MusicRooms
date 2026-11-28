@@ -23,7 +23,8 @@ const {
     handleSetTrackMeta,
     handleStartTransition,
     handleSetTempo,
-    handleSendMessage
+    handleSendMessage,
+    handleReact
 } = require('./controllers/roomController');
 
 const { createGuest, getUser, updateUserSocket } = require('./services/userService');
@@ -145,6 +146,7 @@ const setupSocket = (io) => {
 
         // --- Chat ---
         socket.on('message', (data) => handleSendMessage(io, socket, data));
+        socket.on('react', (data) => handleReact(io, socket, data));
     });
 };
 

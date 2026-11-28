@@ -104,6 +104,33 @@ app.get('/api/search', searchLimiter, async (req, res) => {
     }
 });
 
+// GIF picker (KLIPY), proxied so the API key stays on the server
+const gifService = require('./services/gifService');
+
+const gifLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60, // per IP per minute (search-as-you-type + infinite scroll)
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many GIF requests, slow down a little' }
+});
+
+const sendGifs = (load) => async (req, res) => {
+    if (!gifService.isEnabled()) return res.status(503).json({ error: 'GIFs are not configured on this server' });
+    try {
+        res.set('Cache-Control', 'private, max-age=60');
+        res.json(await load(req));
+    } catch (e) {
+        res.status(e.status || 502).json({ error: e.status ? e.message : 'GIF service unavailable' });
+    }
+};
+
+app.get('/api/gifs/trending', gifLimiter, optionalAuth, sendGifs(req =>
+    gifService.trending({ page: req.query.page, locale: req.query.locale, userId: req.viewer?.userId })));
+app.get('/api/gifs/search', gifLimiter, optionalAuth, sendGifs(req =>
+    gifService.search({ q: req.query.q, page: req.query.page, locale: req.query.locale, userId: req.viewer?.userId })));
+app.get('/api/gifs/categories', gifLimiter, sendGifs(req => gifService.categories({ locale: req.query.locale })));
+
 // Full track analysis (incl. waveform) for the DJ mix editor. Served from the
 // Redis cache; a miss starts the analysis and answers 202 so the client polls.
 const analysisService = require('./services/analysisService');

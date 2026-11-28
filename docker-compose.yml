@@ -49,6 +49,9 @@ services:
 
       ANALYSIS_SERVICE_URL: http://analysis:8002
 
+      # GIF picker in the chat (KLIPY). Put KLIPY_API_KEY in ./.env; unset = no GIFs
+      KLIPY_API_KEY: ${KLIPY_API_KEY:-}
+
     volumes:
       # Mount source code for live development
       - ./server:/usr/src/app

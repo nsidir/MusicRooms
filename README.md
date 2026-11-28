@@ -16,7 +16,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip and remove. When a track ends, the next one auto-plays for everyone.
 - **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
-- **Live chat** — per-room chat with join/leave and now-playing notices.
+- **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker and a GIF picker powered by [KLIPY](https://klipy.com). Recent messages (with reactions) are kept for late joiners.
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
 - **Ownership** — the room's creator is its owner and can close the room for everyone.
 
@@ -263,11 +263,17 @@ MusicRooms/
 | `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
 | `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |
 | `start_transition` | `{ roomId, fromVideoId, startAt, transition }` | DJ | Schedule a blend into the next queued track |
-| `message` | `{ roomId, text }` | anyone | Room chat |
+| `message` | `{ roomId, text?, gif?, gifQuery? }` | room member | Room chat; `gif` is a KLIPY result from the picker (only `static.klipy.com` media is accepted) |
+| `react` | `{ roomId, messageId, emoji }` | room member | Toggle your emoji reaction on a message |
+| `set_tempo` | `{ roomId, uid, at, length, rate }` | DJ | Tempo ramp on the current track ahead of a beat-matched mix |
 | `sync_time` | `{}` + ack | anyone | Clock calibration |
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
 
-Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `message`, `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
+Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `message` (with an `id` and `reactions`), `message_reactions` (`{ messageId, reactions }`), `chat_history` (to a joiner: the last 100 messages), `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
+
+#### GIFs (KLIPY)
+
+The GIF picker goes through the server (`GET /api/gifs/trending | search | categories`), which holds the KLIPY app key, so set `KLIPY_API_KEY` on the server: in `./.env` for Docker Compose, `server/.env` otherwise (get a key at [partner.klipy.com](https://partner.klipy.com)). Without it the picker says GIFs aren't set up. A key in testing mode allows 100 requests an hour; trending and categories are cached for 10 minutes and searches for an hour to stay well inside that. Sending a GIF reports a share to KLIPY with an anonymous, hashed user id.
 
 ---
 
