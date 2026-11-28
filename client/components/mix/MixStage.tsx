@@ -19,6 +19,11 @@ interface Props extends Cues {
     to: FullAnalysis | null;
     /** Blend length, seconds. */
     length: number;
+    /**
+     * Outgoing playback rate during the blend (beat-matching ramp). Its waveform
+     * is drawn time-compressed by this so both beat grids line up as heard.
+     */
+    outRate?: number;
     automation: Automation;
     page: AutomationPage;
     /** Curve points of `page` can be dragged / added / removed. */
@@ -178,15 +183,17 @@ export default function MixStage(props: Props) {
     // Without waveforms, fit the blend (+ margins) to the width
     const pxPerSec = hasWaves ? zoom : width > 0 ? width / Math.max(NO_WAVE_SECONDS, length * 1.6) : zoom;
 
+    const outRate = props.outRate && props.outRate > 0 ? props.outRate : 1;
+    const outPxPerSec = pxPerSec / outRate;
     const outStripStart = from ? Math.max(0, from.audioEnd - STRIP_SPAN) : 0;
     const inStripEnd = to ? Math.min(to.duration, to.audioStart + STRIP_SPAN) : 0;
     const mixEnd = from ? from.audioEnd - cues.outroTrim : 0;
-    const mixStart = mixEnd - length;
+    const mixStart = mixEnd - length * outRate;
     const inPoint = to ? to.audioStart + cues.introSkip : 0;
 
     const regionWidth = Math.max(2, length * pxPerSec);
     const regionLeft = (width - regionWidth) / 2;
-    const outTx = regionLeft - (mixStart - outStripStart) * pxPerSec;
+    const outTx = regionLeft - (mixStart - outStripStart) * outPxPerSec;
     const inTx = regionLeft - inPoint * pxPerSec;
 
     const lane = liveLane ?? pageLanes(automation, page);
@@ -217,9 +224,12 @@ export default function MixStage(props: Props) {
         const base = cueBase.current;
         if (!f || !t) return base;
         if (deck === 'out') {
-            let end = (f.audioEnd - base.outroTrim) - dx / L.pxPerSec;
-            if (L.props.snap) end = snapToGrid({ analysis: f }, end - len) + len;
-            end = Math.min(f.duration, Math.max(Math.max(0, f.audioEnd - STRIP_SPAN) + len, end));
+            // The outgoing track covers len × rate of its audio during the blend
+            const rate = L.props.outRate && L.props.outRate > 0 ? L.props.outRate : 1;
+            const span = len * rate;
+            let end = (f.audioEnd - base.outroTrim) - (dx * rate) / L.pxPerSec;
+            if (L.props.snap) end = snapToGrid({ analysis: f }, end - span) + span;
+            end = Math.min(f.duration, Math.max(Math.max(0, f.audioEnd - STRIP_SPAN) + span, end));
             return { ...base, outroTrim: Math.round((f.audioEnd - end) * 100) / 100 };
         }
         let point = (t.audioStart + base.introSkip) - dx / L.pxPerSec;
@@ -342,7 +352,7 @@ export default function MixStage(props: Props) {
         >
             {deck === 'out' && from && (
                 <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: outTx }}>
-                    <WaveStrip analysis={from} start={outStripStart} end={from.duration} pxPerSec={pxPerSec} />
+                    <WaveStrip analysis={from} start={outStripStart} end={from.duration} pxPerSec={outPxPerSec} />
                 </View>
             )}
             {deck === 'in' && to && (

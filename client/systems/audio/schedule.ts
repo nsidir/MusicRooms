@@ -4,6 +4,7 @@
  * testable with a fake param that records calls.
  */
 import { sampleCurve, Point } from '../mix/automation';
+import { Ramp, rampAdvance, rampRate, rampSeconds, TempoRamp } from '../sync/tempo';
 
 /** The subset of AudioParam the engine uses. */
 export interface ParamLike {
@@ -54,6 +55,38 @@ export const makeTimeBase = (ctxNow: number, serverNow: number, latency: number)
     toCtx: (serverMs: number) => serverToContextTime(serverMs, serverNow, ctxNow, latency)
 });
 
+/** Server ms that context time `ctxTime` corresponds to (inverse of toCtx). */
+export const contextToServerTime = (base: TimeBase, ctxTime: number): number =>
+    base.serverNow + (ctxTime - base.ctxNow + base.latency) * 1000;
+
+/** A room tempo ramp on the context clock (what the source's playbackRate follows). */
+export const rampToContext = (tempo: TempoRamp | null | undefined, base: TimeBase): Ramp | null =>
+    tempo ? { ...rampSeconds(tempo), at: base.toCtx(tempo.at) } : null;
+
+/** Identity of a tempo ramp: re-applied to a playing source only when this changes. */
+export const tempoKey = (tempo: TempoRamp | null | undefined): string =>
+    tempo ? `${tempo.at}:${tempo.length}:${tempo.rate}` : '';
+
+/**
+ * playbackRate automation for a source following `ramp` (context time), as
+ * seen from `now`: hold 1 until the ramp, ramp linearly, then hold the target.
+ */
+export const planRate = (ramp: Ramp | null, now: number): ParamEvent[] => {
+    if (!ramp) return [{ type: 'set', value: 1, time: now }];
+    const end = ramp.at + Math.max(0, ramp.length);
+    if (now >= end) return [{ type: 'set', value: ramp.rate, time: now }];
+    const events: ParamEvent[] = [{ type: 'set', value: rampRate(ramp, now), time: now }];
+    if (ramp.at > now) events.push({ type: 'set', value: 1, time: ramp.at });
+    events.push(ramp.length > 0
+        ? { type: 'ramp', value: ramp.rate, time: end }
+        : { type: 'set', value: ramp.rate, time: end });
+    return events;
+};
+
+/** Buffer position a source started at `startCtx` from `offset` has reached at `ctxTime` (before latency). */
+export const sourcePosition = (offset: number, startCtx: number, ctxTime: number, ramp: Ramp | null = null): number =>
+    offset + (ctxTime > startCtx ? rampAdvance(ramp, startCtx, ctxTime) : 0);
+
 /**
  * A playing source's timeline: buffer position = ctxTime + k (once started).
  * Two timelines match when their k's agree; this is what the drift check compares.
@@ -66,17 +99,24 @@ export const heardPosition = (offset: number, startCtx: number, ctxNow: number, 
 
 /**
  * When and where to start a source so its timeline matches a room timeline
- * (buffer `position` at server time `startedAt`), never earlier than `minCtx`.
+ * (buffer `position` at server time `startedAt`, sped up by `tempo` if set),
+ * never earlier than `minCtx`.
  */
 export const startPoint = (
     position: number,
     startedAt: number,
     base: TimeBase,
-    minCtx: number
+    minCtx: number,
+    tempo?: TempoRamp | null
 ): { when: number; offset: number } => {
     const anchor = base.toCtx(startedAt);
     if (anchor >= minCtx) return { when: anchor, offset: position };
-    return { when: minCtx, offset: position + (minCtx - anchor) };
+    if (!tempo) return { when: minCtx, offset: position + (minCtx - anchor) };
+    const ramp = rampSeconds(tempo);
+    return {
+        when: minCtx,
+        offset: position + rampAdvance(ramp, startedAt / 1000, contextToServerTime(base, minCtx) / 1000)
+    };
 };
 
 /** Sample times (as x in 0..1) for a lane: a uniform grid plus every breakpoint. */

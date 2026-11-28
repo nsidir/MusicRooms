@@ -18,6 +18,7 @@ const {
     setTransitions,
     setTrackMeta,
     startTransition,
+    setTempo,
     applyAnalysis,
     pendingAnalysis
 } = require('../services/roomService');
@@ -373,6 +374,13 @@ const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt,
     analyzeUpcoming(io, roomId);
 };
 
+const handleSetTempo = async (io, socket, { roomId, uid, at, length, rate } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await setTempo(roomId, { uid, at, length, rate });
+    if (room) emitRoomState(io, roomId, room);
+};
+
 // --- Chat ---
 
 const handleSendMessage = (io, socket, { roomId, text }) => {
@@ -409,5 +417,6 @@ module.exports = {
     handleSetTransitions,
     handleSetTrackMeta,
     handleStartTransition,
+    handleSetTempo,
     handleSendMessage
 };

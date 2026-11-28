@@ -46,6 +46,7 @@ class FakeNode {
 
 class FakeSource extends FakeNode {
     buffer: any = null;
+    playbackRate = new FakeParam(1);
     started: [number, number] | null = null;
     stopped: number | null = null;
     start(when = 0, offset = 0) { this.started = [when, offset]; }
@@ -336,7 +337,7 @@ test('automation key changes with the transition, not with time', () => {
 
 test('preview timeline: preroll, blend, postroll', () => {
     const t = previewTimeline({ outDuration: 200, inDuration: 180, length: 8, mixStart: 150, inStart: 10, preroll: 4, postroll: 4 }, 1);
-    assert.deepEqual(t, { start: 1, outOffset: 146, blendStart: 5, length: 8, outStop: 13, end: 17 });
+    assert.deepEqual(t, { start: 1, outOffset: 146, blendStart: 5, length: 8, outStop: 13, end: 17, outTempo: null });
     // Preroll is limited by the start of the track; outgoing stops at its own end
     const s = previewTimeline({ outDuration: 10, inDuration: 180, length: 8, mixStart: 6, inStart: 0, preroll: 4, postroll: 4 }, 0);
     assert.equal(s.outOffset, 2);
@@ -553,4 +554,73 @@ test('engine only with DJ Mix on, audio available and Web Audio supported', () =
     assert.equal(shouldUseEngine(settings(), [], true, true), false);
     // Default support check: no Web Audio under node
     assert.equal(shouldUseEngine(on, [], true), false);
+});
+
+// --- Tempo ramps (beat-matching) ---
+
+test('a tempo ramp added to a playing track bends the source in place', () => {
+    const { engine, ctx } = makeEngine({ buffers: { cur: 200 } });
+    engine.update(input(video()));
+    assert.equal(ctx.sources.length, 1);
+    // Ramp starts 2 s from now, 10 s long, to +10%
+    engine.update(input(video({ tempo: { at: 1_002_000, length: 10, rate: 1.1 } })));
+    engine.clear();
+    assert.equal(ctx.sources.length, 1, 'no restart');
+    const calls = ctx.sources[0].playbackRate.calls.filter(c => c[0] !== 'cancel');
+    assert.deepEqual(calls.slice(-2), [['set', 1, 102], ['ramp', 1.1, 112]]);
+});
+
+test('joining mid-ramp starts at the integrated position, at the current rate', () => {
+    const { engine, ctx } = makeEngine({ buffers: { cur: 200 }, now: 1_015_000 });
+    // Started at 30 s at t=1000 s; ramp 1 → 1.1 over 10 s from t=1010 s; now t=1015 s
+    engine.update(input(video({ tempo: { at: 1_010_000, length: 10, rate: 1.1 } })));
+    engine.clear();
+    const [when, offset] = ctx.sources[0].started!;
+    near(when, 100.03);
+    // 15.03 s elapsed + 0.05 × 5.03² / 10 extra
+    near(offset, 30 + 15.03 + (0.1 * 5.03 * 5.03) / 20, 1e-6);
+    // Halfway through the ramp: start at 1.05, finish it on the room's schedule
+    const rate = ctx.sources[0].playbackRate.calls.find(c => c[0] === 'set')!;
+    near(rate[1], 1.05, 1e-9);
+    const ramp = ctx.sources[0].playbackRate.calls.find(c => c[0] === 'ramp')!;
+    assert.deepEqual(ramp, ['ramp', 1.1, 105]);
+});
+
+test('a ramped source is not mistaken for drift', () => {
+    const { engine, ctx, clock } = makeEngine({ buffers: { cur: 200 } });
+    const v = video({ tempo: { at: 1_001_000, length: 4, rate: 1.1 } });
+    engine.update(input(v));
+    for (let i = 0; i < 10; i++) {
+        clock.now += 1000;
+        ctx.currentTime += 1;
+        engine.reconcile(true);
+    }
+    engine.clear();
+    assert.equal(ctx.sources.length, 1);
+});
+
+test('the track end comes sooner on a sped-up timeline', () => {
+    const { engine, ended, clock } = makeEngine({ buffers: { cur: 100 } });
+    // From 30 s at rate 1.1 straight away: 70 s of audio take ~63.6 s
+    engine.update(input(video({ tempo: { at: 1_000_000, length: 0, rate: 1.1 } }), null, true));
+    clock.now = 1_000_000 + 63_000;
+    (engine as any).tick();
+    const early = [...ended];
+    clock.now = 1_000_000 + 63_700;
+    (engine as any).tick();
+    engine.clear();
+    assert.deepEqual(early, []);
+    assert.deepEqual(ended, ['cur']);
+});
+
+test('echo timing uses the outgoing tempo as sped up for the blend', () => {
+    const cur = video({ startedAt: 1_010_000 });
+    const t = transitionInto(cur, {
+        startAt: 1_010_000,
+        from: { videoId: 'prev', uid: 'u-prev', position: 100, startedAt: 900_000, paused: false, deck: 0, bpm: 100,
+            tempo: { at: 1_000_000, length: 5, rate: 1.1 } }
+    });
+    const [outgoing] = planDecks(cur, t, 1_000_000);
+    near(outgoing!.blend!.bpm!, 110);
+    assert.equal(outgoing!.tempo?.rate, 1.1);
 });

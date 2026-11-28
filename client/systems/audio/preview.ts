@@ -16,17 +16,20 @@ import { previewTimeline } from './previewTimeline';
 export interface PreviewRequest {
     fromVideoId: string;
     toVideoId: string;
-    spec: ResolvedTransition;   // automation + length (s)
-    mixStart: number;           // seconds into the outgoing track where the blend starts
+    spec: ResolvedTransition;   // automation + length (s) + tempo ramp
+    mixStart: number;           // seconds into the outgoing track where the blend starts (its audio, ramp included)
     inStart: number;            // seconds into the incoming track at the blend start
     preroll?: number;           // seconds of the outgoing track before the blend (default 4)
     postroll?: number;          // seconds of the incoming track after the blend (default 4)
+    bpm?: number | null;        // outgoing tempo during the blend (echo timing)
 }
 
 export interface PreviewHandle {
     stop(): void;
     /** 0..1 progress through the whole preview (preroll + blend + postroll). */
     progress(): number;
+    /** Seconds relative to the blend start (negative during the preroll). */
+    blendTime(): number;
     /** Resolves when playback finishes or is stopped. */
     done: Promise<void>;
 }
@@ -67,7 +70,8 @@ export async function previewTransition(req: PreviewRequest): Promise<PreviewHan
         mixStart: req.mixStart,
         inStart: req.inStart,
         preroll: req.preroll ?? 4,
-        postroll: req.postroll ?? 4
+        postroll: req.postroll ?? 4,
+        tempo: req.spec.tempo ?? null
     }, ctx.currentTime + LEAD_S);
 
     const master: GainLike = ctx.createGain();
@@ -82,11 +86,11 @@ export async function previewTransition(req: PreviewRequest): Promise<PreviewHan
         latency: 0,
         toCtx: (ms: number) => ms / 1000
     };
-    const blend = { startAt: t.blendStart * 1000, length: t.length, automation: req.spec.automation, bpm: null };
+    const blend = { startAt: t.blendStart * 1000, length: t.length, automation: req.spec.automation, bpm: req.bpm ?? null };
     outDeck.applyBlend({ ...blend, side: 'out' }, base);
     inDeck.applyBlend({ ...blend, side: 'in' }, base);
 
-    outDeck.start(outBuffer, t.start, t.outOffset, { videoId: req.fromVideoId, fadeIn: CLICK_RAMP_S });
+    outDeck.start(outBuffer, t.start, t.outOffset, { videoId: req.fromVideoId, fadeIn: CLICK_RAMP_S, tempo: t.outTempo });
     outDeck.scheduleStop(t.outStop);
     inDeck.start(inBuffer, t.blendStart, req.inStart, { videoId: req.toVideoId, fadeIn: 0 });
     inDeck.scheduleStop(t.end);
@@ -120,6 +124,7 @@ export async function previewTransition(req: PreviewRequest): Promise<PreviewHan
             const total = t.end - t.start;
             return total > 0 ? Math.min(1, Math.max(0, (ctx.currentTime - t.start) / total)) : 1;
         },
+        blendTime: () => Math.min(t.end, Math.max(t.start, ctx.currentTime)) - t.blendStart,
         done
     };
     currentPreview = handle;

@@ -1,8 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Bars, QueueItem, TrackMeta, TransitionSpec } from '../../systems/mix/types';
-import { autoTransition, barsToSeconds, materialize, tempoDelta } from '../../systems/mix/resolve';
+import { Bars, HoldBars, QueueItem, TrackMeta, TransitionSpec } from '../../systems/mix/types';
+import {
+    autoTransition, barsToSeconds, keyAtRate, matchRate, materialize, rampDuration, suggestedRampBars, tempoDelta
+} from '../../systems/mix/resolve';
+import { rateSemitones } from '../../systems/sync/tempo';
+import { previewPreroll } from '../../systems/audio/previewTimeline';
 import { keysCompatible, toCamelot } from '../../systems/mix/camelot';
 import { Automation, MixPreset, PRESET_AUTOMATION, PRESET_LABELS } from '../../systems/mix/automation';
 import { isAudioEngineSupported, PreviewHandle, previewTransition } from '../../systems/audio/preview';
@@ -32,6 +36,10 @@ const TRIM_OPTIONS = [0, 5, 10, 15, 30];
 const ZOOMS = [8, 16, 32];
 const PREROLL = 4;
 const POSTROLL = 4;
+const HOLD_OPTIONS: HoldBars[] = [0, 1, 2, 4];
+/** Above this tempo change the pitch shift is clearly audible. */
+const LARGE_TEMPO_SHIFT = 0.08;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /**
  * Full-screen editor for the handoff into one queued track: two waveforms on
@@ -56,6 +64,8 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
 
     const resolved = materialize(spec, from, to);
     const engineAvailable = audioAvailable && isAudioEngineSupported();
+    /** Outgoing rate once beat-matched (1 without a tempo match). */
+    const outRate = resolved.tempo?.rate ?? 1;
 
     const update = (patch: Partial<TransitionSpec>) => setSpec(s => ({ ...s, ...patch, auto: false }));
     const setAutomation = (automation: Automation) => update({ automation, preset: 'custom' });
@@ -63,7 +73,9 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
     const choosePreset = (preset: MixPreset) => {
         if (preset === 'auto') {
             const auto = autoTransition(from, to);
-            setSpec(s => ({ ...s, preset: 'auto', automation: auto.automation, bars: auto.bars, seconds: auto.seconds, auto: false }));
+            setSpec(s => ({
+                ...s, preset: 'auto', automation: auto.automation, bars: auto.bars, seconds: auto.seconds, tempo: auto.tempo, auto: false
+            }));
         } else if (preset !== 'custom') {
             update({ preset, automation: PRESET_AUTOMATION[preset]() });
         }
@@ -87,15 +99,17 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
         if (handle.current) return stopPreview();
         if (!fromFull || !toFull || !from.videoId) return;
         setPreviewError(null);
-        const mixStart = fromFull.audioEnd - spec.outroTrim - resolved.length;
+        // Beat-matched, the outgoing track covers length × rate of its audio during the blend
+        const mixStart = fromFull.audioEnd - spec.outroTrim - resolved.length * outRate;
         try {
             const h = await previewTransition({
                 fromVideoId: from.videoId, toVideoId: to.videoId, spec: resolved,
-                mixStart, inStart: resolved.introSkip, preroll: PREROLL, postroll: POSTROLL
+                mixStart, inStart: resolved.introSkip,
+                preroll: previewPreroll(PREROLL, resolved.tempo), postroll: POSTROLL,
+                bpm: from.bpm ? from.bpm * outRate : null
             });
             handle.current = h;
-            const total = PREROLL + resolved.length + POSTROLL;
-            const timer = setInterval(() => setPreviewTime(-PREROLL + h.progress() * total), 50);
+            const timer = setInterval(() => setPreviewTime(h.blendTime()), 50);
             h.done.finally(() => {
                 clearInterval(timer);
                 if (handle.current === h) {
@@ -111,8 +125,11 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
     // --- length / compatibility ---
     const lengthLabel = spec.bars ? `${spec.bars} bar${spec.bars === 1 ? '' : 's'}` : `${spec.seconds ?? 0}s`;
     const delta = tempoDelta(from.bpm, to.bpm);
-    const harmonic = keysCompatible(from.key, to.key);
-    const fromCam = toCamelot(from.key);
+    const rate = matchRate(from.bpm, to.bpm);
+    // Pitch follows tempo: with a tempo match the outgoing key is heard shifted
+    const heardKey = resolved.tempo ? keyAtRate(from.key, resolved.tempo.rate) : from.key;
+    const harmonic = keysCompatible(heardKey, to.key);
+    const fromCam = toCamelot(heardKey);
     const toCam = toCamelot(to.key);
 
     return (
@@ -169,6 +186,7 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
                                 automation={spec.automation}
                                 page={page}
                                 customizing={customizing}
+                                outRate={outRate}
                                 snap={snap && hasGrid}
                                 zoom={zoom}
                                 onCuesChange={(cues) => update(cues)}
@@ -198,7 +216,7 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
                                 )}
                                 <Text className="text-gray-500 text-[11px] mt-1">
                                     {spec.bars && from.bpm
-                                        ? `≈ ${barsToSeconds(spec.bars, from.bpm).toFixed(1)}s at ${Math.round(from.bpm)} BPM`
+                                        ? `≈ ${resolved.length.toFixed(1)}s at ${Math.round(from.bpm * outRate)} BPM`
                                         : `${resolved.length.toFixed(1)}s`}
                                     {!previewAvailable && engineAvailable ? '  ·  preview after analysis' : ''}
                                     {previewError ? `  ·  ${previewError}` : ''}
@@ -211,9 +229,13 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
                         {(delta !== null || harmonic !== null) && (
                             <View className="flex-row flex-wrap mt-1">
                                 {delta !== null && (
-                                    <Text className={`text-xs mr-3 ${delta <= 0.06 ? 'text-green-400' : 'text-yellow-400'}`}>
-                                        Tempo {delta <= 0.06 ? 'match' : 'gap'} ({(delta * 100).toFixed(1)}%)
-                                    </Text>
+                                    resolved.tempo ? (
+                                        <Text className="text-xs mr-3 text-green-400">Beat-matched</Text>
+                                    ) : (
+                                        <Text className={`text-xs mr-3 ${delta <= 0.06 ? 'text-green-400' : 'text-yellow-400'}`}>
+                                            Tempo {delta <= 0.06 ? 'match' : 'gap'} ({(delta * 100).toFixed(1)}%)
+                                        </Text>
+                                    )
                                 )}
                                 {harmonic !== null && fromCam && toCam && (
                                     <Text className={`text-xs ${harmonic ? 'text-green-400' : 'text-yellow-400'}`}>
@@ -247,6 +269,17 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
                             </View>
                         ) : (
                             <>
+                                <TempoSection
+                                    spec={spec}
+                                    fromBpm={from.bpm ?? null}
+                                    toBpm={to.bpm ?? null}
+                                    rate={rate}
+                                    fromKey={from.key ?? null}
+                                    toKey={to.key ?? null}
+                                    engineAvailable={engineAvailable}
+                                    onChange={(tempo) => update({ tempo })}
+                                />
+
                                 {/* Presets */}
                                 <View className="flex-row items-center mt-6 mb-3">
                                     <View className="flex-1 h-px bg-gray-700" />
@@ -323,5 +356,99 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
                 </View>
             </View>
         </Modal>
+    );
+}
+
+/**
+ * Beat-matching: ramp the outgoing track to the incoming tempo before the blend.
+ * Ramp length and where the target tempo is reached are in the outgoing track's bars.
+ */
+function TempoSection({ spec, fromBpm, toBpm, rate, fromKey, toKey, engineAvailable, onChange }: {
+    spec: TransitionSpec;
+    fromBpm: number | null;
+    toBpm: number | null;
+    /** Matching playback rate (null = BPM unknown or too far apart). */
+    rate: number | null;
+    fromKey: string | null;
+    toKey: string | null;
+    engineAvailable: boolean;
+    onChange: (tempo: TransitionSpec['tempo']) => void;
+}) {
+    const header = (
+        <View className="flex-row items-center mt-6 mb-3">
+            <View className="flex-1 h-px bg-gray-700" />
+            <Text className="text-gray-400 mx-3">Tempo</Text>
+            <View className="flex-1 h-px bg-gray-700" />
+        </View>
+    );
+    const note = (text: string) => <>{header}<Text className="text-gray-500 text-xs">{text}</Text></>;
+
+    if (!fromBpm || !toBpm) return note('Set the BPM of both tracks to beat-match them.');
+    if (rate === null) return note(`Too far apart to beat-match (${Math.round(fromBpm)} → ${Math.round(toBpm)} BPM, over ±16%).`);
+    if (rate === 1) return note(`Same tempo (${Math.round(fromBpm)} BPM): already beat-matched.`);
+
+    const tempo = spec.tempo;
+    const target = fromBpm * rate;
+    const pct = (rate - 1) * 100;
+    const semis = rateSemitones(rate);
+    const shifted = keyAtRate(fromKey, rate);
+    const fromCam = toCamelot(fromKey);
+    const shiftedCam = toCamelot(shifted);
+    const harmonic = keysCompatible(shifted, toKey);
+    const large = Math.abs(rate - 1) > LARGE_TEMPO_SHIFT;
+    const rampSeconds = tempo ? rampDuration(barsToSeconds(tempo.rampBars, fromBpm), rate) : 0;
+    const sign = (n: number) => (n > 0 ? '+' : n < 0 ? '−' : '±');
+
+    return (
+        <>
+            {header}
+            <View className="flex-row items-center justify-between">
+                <View className="flex-shrink mr-3">
+                    <Text className="text-white text-base">Match tempo</Text>
+                    <Text className="text-gray-400 text-xs mt-0.5">
+                        {Math.round(fromBpm)} → {Math.round(target * 10) / 10} BPM ({sign(pct)}{Math.abs(pct).toFixed(1)}%)
+                        {Math.abs(target - toBpm) > 0.5 ? ` · ${target < toBpm ? 'half' : 'double'} time of ${Math.round(toBpm)}` : ''}
+                    </Text>
+                </View>
+                <Chip
+                    label={tempo ? 'On' : 'Off'}
+                    active={!!tempo}
+                    onPress={() => onChange(tempo ? undefined : { rampBars: suggestedRampBars(rate) })}
+                />
+            </View>
+
+            {tempo && (
+                <View className="mt-3">
+                    <Text className="text-gray-500 text-xs mb-2">
+                        Speed {rate > 1 ? 'up' : 'down'} over{rampSeconds ? ` (≈ ${rampSeconds.toFixed(0)}s)` : ''}
+                    </Text>
+                    <View className="flex-row flex-wrap">
+                        {BAR_OPTIONS.map(b => (
+                            <Chip key={b} small label={plural(b, 'bar')} active={tempo.rampBars === b}
+                                onPress={() => onChange({ ...tempo, rampBars: b })} />
+                        ))}
+                    </View>
+                    <Text className="text-gray-500 text-xs mb-2">Reach {Math.round(target)} BPM</Text>
+                    <View className="flex-row flex-wrap">
+                        {HOLD_OPTIONS.map(h => (
+                            <Chip key={h} small label={h === 0 ? 'As the mix starts' : `${plural(h, 'bar')} before`}
+                                active={(tempo.holdBars ?? 0) === h}
+                                onPress={() => onChange(h ? { ...tempo, holdBars: h } : { rampBars: tempo.rampBars })} />
+                        ))}
+                    </View>
+                    <Text className={`text-xs ${large ? 'text-yellow-400' : 'text-gray-500'}`}>
+                        Pitch {sign(semis)}{Math.abs(semis).toFixed(1)} semitones
+                        {fromCam && shiftedCam && fromCam.code !== shiftedCam.code ? ` · key ${fromCam.code} → ${shiftedCam.code}` : ''}
+                        {harmonic === false ? ' (clashes)' : harmonic ? ' (harmonic)' : ''}
+                        {large ? ' · large change, the pitch shift will be noticeable' : ''}
+                    </Text>
+                    {!engineAvailable && (
+                        <Text className="text-yellow-600 text-xs mt-1">
+                            Needs the audio engine: on YouTube playback the tempo stays as it is.
+                        </Text>
+                    )}
+                </View>
+            )}
+        </>
     );
 }

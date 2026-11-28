@@ -22,6 +22,7 @@ const {
     handleSetTransitions,
     handleSetTrackMeta,
     handleStartTransition,
+    handleSetTempo,
     handleSendMessage
 } = require('./controllers/roomController');
 
@@ -140,6 +141,7 @@ const setupSocket = (io) => {
         socket.on('set_transitions', (data) => handleSetTransitions(io, socket, data));
         socket.on('set_track_meta', (data) => handleSetTrackMeta(io, socket, data));
         socket.on('start_transition', (data) => handleStartTransition(io, socket, data));
+        socket.on('set_tempo', (data) => handleSetTempo(io, socket, data));
 
         // --- Chat ---
         socket.on('message', (data) => handleSendMessage(io, socket, data));

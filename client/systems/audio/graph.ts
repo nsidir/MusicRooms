@@ -18,7 +18,10 @@ import {
     ECHO_FEEDBACK, ECHO_MAX_DELAY_S, ECHO_SEND_LANE, EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ, EQ_MID_Q,
     FILTER_MAX_HZ, FILTER_MIN_HZ, FILTER_Q, echoDelay, echoSendGain, eqDb, filterCutoffs, volumeGain
 } from './params';
-import { applyEvents, CLICK_RAMP_S, ParamEvent, ParamLike, planHold, planLane, TimeBase, voiceEnvelope } from './schedule';
+import {
+    applyEvents, CLICK_RAMP_S, ParamEvent, ParamLike, planHold, planLane, planRate, sourcePosition, TimeBase, voiceEnvelope
+} from './schedule';
+import { Ramp, rampTimeToAdvance } from '../sync/tempo';
 
 export interface NodeLike {
     connect(destination: any, ...rest: any[]): unknown;
@@ -39,6 +42,8 @@ export interface BufferLike {
 }
 export interface SourceLike extends NodeLike {
     buffer: any;
+    /** Resampling rate (tempo ramps). Optional so minimal fakes can omit it. */
+    playbackRate?: ParamLike;
     start(when?: number, offset?: number): void;
     stop(when?: number): void;
 }
@@ -68,6 +73,18 @@ export interface Voice {
     fadeIn: number;
     /** Context time the source is scheduled to stop at (null = plays to the end). */
     stopAt: number | null;
+    /** Tempo ramp the source's playbackRate follows (context time), null = normal speed. */
+    tempo: Ramp | null;
+    /** Identity of the room ramp `tempo` came from (see schedule.tempoKey). */
+    tempoKey: string;
+}
+
+export interface StartOptions {
+    videoId: string;
+    uid?: string;
+    fadeIn: number;
+    tempo?: Ramp | null;
+    tempoKey?: string;
 }
 
 const set = (param: ParamLike, value: number, time: number) => applyEvents(param, [{ type: 'set', value, time }], time);
@@ -139,7 +156,15 @@ export class DeckGraph {
     position(ctxNow: number, latency: number): number | null {
         const v = this.voice;
         if (!v || ctxNow < v.when) return v ? v.offset : null;
-        return v.offset + Math.max(0, ctxNow - latency - v.when);
+        return sourcePosition(v.offset, v.when, ctxNow - latency, v.tempo);
+    }
+
+    /** Buffer position the voice is scheduled to be at at context time `ctxTime` (no latency). */
+    positionAt(ctxTime: number): number | null {
+        const v = this.voice;
+        if (!v) return null;
+        // Before its start, extrapolate back along normal speed (keeps drift checks continuous)
+        return ctxTime < v.when ? v.offset - (v.when - ctxTime) : sourcePosition(v.offset, v.when, ctxTime, v.tempo);
     }
 
     /** True when the voice has stopped (or will have by `ctxNow`) or ran off the end. */
@@ -147,7 +172,7 @@ export class DeckGraph {
         const v = this.voice;
         if (!v) return true;
         if (v.stopAt !== null && ctxNow >= v.stopAt) return true;
-        return ctxNow >= v.when + (v.buffer.duration - v.offset);
+        return ctxNow >= rampTimeToAdvance(v.tempo, v.when, v.buffer.duration - v.offset);
     }
 
     /**
@@ -155,7 +180,7 @@ export class DeckGraph {
      * any current voice (which fades out). `fadeIn` (s) ramps mid-track
      * starts in; scheduled starts (mix/gapless) use 0 and begin sample-exact.
      */
-    start(buffer: BufferLike, when: number, offset: number, opts: { videoId: string; uid?: string; fadeIn: number }) {
+    start(buffer: BufferLike, when: number, offset: number, opts: StartOptions) {
         const now = this.ctx.currentTime;
         this.release(now);
 
@@ -166,11 +191,27 @@ export class DeckGraph {
         gain.connect(this.highpass);
 
         applyEvents(gain.gain, voiceEnvelope(when, opts.fadeIn, null, now), now, opts.fadeIn > 0 ? 0 : 1);
+        const tempo = opts.tempo ?? null;
+        if (source.playbackRate) applyEvents(source.playbackRate, planRate(tempo, now), now, 1);
         source.start(when, Math.max(0, offset));
         this.voice = {
             source, gain, buffer, videoId: opts.videoId, uid: opts.uid,
-            when, offset, fadeIn: opts.fadeIn, stopAt: null
+            when, offset, fadeIn: opts.fadeIn, stopAt: null, tempo, tempoKey: opts.tempoKey ?? ''
         };
+    }
+
+    /**
+     * Give the playing voice a new tempo ramp without restarting it. Only valid
+     * for a ramp that hasn't started yet (the room only ever adds future ramps),
+     * so the voice's position so far is unchanged.
+     */
+    setTempo(tempo: Ramp | null, key: string) {
+        const v = this.voice;
+        if (!v) return;
+        const now = this.ctx.currentTime;
+        if (v.source.playbackRate) applyEvents(v.source.playbackRate, planRate(tempo, now), now);
+        v.tempo = tempo;
+        v.tempoKey = key;
     }
 
     /** Stop the voice at context time `at`, fading out so it reaches silence exactly then. */

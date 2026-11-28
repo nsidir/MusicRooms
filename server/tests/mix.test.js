@@ -206,3 +206,64 @@ test('a failing mutation does not block the next ones on that room', async () =>
     const updated = await rs.updateMixSettings(roomId, { mode: 'gapless' });
     assert.equal(updated.mixSettings.mode, 'gapless');
 });
+
+// --- Tempo ramps (beat-matching) ---
+
+test('set_tempo ramps the current track; pause / seek drop it; a mix carries it out', async () => {
+    const { roomId, io, dj, playing } = await setupRoom();
+    const { uid } = (await rs.getRoom(roomId)).currentVideo;
+    const at = Date.now() + 2000;
+    await ctl.handleSetTempo(io, dj, { roomId, uid, at, length: 20, rate: 100 / 90 });
+    const { tempo } = io.lastRoomState().currentVideo;
+    assert.equal(tempo.at, at);
+    assert.equal(tempo.length, 20);
+    assert.ok(Math.abs(tempo.rate - 100 / 90) < 1e-6);
+
+    // A second ramp on the same timeline is refused
+    const before = io.emitted.length;
+    await ctl.handleSetTempo(io, dj, { roomId, uid, at, length: 4, rate: 1.05 });
+    assert.equal(io.emitted.length, before);
+
+    // The mix keeps the outgoing track's ramp
+    await ctl.handleStartTransition(io, dj, { roomId, fromVideoId: playing, startAt: Date.now() + 1000, transition: resolved() });
+    const room = io.lastRoomState();
+    assert.equal(room.transition.from.tempo.length, 20);
+    assert.equal(room.currentVideo.tempo, undefined);
+
+    // Pause / seek start a normal-speed timeline
+    const fresh = await setupRoom();
+    const freshUid = (await rs.getRoom(fresh.roomId)).currentVideo.uid;
+    await ctl.handleSetTempo(fresh.io, fresh.dj, { roomId: fresh.roomId, uid: freshUid, at: Date.now() + 1000, length: 8, rate: 1.04 });
+    await ctl.handleSeekVideo(fresh.io, fresh.dj, { roomId: fresh.roomId, position: 30 });
+    assert.equal(fresh.io.lastRoomState().currentVideo.tempo, undefined);
+    await ctl.handleSetTempo(fresh.io, fresh.dj, { roomId: fresh.roomId, uid: freshUid, at: Date.now() + 1000, length: 8, rate: 1.04 });
+    await ctl.handlePauseVideo(fresh.io, fresh.dj, { roomId: fresh.roomId, position: 35 });
+    assert.equal(fresh.io.lastRoomState().currentVideo.tempo, undefined);
+});
+
+test('set_tempo is validated: DJ only, current uid, ±16%, scheduling window', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    const { uid } = (await rs.getRoom(roomId)).currentVideo;
+    const before = io.emitted.length;
+    await ctl.handleSetTempo(io, fakeSocket('other'), { roomId, uid, at: Date.now() + 1000, length: 8, rate: 1.05 });
+    await ctl.handleSetTempo(io, dj, { roomId, uid: 'nope', at: Date.now() + 1000, length: 8, rate: 1.05 });
+    await ctl.handleSetTempo(io, dj, { roomId, uid, at: Date.now() + 1000, length: 8, rate: 1.3 });
+    await ctl.handleSetTempo(io, dj, { roomId, uid, at: Date.now() + 1000, length: -1, rate: 1.05 });
+    await ctl.handleSetTempo(io, dj, { roomId, uid, at: Date.now() + 1000, length: 8, rate: 'fast' });
+    assert.equal(io.emitted.length, before);
+
+    const t0 = Date.now();
+    await ctl.handleSetTempo(io, dj, { roomId, uid, at: t0 + 600_000, length: 999, rate: 0.9 });
+    const { tempo } = io.lastRoomState().currentVideo;
+    assert.ok(tempo.at >= t0 + 400 && tempo.at <= Date.now() + 6000);
+    assert.equal(tempo.length, 120);
+});
+
+test('stored transitions keep their tempo match settings', () => {
+    const spec = mix.sanitizeTransition({
+        preset: 'blend', automation: AUTOMATION, bars: 8, outroTrim: 0, introSkip: 0, tempo: { rampBars: 16, holdBars: 2 }
+    });
+    assert.deepEqual(spec.tempo, { rampBars: 16, holdBars: 2 });
+    assert.deepEqual(mix.sanitizeTransition({ preset: 'blend', automation: AUTOMATION, tempo: { rampBars: 16, holdBars: 0 } }).tempo, { rampBars: 16 });
+    assert.equal(mix.sanitizeTransition({ preset: 'blend', automation: AUTOMATION, tempo: { rampBars: 3 } }).tempo, undefined);
+});

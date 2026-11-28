@@ -1,5 +1,6 @@
 import { clock } from './Clock';
 import type { TrackAnalysis } from '../mix/types';
+import { TempoRamp, timelinePosition, timelineRate } from './tempo';
 
 export interface RoomVideoState {
     videoId: string;
@@ -12,6 +13,8 @@ export interface RoomVideoState {
     bpm?: number | null;
     key?: string | null;
     analysis?: TrackAnalysis | null;
+    /** Beat-matching tempo ramp ahead of a mix (see tempo.ts); absent = normal speed. */
+    tempo?: TempoRamp | null;
 }
 
 export class SyncManager {
@@ -20,13 +23,14 @@ export class SyncManager {
 
     /** Where the playhead should be right now, in seconds. */
     public static getExpectedTime(videoState: RoomVideoState): number {
-        if (videoState.paused) {
-            return Math.max(0, videoState.position);
-        }
         // startedAt can be in the future for a scheduled mix transition:
-        // hold at the cue point until then.
-        const elapsed = Math.max(0, (clock.now() - videoState.startedAt) / 1000);
-        return Math.max(0, videoState.position + elapsed);
+        // hold at the cue point until then. A tempo ramp speeds the clock up.
+        return timelinePosition(videoState, clock.now());
+    }
+
+    /** Playback rate the room expects right now (1 unless a tempo ramp is on). */
+    public static getRate(videoState: RoomVideoState): number {
+        return timelineRate(videoState, clock.now());
     }
 
     /** True while a scheduled start (mix transition) hasn't arrived yet. */

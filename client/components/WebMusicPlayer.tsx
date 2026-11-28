@@ -16,7 +16,7 @@ interface Props {
     onReady: () => void;
     onChangeState: (state: string) => void;
     onPlayerError: (reason: string) => void;
-    playerRef: any; // parent-facing facade: seekTo / getCurrentTime / getDuration / playVideo / pauseVideo
+    playerRef: any; // parent-facing facade: seekTo / getCurrentTime / getDuration / playVideo / pauseVideo / setPlaybackRate
     width: number;
     height: number;
 }
@@ -91,6 +91,18 @@ export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, a
             },
             pauseVideo: () => {
                 try { internalPlayerRef.current?.pauseVideo?.(); } catch (e) { }
+            },
+            // Closest rate YouTube offers (it rounds unsupported ones itself, towards 1)
+            setPlaybackRate: (rate: number) => {
+                try {
+                    const p = internalPlayerRef.current;
+                    if (!p?.setPlaybackRate) return;
+                    const rates: number[] = p.getAvailablePlaybackRates?.() ?? [];
+                    const target = rates.length
+                        ? rates.reduce((best, r) => (Math.abs(r - rate) < Math.abs(best - rate) ? r : best), rates[0])
+                        : rate;
+                    if (p.getPlaybackRate?.() !== target) p.setPlaybackRate(target);
+                } catch (e) { }
             }
         };
         return () => { playerRef.current = null; };

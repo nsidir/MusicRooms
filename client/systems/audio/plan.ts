@@ -6,6 +6,7 @@
 import type { Automation } from '../mix/automation';
 import type { RoomTransition } from '../mix/types';
 import type { RoomVideoState } from '../sync/SyncManager';
+import { TempoRamp, timelinePosition, timelineRate } from '../sync/tempo';
 
 export interface DeckBlend {
     /** Which side of the automation this deck plays. */
@@ -13,7 +14,7 @@ export interface DeckBlend {
     startAt: number; // server ms
     length: number;  // s
     automation: Automation;
-    /** Outgoing track tempo (echo timing). */
+    /** Outgoing track tempo as heard during the blend, tempo ramp included (echo timing). */
     bpm: number | null;
 }
 
@@ -24,6 +25,8 @@ export interface DeckPlan {
     position: number;
     startedAt: number;
     paused: boolean;
+    /** Beat-matching tempo ramp on this timeline (null = normal speed). */
+    tempo: TempoRamp | null;
     role: 'current' | 'outgoing';
     /** Server ms at which this deck stops (outgoing deck: end of the blend). */
     stopAt: number | null;
@@ -43,6 +46,12 @@ export const activeTransition = (
 
 const bpmOf = (v: RoomVideoState): number | null => v.bpm || v.analysis?.bpm || null;
 
+/** Tempo of the outgoing track when the blend starts (its ramp has usually finished by then). */
+const blendBpm = (t: RoomTransition): number | null => {
+    const bpm = bpmOf(t.from);
+    return bpm ? bpm * timelineRate(t.from, t.startAt) : null;
+};
+
 /** Plans for deck 0 and deck 1 (null = deck silent). */
 export const planDecks = (
     currentVideo: RoomVideoState | null,
@@ -60,7 +69,7 @@ export const planDecks = (
         startAt: t.startAt,
         length: Math.max(0, t.spec.length || 0),
         automation: t.spec.automation,
-        bpm: bpmOf(t.from)
+        bpm: blendBpm(t)
     };
 
     plans[cur] = {
@@ -69,6 +78,7 @@ export const planDecks = (
         position: currentVideo.position,
         startedAt: currentVideo.startedAt,
         paused: currentVideo.paused,
+        tempo: currentVideo.tempo ?? null,
         role: 'current',
         stopAt: null,
         blend: blend('in')
@@ -81,6 +91,7 @@ export const planDecks = (
             position: t.from.position,
             startedAt: t.from.startedAt,
             paused: t.from.paused,
+            tempo: t.from.tempo ?? null,
             role: 'outgoing',
             stopAt: t.endsAt,
             blend: blend('out')
@@ -90,10 +101,10 @@ export const planDecks = (
 };
 
 /** Expected buffer position of a plan at server time `now` (same rule as SyncManager). */
-export const expectedPosition = (plan: Pick<DeckPlan, 'position' | 'startedAt' | 'paused'>, now: number): number => {
-    if (plan.paused) return Math.max(0, plan.position);
-    return Math.max(0, plan.position + Math.max(0, (now - plan.startedAt) / 1000));
-};
+export const expectedPosition = (
+    plan: Pick<DeckPlan, 'position' | 'startedAt' | 'paused'> & { tempo?: TempoRamp | null },
+    now: number
+): number => timelinePosition(plan, now);
 
 /** Identity of a deck's automation: re-applied only when this changes. */
 export const automationKey = (plan: DeckPlan | null): string => {

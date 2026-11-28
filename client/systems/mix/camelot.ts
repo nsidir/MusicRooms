@@ -74,3 +74,12 @@ export const keysCompatible = (a: string | null | undefined, b: string | null | 
     const diff = Math.abs(ka.number - kb.number);
     return diff === 1 || diff === 11; // neighbours on the wheel (12 ↔ 1 wraps)
 };
+
+/** Key `semitones` up (negative = down), same mode. Each semitone is 7 steps round the wheel. */
+export const shiftKey = (key: string | null | undefined, semitones: number): string | null => {
+    const k = toCamelot(key);
+    if (!k) return key ?? null;
+    if (!semitones) return k.code;
+    const n = ((((k.number - 1 + 7 * Math.round(semitones)) % 12) + 12) % 12) + 1;
+    return `${n}${k.letter}`;
+};

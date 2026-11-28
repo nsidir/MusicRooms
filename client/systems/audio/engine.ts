@@ -12,7 +12,8 @@ import type { RoomVideoState } from '../sync/SyncManager';
 import { BufferLike, CtxLike, DeckGraph, GainLike } from './graph';
 import { automationKey, DeckPlan, expectedPosition, planDecks } from './plan';
 import {
-    applyEvents, CLICK_RAMP_S, HANDOVER_FADE_S, makeTimeBase, outputLatencyOf, planHold, startPoint, timelineConstant, TimeBase
+    applyEvents, CLICK_RAMP_S, HANDOVER_FADE_S, makeTimeBase, outputLatencyOf, planHold,
+    rampToContext, startPoint, TimeBase, tempoKey
 } from './schedule';
 
 export interface RoomInput {
@@ -246,7 +247,7 @@ export class RoomAudioEngine {
             return;
         }
 
-        const sp = startPoint(plan.position, plan.startedAt, base, base.ctxNow + START_LEAD_S);
+        const sp = startPoint(plan.position, plan.startedAt, base, base.ctxNow + START_LEAD_S, plan.tempo);
         const stopCtx = plan.stopAt !== null ? base.toCtx(plan.stopAt) : null;
         if (sp.offset >= buffer.duration - 0.005 || (stopCtx !== null && stopCtx <= sp.when)) {
             // Nothing left to play
@@ -255,10 +256,15 @@ export class RoomAudioEngine {
         }
 
         const v = deck.voice;
+        const tKey = tempoKey(plan.tempo);
         const same = !!v && v.videoId === plan.videoId && v.uid === plan.uid && !deck.voiceEnded(base.ctxNow);
         if (same && v) {
-            const drift = timelineConstant(v.offset, v.when) - timelineConstant(sp.offset, sp.when);
-            if (!checkDrift || Math.abs(drift) <= DRIFT_TOLERANCE_S) {
+            // A tempo ramp was added (ahead of a mix): bend the playing source, then make sure it lines up
+            const retimed = v.tempoKey !== tKey;
+            if (retimed) deck.setTempo(rampToContext(plan.tempo, base), tKey);
+            // Compare where the source will be with where the room will be, at the next schedulable moment
+            const drift = (deck.positionAt(sp.when) ?? 0) - sp.offset;
+            if (!(checkDrift || retimed) || Math.abs(drift) <= DRIFT_TOLERANCE_S) {
                 if (stopCtx !== null) deck.scheduleStop(stopCtx);
                 return;
             }
@@ -269,7 +275,9 @@ export class RoomAudioEngine {
         // joining mid-track fades in (longer when taking over from YouTube).
         const scheduled = plan.startedAt > base.serverNow && sp.offset === plan.position;
         const fadeIn = scheduled ? 0 : handover ? HANDOVER_FADE_S : CLICK_RAMP_S;
-        deck.start(buffer, sp.when, sp.offset, { videoId: plan.videoId, uid: plan.uid, fadeIn });
+        deck.start(buffer, sp.when, sp.offset, {
+            videoId: plan.videoId, uid: plan.uid, fadeIn, tempo: rampToContext(plan.tempo, base), tempoKey: tKey
+        });
         if (stopCtx !== null) deck.scheduleStop(stopCtx);
     }
 

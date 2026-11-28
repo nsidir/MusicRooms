@@ -7,6 +7,7 @@ const {
     sanitizeMixSettings,
     sanitizeTransition,
     sanitizeResolvedTransition,
+    sanitizeTempoRamp,
     sanitizeBpm,
     sanitizeKey,
     clampStartAt,
@@ -26,9 +27,11 @@ const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
  *     uid: string,        // queue item id the track came from
  *     deck: 0 | 1,        // which client-side player deck plays it (see mixService)
  *     bpm, key,           // optional DJ metadata carried over from the queue item
- *     analysis            // optional audio analysis summary (see analysisService)
+ *     analysis,           // optional audio analysis summary (see analysisService)
+ *     tempo?              // optional beat-matching tempo ramp { at, length, rate } (see mixService)
  *   }
  * Expected playhead = paused ? position : position + (serverNow - startedAt) / 1000
+ * (plus what a tempo ramp adds — see client/systems/sync/tempo.ts)
  * (startedAt may lie slightly in the future when a mix transition is scheduled.)
  *
  * Queue items: { uid, videoId, title, bpm?, key?, analysis?, transition? }
@@ -481,12 +484,15 @@ const playVideoUnlocked = async (roomId, videoId, meta) => {
     return { room };
 };
 
+// A new timeline (pause / resume / seek) plays at normal speed again
+const withoutTempo = ({ tempo, ...video }) => video;
+
 const pauseVideoUnlocked = async (roomId, position) => {
     const room = await getRoom(roomId);
     if (!room || !room.currentVideo) return null;
 
     room.currentVideo = {
-        ...room.currentVideo,
+        ...withoutTempo(room.currentVideo),
         position: typeof position === 'number' ? position : room.currentVideo.position,
         startedAt: Date.now(),
         paused: true
@@ -504,7 +510,7 @@ const resumeVideoUnlocked = async (roomId, position) => {
     if (!room || !room.currentVideo) return null;
 
     room.currentVideo = {
-        ...room.currentVideo,
+        ...withoutTempo(room.currentVideo),
         position: typeof position === 'number' ? position : room.currentVideo.position,
         startedAt: Date.now(),
         paused: false
@@ -520,7 +526,7 @@ const seekVideoUnlocked = async (roomId, position) => {
     if (!room || !room.currentVideo || typeof position !== 'number') return null;
 
     room.currentVideo = {
-        ...room.currentVideo,
+        ...withoutTempo(room.currentVideo),
         position: Math.max(0, position),
         startedAt: Date.now()
     };
@@ -721,6 +727,26 @@ const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transitio
     return room;
 };
 
+/**
+ * Ramp the current track's tempo ahead of a beat-matched mix ({ uid, at, length, rate }).
+ * Only on a playing track with no ramp yet and no blend running, and never
+ * before the track's own start, so the timeline stays continuous.
+ */
+const setTempoUnlocked = async (roomId, { uid, ...request }) => {
+    const room = await getRoom(roomId);
+    const cur = room?.currentVideo;
+    if (!cur || cur.paused || !uid || cur.uid !== uid) return null;
+    if (cur.tempo || room.transition) return null;
+
+    const tempo = sanitizeTempoRamp(request);
+    if (!tempo) return null;
+    tempo.at = Math.max(tempo.at, cur.startedAt);
+    room.currentVideo = { ...cur, tempo };
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
 // --- Locked entry points (see withRoomLock) ---
 // Network lookups (YouTube titles / playlists) run before taking the lock so a
 // slow response never holds up other changes to the room.
@@ -742,6 +768,7 @@ const setTransitions = locked(setTransitionsUnlocked);
 const setTrackMeta = locked(setTrackMetaUnlocked);
 const applyAnalysis = locked(applyAnalysisUnlocked);
 const startTransition = locked(startTransitionUnlocked);
+const setTempo = locked(setTempoUnlocked);
 
 const playVideo = async (roomId, videoId) => {
     const meta = await fetchVideoMeta(videoId);
@@ -781,6 +808,7 @@ module.exports = {
     setTransitions,
     setTrackMeta,
     startTransition,
+    setTempo,
     applyAnalysis,
     pendingAnalysis
 };

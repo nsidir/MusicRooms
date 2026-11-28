@@ -85,6 +85,15 @@ transition: {
 
 Pausing, seeking, skipping, or playing a new track mid-blend cancels it.
 
+#### Beat-matching (tempo ramps)
+
+A transition can **match tempo**: before the blend, the outgoing track speeds up or slows down to the incoming track's BPM (half/double time when that's closer, up to ±16%), so the two play beat-for-beat while they overlap. In the editor's *Tempo* section you choose how long the ramp takes (1–16 bars of the outgoing track) and when the target tempo is reached (as the mix starts, or 1–4 bars before). Automix turns it on whenever both BPMs are known and within 12%. Without a known BPM for both tracks there's nothing to match.
+
+- **Timeline.** The ramp lives on the playing track as `currentVideo.tempo = { at, length, rate }`: normal speed until `at` (server ms), linear to `rate` over `length` s, then held. Every client derives the playhead from the same closed form (`client/systems/sync/tempo.ts`), so a ramping track stays in sync like any other. A mix copies it into `transition.from`; pause, resume and seek drop it.
+- **Scheduling.** The DJ client lays out the end of the track (`planMixOut`): the blend ends at the mix-out cue, starts on a bar line, and covers `length × rate` of the outgoing audio; the ramp ends `hold` before it. ~2 s before the ramp it sends `set_tempo` (DJ only, current track, no ramp yet, clamped to 0.4–6 s ahead), then times `start_transition` against the ramped clock. If the DJ scrubs late, the ramp is squeezed into what's left, or skipped.
+- **Playback.** The audio engine drives each source's `playbackRate` AudioParam with the same ramp: sample-accurate and identical on every client. It is a resampling rate, so **pitch follows tempo** like a turntable (+11% ≈ +1.8 semitones); the editor shows the pitch shift and the key as heard, and Automix judges harmonic compatibility on that shifted key.
+- **YouTube fallback.** YouTube embeds only offer coarse playback rates and can't ramp, so ramps are only scheduled while the DJ's engine plays the track. Muted YouTube decks (and listeners without the engine) follow the room's rate in 0.05 steps, with the usual drift correction.
+
 #### Audio engine (web)
 
 YouTube's IFrame players don't expose their audio, so while **DJ Mix is on** (a transition mode, or honored custom transitions in the queue) and the server reports `audioAvailable`, the web client plays the room through a Web Audio engine (`client/systems/audio/`) fed by `GET /api/audio/:videoId`. With DJ Mix off, playback is the plain YouTube embeds. Toggling it mid-track cross-fades between the YouTube audio and the engine (~150 ms) at the room's playhead.
@@ -118,7 +127,7 @@ Without `ANALYSIS_SERVICE_URL` the server skips all of this (`/api/audio` answer
 | Standard | Next track starts when the current one ends (default) |
 | Gapless | Next track is preloaded and switched in with no pause — from the last audible moment of one track straight into the first of the next |
 | Crossfade | Equal-power fade over N seconds |
-| Automix | Per pair: long 8-bar blend when tempo is within 6 % and keys are harmonic, short 2-bar fade on a clash, 4-bar fade otherwise; mixes out on a bar line and in on a beat |
+| Automix | Per pair: beat-matches tempos within 12 % (a tempo ramp before the blend), then a long 8-bar blend when the keys (as heard after the ramp) are harmonic, a short 2-bar fade on a key clash or a tempo gap over 12 %, a 4-bar fade otherwise; mixes out on a bar line and in on a beat |
 
 With **Custom transitions** on, a transition set on a queued track overrides the mode for that handoff.
 

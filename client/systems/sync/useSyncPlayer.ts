@@ -29,6 +29,8 @@ export interface SyncOptions {
 // After a scheduled (mixed-in) start the DJ's deck follows the room clock for
 // a few seconds instead of driving it — it is still spinning up.
 const SCHEDULED_GUARD_MS = 3000;
+// YouTube playback rates are coarse; follow tempo ramps in steps of this
+const RATE_STEP = 0.05;
 
 /**
  * Keeps a YouTube player in lock-step with the room's video state.
@@ -73,6 +75,9 @@ export const useSyncPlayer = (
         followerOnlyRef.current = followerOnly;
     });
 
+    // Playback rate last asked of the player (tempo ramps; see followRate)
+    const rateRef = useRef(1);
+
     // Set when a player instance becomes ready; the DJ holds off broadcasting
     // seeks right after (their player is still aligning, not being scrubbed).
     const readyAtRef = useRef(0);
@@ -116,6 +121,13 @@ export const useSyncPlayer = (
 
             try {
                 if (isFollowing()) {
+                    // A tempo ramp: run the player at (about) the room's rate so it
+                    // doesn't keep drifting. Quantised so YouTube is asked rarely.
+                    const rate = Math.round(SyncManager.getRate(state) / RATE_STEP) * RATE_STEP;
+                    if (Math.abs(rate - rateRef.current) > 1e-6 && playerRef.current.setPlaybackRate) {
+                        playerRef.current.setPlaybackRate(rate);
+                        rateRef.current = rate;
+                    }
                     const currentTime = await playerRef.current.getCurrentTime();
                     const drift = SyncManager.getDrift(state, currentTime);
                     if (Math.abs(drift) > SyncManager.TOLERANCE) {
