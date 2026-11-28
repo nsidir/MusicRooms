@@ -1,0 +1,61 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('http');
+const path = require('path');
+const { root } = require('./helpers');
+
+// Slow user store: auth takes a while, like a loaded PostgreSQL
+const AUTH_DELAY_MS = 300;
+const userService = require.resolve(path.join(root, 'services/userService'));
+require.cache[userService] = {
+    id: userService, filename: userService, loaded: true,
+    exports: {
+        getUser: async () => null,
+        createGuest: async (username) => {
+            await new Promise(r => setTimeout(r, AUTH_DELAY_MS));
+            return { userId: `u-${username}`, username, token: 't' };
+        },
+        updateUserSocket: async () => {}
+    }
+};
+
+const { Server } = require('socket.io');
+const { setupSocket } = require(path.join(root, 'socket'));
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// socket.io-client buffers emits until the server acknowledges the namespace
+// CONNECT, then flushes them at once; this speaks the wire protocol to do the same.
+const connectAndJoin = (port, roomId) => new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/socket.io/?EIO=4&transport=websocket`);
+    const packets = [];
+    ws.onerror = reject;
+    ws.onmessage = ({ data }) => {
+        packets.push(data);
+        if (data.startsWith('0')) ws.send('40{"username":"Early"}'); // engine open → CONNECT
+        else if (data.startsWith('40')) ws.send(`42["join_room",{"roomId":"${roomId}"}]`);
+        else if (data === '2') ws.send('3'); // ping
+        if (data.startsWith('40') || data.startsWith('44')) resolve({ ws, packets });
+    };
+});
+
+test('join_room emitted right after connecting is handled even when auth is slow', async () => {
+    const httpServer = http.createServer();
+    const io = new Server(httpServer);
+    setupSocket(io);
+    await new Promise(r => httpServer.listen(0, '127.0.0.1', r));
+    const { port } = httpServer.address();
+
+    try {
+        const { ws, packets } = await connectAndJoin(port, 'early-room');
+        await sleep(AUTH_DELAY_MS + 300);
+
+        const members = io.sockets.adapter.rooms.get('early-room');
+        assert.ok(members && members.size === 1, `socket should be in the room; packets: ${packets.join(' | ')}`);
+        assert.ok(packets.some(p => p.startsWith('42["auth_success"')), 'auth_success is sent');
+        ws.close();
+    } finally {
+        io.close();
+        httpServer.close();
+    }
+});

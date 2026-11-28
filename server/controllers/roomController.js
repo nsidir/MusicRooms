@@ -13,8 +13,16 @@ const {
     addToQueue,
     addPlaylistToQueue,
     removeFromQueue,
-    playNext
+    playNext,
+    updateMixSettings,
+    setTransitions,
+    setTrackMeta,
+    startTransition,
+    setTempo,
+    applyAnalysis,
+    pendingAnalysis
 } = require('../services/roomService');
+const analysisService = require('../services/analysisService');
 
 // Reconcile the persisted room with the sockets actually connected to it.
 // `excludeSocketId` lets us drop a socket that is mid-disconnect (still listed
@@ -33,8 +41,32 @@ const broadcastRoomList = async (io) => {
     io.emit('room_list_update', rooms);
 };
 
-const systemMessage = (io, roomId, text) => {
+// Every room_state broadcast says whether the server can deliver track audio
+// (GET /api/audio/:videoId), i.e. whether clients may use the Web Audio engine.
+// Added at emit time only; the room stored in Redis is unchanged.
+const emitRoomState = (io, roomId, room) => {
+    io.to(roomId).emit('room_state', room && { ...room, audioAvailable: analysisService.isEnabled() });
+};
+
+const systemMessage =(io, roomId, text) => {
     io.to(roomId).emit('message', { system: true, text, timestamp: Date.now() });
+};
+
+// Kick off audio analysis (BPM, key, silence bounds, waveform) for the
+// current track and the next few queued ones. Runs in the background; each
+// result is attached to the room and broadcast as it lands.
+const analyzeUpcoming = async (io, roomId) => {
+    if (!analysisService.isEnabled()) return;
+    const room = await getRoom(roomId);
+    for (const videoId of pendingAnalysis(room)) {
+        analysisService.analyzeVideo(videoId)
+            .then(async (result) => {
+                if (!result) return;
+                const updated = await applyAnalysis(roomId, videoId, analysisService.summarize(result));
+                if (updated) emitRoomState(io, roomId, updated);
+            })
+            .catch(err => console.error('[Analysis] apply failed:', err));
+    }
 };
 
 // --- Registry ---
@@ -83,8 +115,9 @@ const handleJoinRoom = async (io, socket, { roomId }) => {
     console.log(`[Controller] ${username} (${socket.userId}) joined room ${roomId}`);
 
     systemMessage(io, roomId, `${username} joined the room`);
-    io.to(roomId).emit('room_state', room);
+    emitRoomState(io, roomId, room);
     await broadcastRoomList(io);
+    analyzeUpcoming(io, roomId);
 };
 
 const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
@@ -93,7 +126,7 @@ const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
 
     const username = socket.user?.username || 'A user';
     systemMessage(io, roomId, `${username} left the room`);
-    io.to(roomId).emit('room_state', room);
+    emitRoomState(io, roomId, room);
     await broadcastRoomList(io);
 };
 
@@ -125,7 +158,7 @@ const handleRequestDj = async (io, socket, { roomId }) => {
     } else if (!room.djId) {
         // Seat empty: auto-approve
         const newRoom = await setDj(roomId, socket.userId);
-        io.to(roomId).emit('room_state', newRoom);
+        emitRoomState(io, roomId, newRoom);
         systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now the DJ`);
     }
 };
@@ -143,7 +176,7 @@ const handleApproveDj = async (io, socket, { roomId, targetUserId, targetSocketI
     const newRoom = await setDj(roomId, targetId);
     const targetName = newRoom.usernames?.[targetId] || 'A user';
 
-    io.to(roomId).emit('room_state', newRoom);
+    emitRoomState(io, roomId, newRoom);
     systemMessage(io, roomId, `${targetName} is now the DJ`);
 };
 
@@ -176,45 +209,54 @@ const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
         return;
     }
 
-    io.to(roomId).emit('room_state', result.room);
+    emitRoomState(io, roomId, result.room);
     systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`);
+    analyzeUpcoming(io, roomId);
 };
 
 const handlePauseVideo = async (io, socket, { roomId, position }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await pauseVideo(roomId, position);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) emitRoomState(io, roomId, room);
 };
 
 const handleResumeVideo = async (io, socket, { roomId, position }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await resumeVideo(roomId, position);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) emitRoomState(io, roomId, room);
 };
 
 const handleSeekVideo = async (io, socket, { roomId, position }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await seekVideo(roomId, position);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) emitRoomState(io, roomId, room);
 };
 
-const handleVideoEnded = async (io, socket, { roomId }) => {
+const handleVideoEnded = async (io, socket, { roomId, videoId }) => {
     if (!await requireDj(roomId, socket.userId)) return;
+
+    // A stale "ended" (e.g. from the outgoing deck of a mix) must not skip the
+    // track that is now playing. Older clients send no videoId.
+    if (videoId) {
+        const room = await getRoom(roomId);
+        if (room?.currentVideo && room.currentVideo.videoId !== videoId) return;
+    }
 
     const room = await playNext(roomId);
     if (room) {
-        io.to(roomId).emit('room_state', room);
+        emitRoomState(io, roomId, room);
         if (room.currentVideo) {
             systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
         }
+        analyzeUpcoming(io, roomId);
     }
 };
 
 const handlePlayNext = async (io, socket, { roomId }) => {
-    // Skip: same as video_ended but explicit
+    // Skip: same as video_ended but explicit (no stale-videoId check)
     await handleVideoEnded(io, socket, { roomId });
 };
 
@@ -230,7 +272,7 @@ const handleVideoError = async (io, socket, { roomId, videoId }) => {
     const next = await playNext(roomId);
     if (!next) return;
 
-    io.to(roomId).emit('room_state', next);
+    emitRoomState(io, roomId, next);
     systemMessage(io, roomId, `Skipped "${skippedTitle}" — YouTube won't play it in embedded players.`);
     if (next.currentVideo) {
         systemMessage(io, roomId, `Now playing: ${next.currentVideo.title}`);
@@ -255,9 +297,10 @@ const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
         return;
     }
 
-    io.to(roomId).emit('room_state', result.room);
+    emitRoomState(io, roomId, result.room);
     const added = result.room.queue[result.room.queue.length - 1];
     systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued: ${added.title}`);
+    analyzeUpcoming(io, roomId);
 };
 
 const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
@@ -277,18 +320,65 @@ const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
         room = await playNext(roomId) || room;
     }
 
-    io.to(roomId).emit('room_state', room);
+    emitRoomState(io, roomId, room);
     systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued ${result.added} tracks from a playlist`);
     if (room.currentVideo && !result.room.currentVideo) {
         systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
     }
+    analyzeUpcoming(io, roomId);
 };
 
 const handleRemoveFromQueue = async (io, socket, { roomId, index }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await removeFromQueue(roomId, index);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) {
+        emitRoomState(io, roomId, room);
+        analyzeUpcoming(io, roomId);
+    }
+};
+
+// --- DJ mix (DJ only) ---
+
+const handleUpdateMixSettings = async (io, socket, { roomId, settings }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await updateMixSettings(roomId, settings);
+    if (room) emitRoomState(io, roomId, room);
+};
+
+const handleSetTransitions = async (io, socket, { roomId, transitions }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await setTransitions(roomId, transitions);
+    if (room) emitRoomState(io, roomId, room);
+};
+
+const handleSetTrackMeta = async (io, socket, { roomId, uid, bpm, key }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await setTrackMeta(roomId, uid, { bpm, key });
+    if (room) emitRoomState(io, roomId, room);
+};
+
+// The DJ's client decides *when* to mix (it knows the track duration); the
+// server validates, schedules it on the shared clock and broadcasts.
+const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt, transition }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await startTransition(roomId, { fromVideoId, startAt, transition });
+    if (!room) return;
+
+    emitRoomState(io, roomId, room);
+    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`);
+    analyzeUpcoming(io, roomId);
+};
+
+const handleSetTempo = async (io, socket, { roomId, uid, at, length, rate } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await setTempo(roomId, { uid, at, length, rate });
+    if (room) emitRoomState(io, roomId, room);
 };
 
 // --- Chat ---
@@ -323,5 +413,10 @@ module.exports = {
     handleAddToQueue,
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
+    handleUpdateMixSettings,
+    handleSetTransitions,
+    handleSetTrackMeta,
+    handleStartTransition,
+    handleSetTempo,
     handleSendMessage
 };

@@ -7,3 +7,6 @@ dist/
 
 # Retired GCP Terraform: keep any leftover local state / tfvars out of git
 terraform/
+
+# Claude Code local state (agent worktrees, session settings, scratch tests)
+.claude/

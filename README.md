@@ -14,6 +14,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip and remove. When a track ends, the next one auto-plays for everyone.
+- **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices.
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
@@ -64,6 +65,72 @@ Audio/video is never streamed between users — every client runs its own YouTub
 
 Every playback command is validated server-side — only the current DJ's socket can control the room.
 
+### How DJ mixing works
+
+Every client renders **two player decks** stacked in the same frame. Each track carries a `deck` index (0/1); a transition puts the incoming track on the *other* deck:
+
+```js
+transition: {
+  from,       // the outgoing track's video state (its timeline keeps running)
+  toUid,      // the incoming track (now `currentVideo`, on the other deck)
+  startAt,    // server time (ms) the blend begins
+  endsAt,     // server time (ms) the blend ends
+  spec        // { preset, curve, length (s), introSkip (s) }
+}
+```
+
+1. **Scheduling.** Only the DJ's player knows the track's duration, so the DJ client watches the current deck and, ~2 s before the mix point, sends `start_transition` with the desired `startAt`. The server validates it (DJ only, correct track, nothing already blending), clamps `startAt` to 0.4–6 s ahead, and broadcasts.
+2. **Blending.** Each client ramps both decks' volume from the transition's gain curves against the shared clock, so everyone hears the same blend. The incoming deck is held at its cue point until `startAt`.
+3. **Preloading.** When transitions are enabled, the idle deck silently loads the next queued track and parks on it, so gapless and mixed starts are instant.
+
+Pausing, seeking, skipping, or playing a new track mid-blend cancels it.
+
+#### Beat-matching (tempo ramps)
+
+A transition can **match tempo**: before the blend, the outgoing track speeds up or slows down to the incoming track's BPM (half/double time when that's closer, up to ±16%), so the two play beat-for-beat while they overlap. In the editor's *Tempo* section you choose how long the ramp takes (1–16 bars of the outgoing track) and when the target tempo is reached (as the mix starts, or 1–4 bars before). Automix turns it on whenever both BPMs are known and within 12%. Without a known BPM for both tracks there's nothing to match.
+
+- **Timeline.** The ramp lives on the playing track as `currentVideo.tempo = { at, length, rate }`: normal speed until `at` (server ms), linear to `rate` over `length` s, then held. Every client derives the playhead from the same closed form (`client/systems/sync/tempo.ts`), so a ramping track stays in sync like any other. A mix copies it into `transition.from`; pause, resume and seek drop it.
+- **Scheduling.** The DJ client lays out the end of the track (`planMixOut`): the blend ends at the mix-out cue, starts on a bar line, and covers `length × rate` of the outgoing audio; the ramp ends `hold` before it. ~2 s before the ramp it sends `set_tempo` (DJ only, current track, no ramp yet, clamped to 0.4–6 s ahead), then times `start_transition` against the ramped clock. If the DJ scrubs late, the ramp is squeezed into what's left, or skipped.
+- **Playback.** The audio engine drives each source's `playbackRate` AudioParam with the same ramp: sample-accurate and identical on every client. It is a resampling rate, so **pitch follows tempo** like a turntable (+11% ≈ +1.8 semitones); the editor shows the pitch shift and the key as heard, and Automix judges harmonic compatibility on that shifted key.
+- **YouTube fallback.** YouTube embeds only offer coarse playback rates and can't ramp, so ramps are only scheduled while the DJ's engine plays the track. Muted YouTube decks (and listeners without the engine) follow the room's rate in 0.05 steps, with the usual drift correction.
+
+#### Audio engine (web)
+
+YouTube's IFrame players don't expose their audio, so while **DJ Mix is on** (a transition mode, or honored custom transitions in the queue) and the server reports `audioAvailable`, the web client plays the room through a Web Audio engine (`client/systems/audio/`) fed by `GET /api/audio/:videoId`. With DJ Mix off, playback is the plain YouTube embeds. Toggling it mid-track cross-fades between the YouTube audio and the engine (~150 ms) at the room's playhead.
+
+- Each deck is `source → highpass → lowpass → low/mid/high EQ → gain`, plus an echo send for *Echo out*. A transition's volume, EQ and filter lanes are sampled onto the AudioParams against the shared clock, so the blend is identical on every client; gapless starts are sample-accurate.
+- The engine follows the room exactly like the YouTube followers (scheduled starts, the outgoing deck playing until `endsAt`, a drift check every 2 s with 60 ms tolerance). The YouTube players stay on screen, muted, as followers; the DJ drives the room from the transport bar under the player.
+- Per track fallback: if the audio can't be loaded (endpoint disabled, error, decode failure — or on native), that deck plays YouTube audio as before, with volume-only mixing and the DJ leading through the YouTube controls.
+- The transition editor can preview a blend locally (`systems/audio/preview.ts`) without touching the room.
+
+#### Track analysis (optional)
+
+The `analysis/` service (FastAPI) downloads a track's audio with **yt-dlp**, decodes it with ffmpeg and analyses it with librosa:
+
+| Result | Used for |
+|---|---|
+| `audioStart` / `audioEnd` — first/last moment above −45 dB (relative to the peak) | Gapless and crossfades skip leading silence and fade tails; custom cue points are relative to these |
+| `bpm` + `beatOffset` — beat tracking, folded into 70–180 BPM | Bar-length transitions, beat grid in the editor, Automix mixing out on a bar line and in on a beat |
+| `key` — Krumhansl–Schmuckler profiles over a chromagram | Camelot display, harmonic-match hints, Automix choices |
+| `waveform` — peaks + low/high band energy at 10 points/s | The waveform cue editor |
+
+The server analyses the current track and the next 3 queued ones in the background, caches results in Redis (30 days; failures for 1 h), attaches a compact summary to each track in `room_state`, and serves the full result (with waveform) at `GET /api/analysis/:videoId` (`202` while pending). Detected BPM/key never overwrite values the DJ tagged by hand.
+
+**Audio delivery.** The downloaded audio is kept (AAC in an `.m4a` container, transcoded with ffmpeg if YouTube has no m4a stream) in a cache at `AUDIO_CACHE_DIR` (default `/data/audio`, the `analysis_audio` volume in Compose), capped at `AUDIO_CACHE_MAX_MB` (default 2048) with least-recently-used eviction. Each video is downloaded once, for both analysis and playback. The server streams it to the client's Web Audio engine at `GET /api/audio/:videoId` with HTTP Range support (`206`), and every `room_state` carries `audioAvailable` so clients know whether they can use it.
+
+Without `ANALYSIS_SERVICE_URL` the server skips all of this (`/api/audio` answers `503`, `audioAvailable` is `false`) and the app falls back to manual BPM/key tags, chip-based cue points and the YouTube players.
+
+> **Heads-up:** downloading audio from YouTube is against YouTube's Terms of Service, and YouTube often asks datacenter IPs to sign in. Keep `yt-dlp` up to date (rebuild the image), and if downloads fail with a sign-in prompt, mount a cookies file and set `YTDLP_COOKIES` (see `docker-compose.prod.yml`). The Render blueprint doesn't include this service.
+
+| Mode | Behaviour |
+|---|---|
+| Standard | Next track starts when the current one ends (default) |
+| Gapless | Next track is preloaded and switched in with no pause — from the last audible moment of one track straight into the first of the next |
+| Crossfade | Equal-power fade over N seconds |
+| Automix | Per pair: beat-matches tempos within 12 % (a tempo ramp before the blend), then a long 8-bar blend when the keys (as heard after the ramp) are harmonic, a short 2-bar fade on a key clash or a tempo gap over 12 %, a 4-bar fade otherwise; mixes out on a bar line and in on a beat |
+
+With **Custom transitions** on, a transition set on a queued track overrides the mode for that handoff.
+
 ### Roles
 
 | Role   | How it's assigned                          | Powers                                        |
@@ -90,13 +157,32 @@ From the project root:
 docker compose up -d --build     # or: make up
 ```
 
-This builds and starts the whole stack — Redis, Postgres, the Node server, and the web client behind nginx. Then open [http://localhost:4021](http://localhost:4021) in your browser.
+This builds and starts the whole stack — Redis, Postgres, the track-analysis service, the Node server, and the web client behind nginx. Then open [http://localhost:4021](http://localhost:4021) in your browser.
 
 ```bash
 make logs          # follow logs        (docker compose logs -f)
 make down          # stop everything    (docker compose down)
 make ps            # container status   (docker compose ps)
 ```
+
+#### Other devices on your LAN
+
+Open **http://musicrooms.local:4021**, not `http://<lan-ip>:4021`. YouTube refuses to play embeds on a page opened by a bare IP address (every video fails with error 150 and gets skipped). The `mdns` service announces `musicrooms.local` on the LAN when the stack boots. `docker compose logs mdns` prints the URL.
+
+- The host firewall must let mDNS in (multicast UDP 5353 to 224.0.0.251). UFW's default rules already allow this; with other firewalls, open it explicitly.
+- If a client can't resolve `.local` names (some Android versions), use `http://<lan-ip>.nip.io:4021` instead.
+- Change the name with `MDNS_HOSTNAME` in `docker-compose.yml`, or pin the address with `LAN_IP` if the wrong interface is picked.
+
+#### Public access (Cloudflare Tunnel)
+
+To reach your local stack from anywhere over HTTPS, without port forwarding and with a dynamic home IP, use the optional `cloudflared` service. You need a domain on Cloudflare.
+
+1. In the Cloudflare dashboard, go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*), and copy the token from the install command.
+2. Put it in `./.env` (gitignored): `CLOUDFLARE_TUNNEL_TOKEN=eyJ...`
+3. In the tunnel's **Public hostname** tab, add e.g. `musicrooms.example.com` with service **HTTP** → `web:80`.
+4. Run `make tunnel` and open `https://musicrooms.example.com`.
+
+nginx in `web` already proxies `/api` and `/socket.io`, so one hostname covers everything. To limit who can open it, add a Cloudflare Access application for that hostname.
 
 ### Native mobile apps
 
@@ -120,6 +206,8 @@ Open two browser tabs → create a room in one, join it from the other → searc
 
 ```
 MusicRooms/
+├── analysis/
+│   └── main.py                   # FastAPI + yt-dlp + librosa track analysis (BPM, key, silence, waveform) + audio cache
 ├── server/
 │   ├── index.js                  # Express app + Socket.IO bootstrap
 │   ├── socket.js                 # Connection auth + event wiring
@@ -129,6 +217,8 @@ MusicRooms/
 │   │   └── roomController.js     # Socket event handlers (rooms, DJ, playback, chat)
 │   ├── db/                       # Drizzle schema + PostgreSQL pool
 │   └── services/
+│       ├── analysisService.js    # Analysis service client + Redis cache
+│       ├── mixService.js         # DJ mix settings / transition validation
 │       ├── roomService.js        # Room state model + Redis persistence
 │       ├── searchService.js      # YouTube Music search (ytmusic-api)
 │       └── userService.js        # Users, sessions, guest accounts
@@ -138,9 +228,15 @@ MusicRooms/
     │   ├── room/[id].tsx         # Room: player, queue, chat, DJ controls
     │   └── auth/                 # Login / signup screens
     ├── components/
+    │   ├── DeckStage.tsx         # Two stacked player decks + mix scheduling
+    │   ├── DeckPlayer.tsx        # One deck: sync role + volume ramp
+    │   ├── TransportBar.tsx      # Progress bar; DJ play/pause/seek/skip
+    │   ├── mix/                  # Mix panel, transition + BPM/key editors
     │   ├── MusicPlayer.tsx       # Platform switch (native ⟷ web player)
     │   └── WebMusicPlayer.tsx    # Web IFrame player + autoplay fallback
     ├── systems/
+    │   ├── audio/                # Web Audio engine: decks, automation, buffer cache, preview
+    │   ├── mix/                  # Gain curves, Camelot keys, transition resolver
     │   ├── sync/                 # Clock, SyncManager, useSyncPlayer hook
     │   └── registry/             # Live room list manager
     └── services/
@@ -163,6 +259,10 @@ MusicRooms/
 | `video_ended` / `play_next` | `{ roomId }` | DJ | Advance to the next queued track |
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
 | `remove_from_queue` | `{ roomId, index }` | DJ | Curate the queue |
+| `update_mix_settings` | `{ roomId, settings: { mode, crossfadeSeconds, mixEnabled } }` | DJ | Room-wide transition mode |
+| `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
+| `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |
+| `start_transition` | `{ roomId, fromVideoId, startAt, transition }` | DJ | Schedule a blend into the next queued track |
 | `message` | `{ roomId, text }` | anyone | Room chat |
 | `sync_time` | `{}` + ack | anyone | Clock calibration |
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
@@ -235,6 +335,8 @@ Connect the repo in Cloudflare Pages with:
 **Client:** Expo / React Native, expo-router, NativeWind (Tailwind), socket.io-client, react-native-youtube-iframe (native), react-youtube (web)
 
 **Server:** Node.js, Express, Socket.IO, Redis (ioredis), PostgreSQL (Drizzle ORM), bcryptjs, [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api)
+
+**Analysis (optional):** Python, FastAPI, [yt-dlp](https://github.com/yt-dlp/yt-dlp), ffmpeg, [librosa](https://librosa.org)
 
 ---
 

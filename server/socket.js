@@ -18,53 +18,75 @@ const {
     handleAddToQueue,
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
+    handleUpdateMixSettings,
+    handleSetTransitions,
+    handleSetTrackMeta,
+    handleStartTransition,
+    handleSetTempo,
     handleSendMessage
 } = require('./controllers/roomController');
 
 const { createGuest, getUser, updateUserSocket } = require('./services/userService');
 
+// Resolve the connecting user: restore a session or create a guest.
+const authenticate = async (socket) => {
+    let user = null;
+    const authData = socket.handshake.auth || {};
+
+    // 1. Try to restore session
+    if (authData.token && authData.userId) {
+        const existingUser = await getUser(authData.userId);
+        if (existingUser && existingUser.token === authData.token) {
+            user = existingUser;
+            console.log(`[Server] Restored session for ${user.username} (${user.userId})`);
+        }
+    }
+
+    // 2. Create new if needed
+    if (!user) {
+        const username = authData.username || socket.handshake.query.username
+            || `User-${socket.id.substring(0, 4)}`;
+
+        user = await createGuest(username).catch(() => null);
+
+        // Guest name collision: suffix a number instead of rejecting the connection
+        for (let i = 0; i < 5 && !user; i++) {
+            const candidate = `${username}${Math.floor(100 + Math.random() * 900)}`;
+            user = await createGuest(candidate).catch(() => null);
+        }
+
+        if (!user) return null;
+        console.log(`[Server] Created new user ${user.username} (${user.userId})`);
+    }
+
+    // 3. Update Mappings
+    await updateUserSocket(user.userId, socket.id);
+    return user;
+};
+
 const setupSocket = (io) => {
-    io.on('connection', async (socket) => {
-        // --- AUTHENTICATION ---
-        let user = null;
-        const authData = socket.handshake.auth || {};
-
-        // 1. Try to restore session
-        if (authData.token && authData.userId) {
-            const existingUser = await getUser(authData.userId);
-            if (existingUser && existingUser.token === authData.token) {
-                user = existingUser;
-                console.log(`[Server] Restored session for ${user.username} (${user.userId})`);
-            }
+    // --- AUTHENTICATION ---
+    // Done in middleware, not in an async 'connection' handler: Socket.IO only
+    // processes client packets after middleware finishes, so events a client
+    // emits right on connect (the room page's join_room) reach the handlers
+    // below. Registering them after awaiting the DB dropped those events
+    // whenever auth was slow.
+    io.use(async (socket, next) => {
+        try {
+            const user = await authenticate(socket);
+            if (!user) return next(new Error('Could not create a user session'));
+            // 4. Attach to Socket
+            socket.userId = user.userId;
+            socket.user = user;
+            next();
+        } catch (e) {
+            console.error('[Server] Socket auth failed:', e);
+            next(new Error('Could not create a user session'));
         }
+    });
 
-        // 2. Create new if needed
-        if (!user) {
-            const username = authData.username || socket.handshake.query.username
-                || `User-${socket.id.substring(0, 4)}`;
-
-            user = await createGuest(username).catch(() => null);
-
-            // Guest name collision: suffix a number instead of rejecting the connection
-            for (let i = 0; i < 5 && !user; i++) {
-                const candidate = `${username}${Math.floor(100 + Math.random() * 900)}`;
-                user = await createGuest(candidate).catch(() => null);
-            }
-
-            if (!user) {
-                socket.emit('auth_error', { message: 'Could not create a user session' });
-                socket.disconnect();
-                return;
-            }
-            console.log(`[Server] Created new user ${user.username} (${user.userId})`);
-        }
-
-        // 3. Update Mappings
-        await updateUserSocket(user.userId, socket.id);
-
-        // 4. Attach to Socket
-        socket.userId = user.userId;
-        socket.user = user;
+    io.on('connection', (socket) => {
+        const { user } = socket;
 
         // 5. Send Credentials to Client
         socket.emit('auth_success', {
@@ -113,6 +135,13 @@ const setupSocket = (io) => {
         socket.on('add_to_queue', (data) => handleAddToQueue(io, socket, data));
         socket.on('add_playlist_to_queue', (data) => handleAddPlaylistToQueue(io, socket, data));
         socket.on('remove_from_queue', (data) => handleRemoveFromQueue(io, socket, data));
+
+        // --- DJ mix (validated server-side: DJ only) ---
+        socket.on('update_mix_settings', (data) => handleUpdateMixSettings(io, socket, data));
+        socket.on('set_transitions', (data) => handleSetTransitions(io, socket, data));
+        socket.on('set_track_meta', (data) => handleSetTrackMeta(io, socket, data));
+        socket.on('start_transition', (data) => handleStartTransition(io, socket, data));
+        socket.on('set_tempo', (data) => handleSetTempo(io, socket, data));
 
         // --- Chat ---
         socket.on('message', (data) => handleSendMessage(io, socket, data));

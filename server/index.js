@@ -104,6 +104,44 @@ app.get('/api/search', searchLimiter, async (req, res) => {
     }
 });
 
+// Full track analysis (incl. waveform) for the DJ mix editor. Served from the
+// Redis cache; a miss starts the analysis and answers 202 so the client polls.
+const analysisService = require('./services/analysisService');
+
+const analysisLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 120, // per IP per minute (the editor polls while a track is analysed)
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many requests' }
+});
+
+app.get('/api/analysis/:videoId', analysisLimiter, async (req, res) => {
+    const { videoId } = req.params;
+    if (!/^[\w-]{11}$/.test(videoId)) return res.status(400).json({ error: 'Invalid video id' });
+    if (!analysisService.isEnabled()) return res.status(503).json({ error: 'Track analysis is not enabled' });
+
+    const cached = await analysisService.getCachedAnalysis(videoId);
+    if (cached?.error) return res.status(422).json({ error: cached.error });
+    if (cached) return res.json(cached);
+
+    analysisService.analyzeVideo(videoId); // runs in the background
+    res.status(202).json({ pending: true });
+});
+
+// Track audio (AAC m4a) for the client's Web Audio engine, streamed from the
+// analysis service's cache. Range requests pass through (206); 503 when the
+// analysis service isn't configured.
+const audioLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60, // per IP per minute (each track is one or a few range requests)
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many requests' }
+});
+
+app.get('/api/audio/:videoId', audioLimiter, (req, res) => analysisService.proxyAudio(req.params.videoId, req, res));
+
 const server = http.createServer(app);
 
 const io = new Server(server, {

@@ -1,15 +1,22 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import YouTube, { YouTubeProps } from 'react-youtube';
-import { View, Text, TouchableOpacity } from 'react-native';
+import { View } from 'react-native';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
+import TapToListen from './TapToListen';
 
 interface Props {
     videoState: RoomVideoState;
     isDJ: boolean;
+    /** Enforce play/pause from `videoState` (listeners, and any deck the DJ isn't driving). */
+    controlled: boolean;
+    /** 0..100 — mix gain for this deck. */
+    volume: number;
+    /** Offer "Tap to listen" when autoplay is blocked (visible deck only). */
+    allowJoinOverlay: boolean;
     onReady: () => void;
     onChangeState: (state: string) => void;
     onPlayerError: (reason: string) => void;
-    playerRef: any; // parent-facing facade: seekTo / getCurrentTime / playVideo / pauseVideo
+    playerRef: any; // parent-facing facade: seekTo / getCurrentTime / getDuration / playVideo / pauseVideo / setPlaybackRate
     width: number;
     height: number;
 }
@@ -33,13 +40,26 @@ const YT_ERROR_MAP: { [key: number]: string } = {
     150: 'embed_not_allowed'
 };
 
-export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeState, onPlayerError, playerRef, width, height }: Props) {
+// Apply a deck volume. Muting at 0 guarantees silence even if the player
+// briefly starts before the volume call lands (e.g. while warming up a deck).
+const applyVolume = (player: any, volume: number) => {
+    if (!player) return;
+    try {
+        player.setVolume?.(Math.round(volume));
+        if (volume <= 0) player.mute?.();
+        else player.unMute?.();
+    } catch (e) { }
+};
+
+export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, allowJoinOverlay, onReady, onChangeState, onPlayerError, playerRef, width, height }: Props) {
     const internalPlayerRef = useRef<any>(null);
     const [playerState, setPlayerState] = useState('unstarted');
     const [showJoinOverlay, setShowJoinOverlay] = useState(false);
+    const volumeRef = useRef(volume);
 
     const onPlayerReady = (event: any) => {
         internalPlayerRef.current = event.target;
+        applyVolume(event.target, volumeRef.current);
         onReady();
     };
 
@@ -63,32 +83,52 @@ export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeStat
             getCurrentTime: async () => {
                 try { return internalPlayerRef.current?.getCurrentTime?.() ?? 0; } catch (e) { return 0; }
             },
+            getDuration: async () => {
+                try { return internalPlayerRef.current?.getDuration?.() ?? 0; } catch (e) { return 0; }
+            },
             playVideo: () => {
                 try { internalPlayerRef.current?.playVideo?.(); } catch (e) { }
             },
             pauseVideo: () => {
                 try { internalPlayerRef.current?.pauseVideo?.(); } catch (e) { }
+            },
+            // Closest rate YouTube offers (it rounds unsupported ones itself, towards 1)
+            setPlaybackRate: (rate: number) => {
+                try {
+                    const p = internalPlayerRef.current;
+                    if (!p?.setPlaybackRate) return;
+                    const rates: number[] = p.getAvailablePlaybackRates?.() ?? [];
+                    const target = rates.length
+                        ? rates.reduce((best, r) => (Math.abs(r - rate) < Math.abs(best - rate) ? r : best), rates[0])
+                        : rate;
+                    if (p.getPlaybackRate?.() !== target) p.setPlaybackRate(target);
+                } catch (e) { }
             }
         };
         return () => { playerRef.current = null; };
     }, [playerRef]);
 
-    // Listener enforcement: follow the room's play/pause state imperatively.
-    // (The DJ drives their own player via the visible controls.)
     useEffect(() => {
-        if (isDJ || !internalPlayerRef.current) return;
+        volumeRef.current = volume;
+        applyVolume(internalPlayerRef.current, volume);
+    }, [volume]);
+
+    // Enforcement: follow the room's play/pause state imperatively.
+    // (The DJ drives their own current deck via the visible controls.)
+    useEffect(() => {
+        if (!controlled || !internalPlayerRef.current) return;
 
         if (videoState.paused && (playerState === 'playing' || playerState === 'buffering')) {
             internalPlayerRef.current.pauseVideo?.();
         } else if (!videoState.paused && (playerState === 'paused' || playerState === 'cued' || playerState === 'unstarted')) {
             internalPlayerRef.current.playVideo?.();
         }
-    }, [videoState.paused, playerState, isDJ]);
+    }, [videoState.paused, playerState, controlled]);
 
     // Browsers block unmuted autoplay without a user gesture. If we should be
     // playing but aren't after a moment, offer a tap-to-join button.
     useEffect(() => {
-        const stuck = !isDJ && !videoState.paused &&
+        const stuck = allowJoinOverlay && controlled && !videoState.paused &&
             (playerState === 'unstarted' || playerState === 'paused' || playerState === 'cued');
 
         if (!stuck) {
@@ -97,7 +137,7 @@ export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeStat
         }
         const timer = setTimeout(() => setShowJoinOverlay(true), 1500);
         return () => clearTimeout(timer);
-    }, [playerState, videoState.paused, isDJ]);
+    }, [playerState, videoState.paused, controlled, allowJoinOverlay]);
 
     const handleJoinPlayback = useCallback(() => {
         const player = internalPlayerRef.current;
@@ -131,23 +171,7 @@ export default function WebMusicPlayer({ videoState, isDJ, onReady, onChangeStat
                 onStateChange={onPlayerStateChange}
                 onError={onPlayerErrorEvent}
             />
-            {showJoinOverlay && (
-                <TouchableOpacity
-                    onPress={handleJoinPlayback}
-                    style={{
-                        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                        backgroundColor: 'rgba(0,0,0,0.75)',
-                        justifyContent: 'center', alignItems: 'center'
-                    }}
-                >
-                    <View style={{
-                        backgroundColor: '#E11D48', paddingHorizontal: 24, paddingVertical: 12,
-                        borderRadius: 999
-                    }}>
-                        <Text style={{ color: 'white', fontWeight: 'bold', fontSize: 16 }}>▶  Tap to listen</Text>
-                    </View>
-                </TouchableOpacity>
-            )}
+            {showJoinOverlay && <TapToListen onPress={handleJoinPlayback} />}
         </View>
     );
 }

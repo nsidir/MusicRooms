@@ -3,17 +3,21 @@ import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, Keyb
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useSyncPlayer } from '../../systems/sync/useSyncPlayer';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
-import MusicPlayer from '../../components/MusicPlayer';
 import UserPopup, { PopupTarget } from '../../components/UserPopup';
+import DeckStage from '../../components/DeckStage';
+import TransportBar from '../../components/TransportBar';
+import MixPanel from '../../components/mix/MixPanel';
+import TransitionEditor from '../../components/mix/TransitionEditor';
+import TrackMetaEditor from '../../components/mix/TrackMetaEditor';
+import { MetaBadges } from '../../components/mix/ui';
+import { HandoffPill, TrackRow } from '../../components/mix/TrackRow';
+import TrackMenu from '../../components/mix/TrackMenu';
+import { PRESET_LABELS } from '../../systems/mix/automation';
+import { DEFAULT_MIX_SETTINGS, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
+import { autoTransition, describeMode } from '../../systems/mix/resolve';
 import { socket, initializeSocket } from '../../services/socket';
 import { API_URL } from '../../services/api';
-
-interface QueueItem {
-    videoId: string;
-    title: string;
-}
 
 interface SearchResult {
     videoId: string;
@@ -32,6 +36,10 @@ interface RoomState {
     users: string[];
     usernames: Record<string, string>;
     queue: QueueItem[];
+    transition?: RoomTransition | null;
+    mixSettings?: MixSettings;
+    /** The server can stream track audio to the audio engine (absent = no). */
+    audioAvailable?: boolean;
 }
 
 interface ChatMessage {
@@ -102,6 +110,11 @@ export default function Room() {
     const [chatInput, setChatInput] = useState('');
     const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
     const [searching, setSearching] = useState(false);
+    // Mix editors: the queue item whose incoming transition is being edited,
+    // and the track (queue item or current) whose BPM / key is being tagged
+    const [editingTransitionUid, setEditingTransitionUid] = useState<string | null>(null);
+    const [editingMetaUid, setEditingMetaUid] = useState<string | null>(null);
+    const [menuUid, setMenuUid] = useState<string | null>(null);
     const flatListRef = useRef<FlatList>(null);
     const msgCounter = useRef(0);
 
@@ -118,12 +131,7 @@ export default function Room() {
         return () => { document.title = 'MusicRooms'; };
     }, [roomState.name, roomId, roomState.currentVideo?.title]);
 
-    // Sync system: keeps the player aligned with the room
-    const { playerRef, onReady, onChangeState, onPlayerError } = useSyncPlayer(
-        roomState.currentVideo,
-        isDJ,
-        roomId
-    );
+    const mixSettings = roomState.mixSettings || DEFAULT_MIX_SETTINGS;
 
     // --- Socket lifecycle ---
     useEffect(() => {
@@ -270,6 +278,51 @@ export default function Room() {
 
     const handleRemoveFromQueue = (index: number) => socket.emit('remove_from_queue', { roomId, index });
 
+    // --- DJ mix ---
+    const handleMixSettings = (patch: Partial<MixSettings>) =>
+        socket.emit('update_mix_settings', { roomId, settings: { ...mixSettings, ...patch } });
+
+    const setTransitions = (transitions: Record<string, TransitionSpec | null>) =>
+        socket.emit('set_transitions', { roomId, transitions });
+
+    // The track that plays before queue item `index` (the current one for index 0)
+    const trackBefore = (index: number): (TrackMeta & { title: string; videoId?: string }) | null => {
+        if (index > 0) return roomState.queue[index - 1];
+        const cur = roomState.currentVideo;
+        return cur ? { title: cur.title || cur.videoId, videoId: cur.videoId, bpm: cur.bpm, key: cur.key, analysis: cur.analysis } : null;
+    };
+
+    // "Auto" for a whole queue: a suggested transition into every track
+    const handleAutoMixQueue = () => {
+        const transitions: Record<string, TransitionSpec> = {};
+        roomState.queue.forEach((item, i) => {
+            transitions[item.uid] = autoTransition(trackBefore(i) || {}, item);
+        });
+        setTransitions(transitions);
+        if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
+    };
+
+    const handleClearCustom = () => {
+        const transitions: Record<string, null> = {};
+        roomState.queue.forEach(item => { if (item.transition) transitions[item.uid] = null; });
+        setTransitions(transitions);
+    };
+
+    const handleSaveMeta = (meta: { bpm: number | null; key: string | null }) => {
+        if (editingMetaUid) socket.emit('set_track_meta', { roomId, uid: editingMetaUid, ...meta });
+        setEditingMetaUid(null);
+    };
+
+    const customCount = roomState.queue.filter(item => item.transition).length;
+    const editingTransitionIndex = roomState.queue.findIndex(item => item.uid === editingTransitionUid);
+    const editingTransitionItem = editingTransitionIndex >= 0 ? roomState.queue[editingTransitionIndex] : null;
+    const editingMetaTrack: (TrackMeta & { title: string }) | null = (() => {
+        if (!editingMetaUid) return null;
+        const cur = roomState.currentVideo;
+        if (cur?.uid === editingMetaUid) return { title: cur.title || cur.videoId, bpm: cur.bpm, key: cur.key };
+        return roomState.queue.find(item => item.uid === editingMetaUid) || null;
+    })();
+
     const handleRequestDj = () => {
         socket.emit('request_dj', { roomId });
     };
@@ -336,6 +389,27 @@ export default function Room() {
         </View>
     );
 
+    // The handoff into a queued track ("✦ Auto ›"). The DJ taps it to open the editor.
+    const renderTransitionRow = (item: QueueItem, index: number) => {
+        const custom = mixSettings.mixEnabled && item.transition ? item.transition : null;
+        const mixing = mixSettings.mode !== 'off' || !!custom;
+        if (!isDJ && !mixing) return null;
+        if (index === 0 && !roomState.currentVideo) return null;
+
+        const label = custom
+            ? PRESET_LABELS[custom.preset]
+            : mixSettings.mode === 'off' ? 'Add transition' : describeMode(mixSettings);
+
+        return (
+            <HandoffPill
+                label={label}
+                custom={!!custom}
+                auto={custom?.preset === 'auto' || (!custom && mixSettings.mode === 'automix')}
+                onPress={isDJ && item.uid ? () => setEditingTransitionUid(item.uid) : undefined}
+            />
+        );
+    };
+
     const renderQueue = () => (
         <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3">
             <View className="flex-row justify-between items-center mb-2">
@@ -349,18 +423,29 @@ export default function Room() {
                     </TouchableOpacity>
                 )}
             </View>
+            {roomState.currentVideo && (
+                <TrackRow
+                    videoId={roomState.currentVideo.videoId}
+                    title={roomState.currentVideo.title || roomState.currentVideo.videoId}
+                    subtitle="Now playing"
+                    meta={roomState.currentVideo}
+                    nowPlaying
+                    onMenu={isDJ && roomState.currentVideo.uid ? () => setMenuUid(roomState.currentVideo!.uid!) : undefined}
+                />
+            )}
             {roomState.queue.length === 0 ? (
-                <Text className="text-gray-600 text-xs italic">Queue is empty — paste a link below to add a track.</Text>
+                <Text className="text-gray-600 text-xs italic mt-1">Queue is empty — search or paste a link below to add a track.</Text>
             ) : (
                 roomState.queue.map((item, index) => (
-                    <View key={`${item.videoId}-${index}`} className="flex-row items-center py-1.5 border-b border-gray-800/50">
-                        <Text className="text-gray-500 text-xs w-5">{index + 1}.</Text>
-                        <Text className="text-white text-sm flex-1" numberOfLines={1}>{item.title}</Text>
-                        {isDJ && (
-                            <TouchableOpacity onPress={() => handleRemoveFromQueue(index)} className="p-1">
-                                <Ionicons name="close" size={14} color="#666" />
-                            </TouchableOpacity>
-                        )}
+                    <View key={item.uid || `${item.videoId}-${index}`}>
+                        {renderTransitionRow(item, index)}
+                        <TrackRow
+                            videoId={item.videoId}
+                            title={item.title}
+                            subtitle={`#${index + 1} in queue`}
+                            meta={item}
+                            onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                        />
                     </View>
                 ))
             )}
@@ -393,22 +478,28 @@ export default function Room() {
 
             {/* Now playing title */}
             {roomState.currentVideo && (
-                <Text className="text-white font-bold mb-2 px-1" numberOfLines={1}>
-                    <Ionicons name="musical-note" size={14} color="#E11D48" />{' '}
-                    {roomState.currentVideo.title || roomState.currentVideo.videoId}
-                </Text>
+                <View className="flex-row items-center mb-2 px-1">
+                    <Text className="text-white font-bold flex-1" numberOfLines={1}>
+                        <Ionicons name="musical-note" size={14} color="#E11D48" />{' '}
+                        {roomState.currentVideo.title || roomState.currentVideo.videoId}
+                    </Text>
+                    <MetaBadges
+                        meta={roomState.currentVideo}
+                        onPress={isDJ && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
+                    />
+                </View>
             )}
 
             <View className="mb-3">
                 {roomState.currentVideo ? (
-                    <MusicPlayer
-                        videoState={roomState.currentVideo}
+                    <DeckStage
+                        currentVideo={roomState.currentVideo}
+                        transition={roomState.transition || null}
+                        queue={roomState.queue}
+                        mixSettings={mixSettings}
                         isDJ={isDJ}
                         roomId={roomId}
-                        playerRef={playerRef}
-                        onReady={onReady}
-                        onChangeState={onChangeState}
-                        onPlayerError={onPlayerError}
+                        audioAvailable={roomState.audioAvailable}
                     />
                 ) : (
                     <View className="w-full aspect-video bg-surface rounded-2xl justify-center items-center border border-gray-800">
@@ -421,7 +512,20 @@ export default function Room() {
                         )}
                     </View>
                 )}
+                {roomState.currentVideo && (
+                    <TransportBar currentVideo={roomState.currentVideo} isDJ={isDJ} roomId={roomId} />
+                )}
             </View>
+
+            <MixPanel
+                settings={mixSettings}
+                isDJ={isDJ}
+                queueLength={roomState.queue.length}
+                customCount={customCount}
+                onChange={handleMixSettings}
+                onAutoMixQueue={handleAutoMixQueue}
+                onClearCustom={handleClearCustom}
+            />
 
             {renderQueue()}
 
@@ -563,6 +667,54 @@ export default function Room() {
 
     return (
         <Container className="flex-1 bg-dark">
+            {editingTransitionItem && (
+                <TransitionEditor
+                    key={editingTransitionItem.uid}
+                    visible
+                    from={trackBefore(editingTransitionIndex) || { title: 'Current track' }}
+                    to={editingTransitionItem}
+                    defaultLabel={describeMode(mixSettings)}
+                    audioAvailable={!!roomState.audioAvailable}
+                    onSave={(spec) => {
+                        setTransitions({ [editingTransitionItem.uid]: spec });
+                        if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
+                        setEditingTransitionUid(null);
+                    }}
+                    onRemove={() => {
+                        setTransitions({ [editingTransitionItem.uid]: null });
+                        setEditingTransitionUid(null);
+                    }}
+                    onClose={() => setEditingTransitionUid(null)}
+                />
+            )}
+            {menuUid && (() => {
+                const index = roomState.queue.findIndex(item => item.uid === menuUid);
+                const track = index >= 0 ? roomState.queue[index] : roomState.currentVideo;
+                if (!track) return null;
+                return (
+                    <TrackMenu
+                        title={track.title || track.videoId}
+                        onClose={() => setMenuUid(null)}
+                        actions={[
+                            { label: 'BPM & key', icon: 'speedometer-outline', onPress: () => setEditingMetaUid(menuUid) },
+                            ...(index >= 0 ? [
+                                { label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) },
+                                { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
+                            ] : [])
+                        ]}
+                    />
+                );
+            })()}
+            {editingMetaTrack && editingMetaUid && (
+                <TrackMetaEditor
+                    key={editingMetaUid}
+                    visible
+                    title={editingMetaTrack.title}
+                    meta={editingMetaTrack}
+                    onSave={handleSaveMeta}
+                    onClose={() => setEditingMetaUid(null)}
+                />
+            )}
             <View className="flex-1 p-4" style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
 
                 {/* Header */}

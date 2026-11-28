@@ -1,6 +1,18 @@
+const crypto = require('crypto');
 const redis = require('../redisClient');
 const roomRepository = require('../repositories/roomRepository');
 const historyRepository = require('../repositories/historyRepository');
+const {
+    DEFAULT_MIX_SETTINGS,
+    sanitizeMixSettings,
+    sanitizeTransition,
+    sanitizeResolvedTransition,
+    sanitizeTempoRamp,
+    sanitizeBpm,
+    sanitizeKey,
+    clampStartAt,
+    isTransitionActive
+} = require('./mixService');
 
 const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
 
@@ -11,10 +23,49 @@ const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
  *     title: string,
  *     position: number,   // seconds into the video at the moment `startedAt` was stamped
  *     startedAt: number,  // server time (ms) when `position` was measured
- *     paused: boolean
+ *     paused: boolean,
+ *     uid: string,        // queue item id the track came from
+ *     deck: 0 | 1,        // which client-side player deck plays it (see mixService)
+ *     bpm, key,           // optional DJ metadata carried over from the queue item
+ *     analysis,           // optional audio analysis summary (see analysisService)
+ *     tempo?              // optional beat-matching tempo ramp { at, length, rate } (see mixService)
  *   }
  * Expected playhead = paused ? position : position + (serverNow - startedAt) / 1000
+ * (plus what a tempo ramp adds — see client/systems/sync/tempo.ts)
+ * (startedAt may lie slightly in the future when a mix transition is scheduled.)
+ *
+ * Queue items: { uid, videoId, title, bpm?, key?, analysis?, transition? }
  */
+
+const newUid = () => crypto.randomUUID();
+
+const makeQueueItem = (videoId, title) => ({ uid: newUid(), videoId, title: title || videoId });
+
+const toVideoState = (item, { position = 0, startedAt = Date.now(), deck = 0 } = {}) => ({
+    videoId: item.videoId,
+    title: item.title || item.videoId,
+    position,
+    startedAt,
+    paused: false,
+    uid: item.uid || newUid(),
+    deck,
+    bpm: item.bpm ?? null,
+    key: item.key ?? null,
+    analysis: item.analysis ?? null
+});
+
+// Bring rooms stored by older versions up to the current shape, and drop
+// transitions whose blend has already finished.
+const normalizeRoom = (room) => {
+    room.mixSettings = sanitizeMixSettings(room.mixSettings, DEFAULT_MIX_SETTINGS);
+    room.queue = (room.queue || []).map(item =>
+        typeof item === 'string' ? makeQueueItem(item, item) : (item.uid ? item : { ...item, uid: newUid() })
+    );
+    if (room.transition && !isTransitionActive(room.transition)) {
+        room.transition = null;
+    }
+    return room;
+};
 
 /**
  * Cache-aside & recovery:
@@ -27,7 +78,7 @@ const getRoom = async (roomId) => {
     try {
         const data = await redis.get(`room:${roomId}`);
         if (data) {
-            return JSON.parse(data);
+            return normalizeRoom(JSON.parse(data));
         }
     } catch (err) {
         console.error('Redis error reading room, falling back to PostgreSQL:', err);
@@ -50,6 +101,8 @@ const getRoom = async (roomId) => {
         usernames: {},
         queue: [],
         currentVideo: null,
+        transition: null,
+        mixSettings: { ...DEFAULT_MIX_SETTINGS },
         isPlaying: false,
         updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
     };
@@ -59,6 +112,27 @@ const getRoom = async (roomId) => {
     await redis.sadd('active_rooms', roomId).catch(() => {});
 
     return room;
+};
+
+/*
+ * Per-room serialisation. Every mutation is read-modify-write on one Redis
+ * key, so two handlers interleaving (e.g. a DJ changing mix settings while
+ * someone's add_to_queue waits on YouTube, or a background analysis result
+ * landing) would otherwise overwrite each other. Mutations of the same room
+ * run one at a time; different rooms don't wait on each other.
+ * In-process only: running several server instances would need a Redis lock.
+ */
+const roomLocks = new Map(); // roomId -> tail of the queue of pending mutations
+
+const withRoomLock = (roomId, fn) => {
+    const previous = roomLocks.get(roomId) || Promise.resolve();
+    const run = previous.then(fn, fn);
+    const tail = run.catch(() => {});
+    roomLocks.set(roomId, tail);
+    tail.then(() => {
+        if (roomLocks.get(roomId) === tail) roomLocks.delete(roomId);
+    });
+    return run;
 };
 
 const saveRoom = async (roomId, roomData) => {
@@ -241,7 +315,7 @@ const fetchPlaylistItems = async (playlistId) => {
 /**
  * Create room: Persistent in PostgreSQL + Runtime state initialized in Redis
  */
-const createRoom = async (roomId, hostId, name, style) => {
+const createRoomUnlocked = async (roomId, hostId, name, style) => {
     const existing = await getRoom(roomId);
     if (existing) return existing;
 
@@ -274,6 +348,8 @@ const createRoom = async (roomId, hostId, name, style) => {
         usernames: {},
         queue: [],
         currentVideo: null,
+        transition: null,
+        mixSettings: { ...DEFAULT_MIX_SETTINGS },
         isPlaying: false,
         updatedAt: Date.now()
     };
@@ -286,7 +362,7 @@ const createRoom = async (roomId, hostId, name, style) => {
 /**
  * Delete room: Deletes durable state from PostgreSQL and runtime state from Redis
  */
-const deleteRoom = async (roomId, userId) => {
+const deleteRoomUnlocked = async (roomId, userId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
@@ -307,10 +383,10 @@ const deleteRoom = async (roomId, userId) => {
 /**
  * Join room: Record persistent membership in PostgreSQL, track active participant in Redis
  */
-const joinRoom = async (roomId, userId, username) => {
+const joinRoomUnlocked = async (roomId, userId, username) => {
     let room = await getRoom(roomId);
     if (!room) {
-        room = await createRoom(roomId, userId, roomId, 'default');
+        room = await createRoomUnlocked(roomId, userId, roomId, 'default');
     }
 
     // Persist room membership in PostgreSQL
@@ -338,7 +414,7 @@ const joinRoom = async (roomId, userId, username) => {
 };
 
 // Reconcile connected sockets with Redis runtime room state
-const syncRoomState = async (roomId, activeUsers) => {
+const syncRoomStateUnlocked = async (roomId, activeUsers) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
@@ -370,7 +446,7 @@ const syncRoomState = async (roomId, activeUsers) => {
     return room;
 };
 
-const setDj = async (roomId, userId) => {
+const setDjUnlocked = async (roomId, userId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
@@ -381,20 +457,18 @@ const setDj = async (roomId, userId) => {
 
 // --- Playback (High-frequency operations in Redis; durable history in PostgreSQL) ---
 
-const playVideo = async (roomId, videoId) => {
+const playVideoUnlocked = async (roomId, videoId, meta) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    const meta = await fetchVideoMeta(videoId);
     if (!meta.embeddable) return { error: 'not_embeddable' };
 
-    room.currentVideo = {
-        videoId,
-        title: meta.title || videoId,
-        position: 0,
-        startedAt: Date.now(),
-        paused: false
-    };
+    // A hard switch stays on the current deck (reusing its player)
+    room.currentVideo = toVideoState(
+        { videoId, title: meta.title || videoId },
+        { deck: room.currentVideo?.deck ?? 0 }
+    );
+    room.transition = null;
     room.isPlaying = true;
 
     await saveRoom(roomId, room);
@@ -410,28 +484,33 @@ const playVideo = async (roomId, videoId) => {
     return { room };
 };
 
-const pauseVideo = async (roomId, position) => {
+// A new timeline (pause / resume / seek) plays at normal speed again
+const withoutTempo = ({ tempo, ...video }) => video;
+
+const pauseVideoUnlocked = async (roomId, position) => {
     const room = await getRoom(roomId);
     if (!room || !room.currentVideo) return null;
 
     room.currentVideo = {
-        ...room.currentVideo,
+        ...withoutTempo(room.currentVideo),
         position: typeof position === 'number' ? position : room.currentVideo.position,
         startedAt: Date.now(),
         paused: true
     };
+    // Pausing mid-mix cuts the outgoing track
+    room.transition = null;
     room.isPlaying = false;
 
     await saveRoom(roomId, room);
     return room;
 };
 
-const resumeVideo = async (roomId, position) => {
+const resumeVideoUnlocked = async (roomId, position) => {
     const room = await getRoom(roomId);
     if (!room || !room.currentVideo) return null;
 
     room.currentVideo = {
-        ...room.currentVideo,
+        ...withoutTempo(room.currentVideo),
         position: typeof position === 'number' ? position : room.currentVideo.position,
         startedAt: Date.now(),
         paused: false
@@ -442,15 +521,16 @@ const resumeVideo = async (roomId, position) => {
     return room;
 };
 
-const seekVideo = async (roomId, position) => {
+const seekVideoUnlocked = async (roomId, position) => {
     const room = await getRoom(roomId);
     if (!room || !room.currentVideo || typeof position !== 'number') return null;
 
     room.currentVideo = {
-        ...room.currentVideo,
+        ...withoutTempo(room.currentVideo),
         position: Math.max(0, position),
         startedAt: Date.now()
     };
+    room.transition = null;
 
     await saveRoom(roomId, room);
     return room;
@@ -458,31 +538,28 @@ const seekVideo = async (roomId, position) => {
 
 // --- Queue (in-memory in Redis for active session) ---
 
-const addToQueue = async (roomId, videoId) => {
+const addToQueueUnlocked = async (roomId, videoId, meta) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
-    const meta = await fetchVideoMeta(videoId);
     if (!meta.embeddable) return { error: 'not_embeddable' };
 
-    room.queue.push({ videoId, title: meta.title || videoId });
+    room.queue.push(makeQueueItem(videoId, meta.title));
     await saveRoom(roomId, room);
     return { room };
 };
 
-const addPlaylistToQueue = async (roomId, playlistId) => {
+const addPlaylistToQueueUnlocked = async (roomId, items) => {
     const room = await getRoom(roomId);
     if (!room) return null;
-
-    const items = await fetchPlaylistItems(playlistId);
     if (!items || items.length === 0) return { room: null, added: 0 };
 
-    room.queue.push(...items);
+    room.queue.push(...items.map(i => makeQueueItem(i.videoId, i.title)));
     await saveRoom(roomId, room);
     return { room, added: items.length };
 };
 
-const removeFromQueue = async (roomId, index) => {
+const removeFromQueueUnlocked = async (roomId, index) => {
     const room = await getRoom(roomId);
     if (!room || typeof index !== 'number' || index < 0 || index >= room.queue.length) return null;
 
@@ -491,37 +568,221 @@ const removeFromQueue = async (roomId, index) => {
     return room;
 };
 
-const playNext = async (roomId) => {
+const playNextUnlocked = async (roomId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
     if (room.queue.length > 0) {
         const next = room.queue.shift();
-        const videoId = typeof next === 'string' ? next : next.videoId;
-        const title = typeof next === 'string' ? next : next.title;
-        room.currentVideo = {
-            videoId,
-            title: title || videoId,
-            position: 0,
-            startedAt: Date.now(),
-            paused: false
-        };
+        room.currentVideo = toVideoState(next, { deck: room.currentVideo?.deck ?? 0 });
         room.isPlaying = true;
 
         // Asynchronously record watch history in PostgreSQL
         historyRepository.recordWatchHistory({
             roomId,
             userId: room.djId,
-            videoId,
-            title: title || videoId,
+            videoId: next.videoId,
+            title: next.title || next.videoId,
         }).catch(err => console.error('Error logging watch history:', err));
     } else {
         room.currentVideo = null;
         room.isPlaying = false;
     }
+    room.transition = null;
 
     await saveRoom(roomId, room);
     return room;
+};
+
+// --- DJ mix ---
+
+const updateMixSettingsUnlocked = async (roomId, settings) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+
+    room.mixSettings = sanitizeMixSettings(settings, room.mixSettings);
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/**
+ * Set or clear custom transitions on queue items.
+ * `transitions` maps queue item uid -> transition spec (or null to clear).
+ */
+const setTransitionsUnlocked = async (roomId, transitions) => {
+    const room = await getRoom(roomId);
+    if (!room || !transitions || typeof transitions !== 'object') return null;
+
+    let changed = 0;
+    for (const item of room.queue) {
+        if (!Object.prototype.hasOwnProperty.call(transitions, item.uid)) continue;
+        const spec = sanitizeTransition(transitions[item.uid]);
+        if (spec) {
+            item.transition = spec;
+        } else {
+            delete item.transition;
+        }
+        changed++;
+    }
+    if (!changed) return null;
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** Set BPM / musical key on a queue item or the current track (by uid). */
+const setTrackMetaUnlocked = async (roomId, uid, { bpm, key } = {}) => {
+    const room = await getRoom(roomId);
+    if (!room || typeof uid !== 'string') return null;
+
+    const targets = room.queue.filter(item => item.uid === uid);
+    if (room.currentVideo?.uid === uid) targets.push(room.currentVideo);
+    if (!targets.length) return null;
+
+    const cleanBpm = sanitizeBpm(bpm);
+    const cleanKey = sanitizeKey(key);
+    if (cleanBpm === undefined && cleanKey === undefined) return null;
+
+    for (const target of targets) {
+        if (cleanBpm !== undefined) target.bpm = cleanBpm;
+        if (cleanKey !== undefined) target.key = cleanKey;
+    }
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/**
+ * Attach an analysis summary to every track in the room with this videoId.
+ * Detected BPM / key only fill in values the DJ hasn't tagged by hand.
+ * Returns the room if anything changed, else null.
+ */
+const applyAnalysisUnlocked = async (roomId, videoId, summary) => {
+    const room = await getRoom(roomId);
+    if (!room || !summary) return null;
+
+    const tracks = [...room.queue, room.currentVideo, room.transition?.from]
+        .filter(t => t && t.videoId === videoId);
+    if (!tracks.length) return null;
+
+    for (const track of tracks) {
+        track.analysis = summary;
+        if (track.bpm == null && summary.bpm) track.bpm = summary.bpm;
+        if (track.key == null && summary.key) track.key = summary.key;
+    }
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** Video ids worth analysing now: the current track and the next few in the queue. */
+const pendingAnalysis = (room, lookahead = 3) => {
+    if (!room) return [];
+    const tracks = [room.currentVideo, ...room.queue.slice(0, lookahead)];
+    return [...new Set(tracks.filter(t => t && !t.analysis).map(t => t.videoId))];
+};
+
+/**
+ * Start a DJ-style transition into the next queued track.
+ *
+ * The outgoing track keeps its timeline (it is copied to `transition.from`)
+ * and the incoming track goes onto the *other* deck, scheduled to start at
+ * `startAt` (server ms). Clients ramp both decks' volume between `startAt`
+ * and `endsAt` using the shared clock.
+ */
+const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transition }) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.currentVideo || room.currentVideo.paused) return null;
+    if (room.currentVideo.videoId !== fromVideoId) return null;
+    if (room.transition || room.queue.length === 0) return null;
+
+    const spec = sanitizeResolvedTransition(transition);
+    if (!spec) return null;
+
+    const begin = clampStartAt(startAt);
+    const from = { ...room.currentVideo };
+    const next = room.queue.shift();
+
+    room.currentVideo = toVideoState(next, {
+        position: spec.introSkip,
+        startedAt: begin,
+        deck: from.deck === 1 ? 0 : 1
+    });
+    room.transition = {
+        from,
+        toUid: room.currentVideo.uid,
+        startAt: begin,
+        endsAt: begin + Math.round(spec.length * 1000),
+        spec
+    };
+    room.isPlaying = true;
+
+    await saveRoom(roomId, room);
+
+    historyRepository.recordWatchHistory({
+        roomId,
+        userId: room.djId,
+        videoId: next.videoId,
+        title: next.title || next.videoId,
+    }).catch(err => console.error('Error logging watch history:', err));
+
+    return room;
+};
+
+/**
+ * Ramp the current track's tempo ahead of a beat-matched mix ({ uid, at, length, rate }).
+ * Only on a playing track with no ramp yet and no blend running, and never
+ * before the track's own start, so the timeline stays continuous.
+ */
+const setTempoUnlocked = async (roomId, { uid, ...request }) => {
+    const room = await getRoom(roomId);
+    const cur = room?.currentVideo;
+    if (!cur || cur.paused || !uid || cur.uid !== uid) return null;
+    if (cur.tempo || room.transition) return null;
+
+    const tempo = sanitizeTempoRamp(request);
+    if (!tempo) return null;
+    tempo.at = Math.max(tempo.at, cur.startedAt);
+    room.currentVideo = { ...cur, tempo };
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+// --- Locked entry points (see withRoomLock) ---
+// Network lookups (YouTube titles / playlists) run before taking the lock so a
+// slow response never holds up other changes to the room.
+
+const locked = (impl) => (roomId, ...args) => withRoomLock(roomId, () => impl(roomId, ...args));
+
+const createRoom = locked(createRoomUnlocked);
+const deleteRoom = locked(deleteRoomUnlocked);
+const joinRoom = locked(joinRoomUnlocked);
+const syncRoomState = locked(syncRoomStateUnlocked);
+const setDj = locked(setDjUnlocked);
+const pauseVideo = locked(pauseVideoUnlocked);
+const resumeVideo = locked(resumeVideoUnlocked);
+const seekVideo = locked(seekVideoUnlocked);
+const removeFromQueue = locked(removeFromQueueUnlocked);
+const playNext = locked(playNextUnlocked);
+const updateMixSettings = locked(updateMixSettingsUnlocked);
+const setTransitions = locked(setTransitionsUnlocked);
+const setTrackMeta = locked(setTrackMetaUnlocked);
+const applyAnalysis = locked(applyAnalysisUnlocked);
+const startTransition = locked(startTransitionUnlocked);
+const setTempo = locked(setTempoUnlocked);
+
+const playVideo = async (roomId, videoId) => {
+    const meta = await fetchVideoMeta(videoId);
+    return withRoomLock(roomId, () => playVideoUnlocked(roomId, videoId, meta));
+};
+
+const addToQueue = async (roomId, videoId) => {
+    const meta = await fetchVideoMeta(videoId);
+    return withRoomLock(roomId, () => addToQueueUnlocked(roomId, videoId, meta));
+};
+
+const addPlaylistToQueue = async (roomId, playlistId) => {
+    const items = await fetchPlaylistItems(playlistId);
+    return withRoomLock(roomId, () => addPlaylistToQueueUnlocked(roomId, items));
 };
 
 module.exports = {
@@ -542,5 +803,12 @@ module.exports = {
     addToQueue,
     addPlaylistToQueue,
     removeFromQueue,
-    playNext
+    playNext,
+    updateMixSettings,
+    setTransitions,
+    setTrackMeta,
+    startTransition,
+    setTempo,
+    applyAnalysis,
+    pendingAnalysis
 };
