@@ -220,7 +220,10 @@ export class DeckGraph {
         if (!v) return;
         if (v.stopAt !== null && Math.abs(v.stopAt - at) < 0.001) return;
         const now = this.ctx.currentTime;
-        applyEvents(v.gain.gain, voiceEnvelope(v.when, v.fadeIn, at, now), now);
+        // A stop time that has already passed: fade out from wherever we are
+        // (re-planning the envelope from `now` would first set it back to 1)
+        const events = at <= now ? planHold(0, now) : voiceEnvelope(v.when, v.fadeIn, at, now);
+        applyEvents(v.gain.gain, events, now);
         try {
             v.source.stop(Math.max(at, now) + 0.002);
         } catch {

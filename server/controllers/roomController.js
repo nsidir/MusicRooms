@@ -46,9 +46,22 @@ const sanitizeRoom = async (io, roomId, excludeSocketId = null) => {
     return await syncRoomState(roomId, activeUsers);
 };
 
-const broadcastRoomList = async (io) => {
-    const rooms = await getAllRooms();
-    io.emit('room_list_update', rooms);
+// The room list changes on every join / leave / disconnect, and each refresh
+// reads Postgres + Redis and goes to every connected client. Coalesce bursts
+// (a room filling up, a reconnect storm) into one refresh per window.
+const ROOM_LIST_DEBOUNCE_MS = 250;
+let roomListTimer = null;
+
+const broadcastRoomList = (io) => {
+    if (roomListTimer) return;
+    roomListTimer = setTimeout(async () => {
+        roomListTimer = null;
+        try {
+            io.emit('room_list_update', await getAllRooms());
+        } catch (err) {
+            console.error('[Controller] room list broadcast failed:', err);
+        }
+    }, ROOM_LIST_DEBOUNCE_MS);
 };
 
 // Every room_state broadcast says whether the server can deliver track audio
@@ -91,7 +104,7 @@ const handleCreateRoom = async (io, socket, { roomId, name, style }) => {
 
     socket.join(roomId);
     await sanitizeRoom(io, roomId);
-    await broadcastRoomList(io);
+    broadcastRoomList(io);
 };
 
 const handleGetRooms = async (io, socket) => {
@@ -111,7 +124,7 @@ const handleDeleteRoom = async (io, socket, { roomId }) => {
         const sockets = await io.in(roomId).fetchSockets();
         sockets.forEach(s => s.leave(roomId));
 
-        await broadcastRoomList(io);
+        broadcastRoomList(io);
     } else {
         socket.emit('error_message', { message: 'Failed to delete room. You may not be the owner.' });
     }
@@ -134,7 +147,7 @@ const handleJoinRoom = async (io, socket, { roomId }) => {
 
     systemMessage(io, roomId, `${username} joined the room`);
     emitRoomState(io, roomId, room);
-    await broadcastRoomList(io);
+    broadcastRoomList(io);
     analyzeUpcoming(io, roomId);
 };
 
@@ -145,7 +158,7 @@ const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
     const username = socket.user?.username || 'A user';
     systemMessage(io, roomId, `${username} left the room`);
     emitRoomState(io, roomId, room);
-    await broadcastRoomList(io);
+    broadcastRoomList(io);
 };
 
 const handleLeaveRoom = async (io, socket, { roomId }) => {

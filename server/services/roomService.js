@@ -141,58 +141,68 @@ const saveRoom = async (roomId, roomData) => {
 };
 
 /**
- * Get all rooms: PostgreSQL is persistent authority, enriched by Redis active state
+ * What the room list needs about a room. The list goes to every connected
+ * client on each join / leave, so it carries no queue, chat or analysis.
+ */
+const summarizeRoom = (room) => ({
+    id: room.id ?? room.roomId,
+    roomId: room.roomId ?? room.id,
+    name: room.name,
+    style: room.style || 'default',
+    ownerId: room.ownerId ?? null,
+    users: room.users || [],
+    nowPlaying: room.currentVideo?.title || null,
+    updatedAt: room.updatedAt
+});
+
+/** Live room state for these ids in one MGET; ids whose state expired are dropped from active_rooms. */
+const loadActiveRooms = async () => {
+    const ids = await redis.smembers('active_rooms').catch(() => []);
+    if (!ids.length) return new Map();
+
+    const values = await redis.mget(ids.map(id => `room:${id}`)).catch(() => []);
+    const live = new Map();
+    const expired = [];
+    ids.forEach((id, i) => {
+        if (!values[i]) return expired.push(id);
+        try {
+            live.set(id, JSON.parse(values[i]));
+        } catch {
+            expired.push(id);
+        }
+    });
+    if (expired.length) redis.srem('active_rooms', ...expired).catch(() => {});
+    return live;
+};
+
+/**
+ * Get all rooms (summaries): PostgreSQL is the persistent authority, enriched
+ * with live state from Redis.
  */
 const getAllRooms = async () => {
+    const live = await loadActiveRooms();
+    let dbRooms;
     try {
-        const dbRooms = await roomRepository.findAllRooms();
-        const activeIds = new Set(await redis.smembers('active_rooms').catch(() => []));
-        const roomMap = new Map();
-
-        // 1. Load active rooms from Redis
-        for (const id of activeIds) {
-            const cached = await redis.get(`room:${id}`).catch(() => null);
-            if (cached) {
-                const parsed = JSON.parse(cached);
-                roomMap.set(id, parsed);
-            } else {
-                await redis.srem('active_rooms', id).catch(() => {});
-            }
-        }
-
-        // 2. Include all persistent rooms from PostgreSQL (even if inactive/idle)
-        for (const dbRoom of dbRooms) {
-            if (!roomMap.has(dbRoom.id)) {
-                roomMap.set(dbRoom.id, {
-                    id: dbRoom.id,
-                    roomId: dbRoom.id,
-                    name: dbRoom.name,
-                    style: dbRoom.style || 'default',
-                    ownerId: dbRoom.ownerId,
-                    hostId: dbRoom.ownerId,
-                    djId: dbRoom.ownerId,
-                    users: [],
-                    usernames: {},
-                    queue: [],
-                    currentVideo: null,
-                    isPlaying: false,
-                    updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
-                });
-            }
-        }
-
-        return Array.from(roomMap.values());
+        dbRooms = await roomRepository.findAllRooms();
     } catch (err) {
         console.error('Error fetching all rooms:', err);
-        // Fallback to active Redis rooms if database is briefly unreachable
-        const activeIds = await redis.smembers('active_rooms').catch(() => []);
-        const rooms = [];
-        for (const id of activeIds) {
-            const r = await redis.get(`room:${id}`).catch(() => null);
-            if (r) rooms.push(JSON.parse(r));
-        }
-        return rooms;
+        // Database briefly unreachable: the live rooms are still worth listing
+        return [...live.values()].map(summarizeRoom);
     }
+
+    const rooms = new Map([...live].map(([id, room]) => [id, summarizeRoom(room)]));
+    // Persistent rooms with nobody in them (idle) are listed too
+    for (const dbRoom of dbRooms) {
+        if (rooms.has(dbRoom.id)) continue;
+        rooms.set(dbRoom.id, summarizeRoom({
+            id: dbRoom.id,
+            name: dbRoom.name,
+            style: dbRoom.style,
+            ownerId: dbRoom.ownerId,
+            updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
+        }));
+    }
+    return [...rooms.values()];
 };
 
 /**
