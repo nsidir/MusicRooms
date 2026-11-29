@@ -24,6 +24,9 @@ import type { ChatMessage, Reactions } from '../../systems/chat/types';
 import { applyReactions, reactionPills } from '../../systems/chat/reactions';
 import type { GifResult } from '../../services/gifs';
 import { API_URL } from '../../services/api';
+import CinemaStage from '../../components/cinema/CinemaStage';
+import CinemaBrowser, { CinemaPlayRequest } from '../../components/cinema/CinemaBrowser';
+import type { CinemaInfo } from '../../services/cinema';
 
 interface SearchResult {
     videoId: string;
@@ -46,6 +49,8 @@ interface RoomState {
     mixSettings?: MixSettings;
     /** The server can stream track audio to the audio engine (absent = no). */
     audioAvailable?: boolean;
+    /** The server has Cinema mode (torrent streaming) enabled. */
+    cinemaAvailable?: boolean;
 }
 
 /** Most messages kept on screen (the server keeps the last 100 with reactions). */
@@ -116,6 +121,9 @@ export default function Room() {
     const [editingTransitionUid, setEditingTransitionUid] = useState<string | null>(null);
     const [editingMetaUid, setEditingMetaUid] = useState<string | null>(null);
     const [menuUid, setMenuUid] = useState<string | null>(null);
+    // Cinema mode: the picker, and a torrent the server is resolving for the room
+    const [cinemaOpen, setCinemaOpen] = useState(false);
+    const [cinemaLoading, setCinemaLoading] = useState<{ title: string; poster: string | null } | null>(null);
     const flatListRef = useRef<FlatList>(null);
     const msgCounter = useRef(0);
 
@@ -133,6 +141,9 @@ export default function Room() {
     }, [roomState.name, roomId, roomState.currentVideo?.title]);
 
     const mixSettings = roomState.mixSettings || DEFAULT_MIX_SETTINGS;
+    const cinemaVideo = roomState.currentVideo?.kind === 'cinema' && roomState.currentVideo.cinema
+        ? roomState.currentVideo as RoomVideoState & { cinema: CinemaInfo }
+        : null;
 
     // --- Socket lifecycle ---
     useEffect(() => {
@@ -186,6 +197,10 @@ export default function Room() {
 
         const onErrorMessage = ({ message }: { message: string }) => showAlert('Error', message);
 
+        const onCinemaLoading = (info: { title: string; poster: string | null } | null) => {
+            if (mounted) setCinemaLoading(info);
+        };
+
         const onRoomClosed = () => {
             showAlert('Room Closed', 'The owner has closed this room.');
             router.replace('/');
@@ -202,6 +217,7 @@ export default function Room() {
         socket.on('dj_denied', onDjDenied);
         socket.on('error_message', onErrorMessage);
         socket.on('room_closed', onRoomClosed);
+        socket.on('cinema_loading', onCinemaLoading);
 
         // Bootstrap: restore identity + connect + join
         (async () => {
@@ -229,6 +245,7 @@ export default function Room() {
             socket.off('dj_denied', onDjDenied);
             socket.off('error_message', onErrorMessage);
             socket.off('room_closed', onRoomClosed);
+            socket.off('cinema_loading', onCinemaLoading);
         };
     }, [roomId]);
 
@@ -345,6 +362,11 @@ export default function Room() {
         return roomState.queue.find(item => item.uid === editingMetaUid) || null;
     })();
 
+    const handleCinemaPlay = (req: CinemaPlayRequest) => {
+        socket.emit('cinema_play', { roomId, ...req });
+        setCinemaOpen(false);
+    };
+
     const handleRequestDj = () => {
         socket.emit('request_dj', { roomId });
     };
@@ -456,7 +478,7 @@ export default function Room() {
                     </TouchableOpacity>
                 )}
             </View>
-            {roomState.currentVideo && (
+            {roomState.currentVideo && !cinemaVideo && (
                 <TrackRow
                     videoId={roomState.currentVideo.videoId}
                     title={roomState.currentVideo.title || roomState.currentVideo.videoId}
@@ -499,6 +521,15 @@ export default function Room() {
                             : <Text>DJ: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
                     </Text>
                 </View>
+                {isDJ && roomState.cinemaAvailable && (
+                    <TouchableOpacity
+                        onPress={() => setCinemaOpen(true)}
+                        className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full border border-gray-600"
+                    >
+                        <Ionicons name="film-outline" size={12} color="#E11D48" />
+                        <Text className="text-xs text-gray-200 ml-1 font-bold">Cinema</Text>
+                    </TouchableOpacity>
+                )}
                 {!isDJ && connected && (
                     <TouchableOpacity
                         onPress={handleRequestDj}
@@ -513,18 +544,37 @@ export default function Room() {
             {roomState.currentVideo && (
                 <View className="flex-row items-center mb-2 px-1">
                     <Text className="text-white font-bold flex-1" numberOfLines={1}>
-                        <Ionicons name="musical-note" size={14} color="#E11D48" />{' '}
+                        <Ionicons name={cinemaVideo ? 'film' : 'musical-note'} size={14} color="#E11D48" />{' '}
                         {roomState.currentVideo.title || roomState.currentVideo.videoId}
                     </Text>
-                    <MetaBadges
-                        meta={roomState.currentVideo}
-                        onPress={isDJ && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
-                    />
+                    {!cinemaVideo && (
+                        <MetaBadges
+                            meta={roomState.currentVideo}
+                            onPress={isDJ && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
+                        />
+                    )}
+                </View>
+            )}
+
+            {cinemaLoading && (
+                <View className="flex-row items-center bg-surface border border-gray-800 rounded-xl p-3 mb-3">
+                    {cinemaLoading.poster ? (
+                        <Image source={{ uri: cinemaLoading.poster }} style={{ width: 32, height: 48, borderRadius: 4 }} />
+                    ) : (
+                        <Ionicons name="film" size={24} color="#E11D48" />
+                    )}
+                    <View className="flex-1 ml-3">
+                        <Text className="text-white text-sm font-bold" numberOfLines={1}>{cinemaLoading.title}</Text>
+                        <Text className="text-gray-400 text-xs">Finding peers and fetching torrent metadata…</Text>
+                    </View>
+                    <ActivityIndicator color="#E11D48" />
                 </View>
             )}
 
             <View className="mb-3">
-                {roomState.currentVideo ? (
+                {cinemaVideo ? (
+                    <CinemaStage video={cinemaVideo} isDJ={isDJ} roomId={roomId} />
+                ) : roomState.currentVideo ? (
                     <DeckStage
                         currentVideo={roomState.currentVideo}
                         transition={roomState.transition || null}
@@ -545,12 +595,12 @@ export default function Room() {
                         )}
                     </View>
                 )}
-                {roomState.currentVideo && (
+                {roomState.currentVideo && !cinemaVideo && (
                     <TransportBar currentVideo={roomState.currentVideo} isDJ={isDJ} roomId={roomId} />
                 )}
             </View>
 
-            <MixPanel
+            {!cinemaVideo && <MixPanel
                 settings={mixSettings}
                 isDJ={isDJ}
                 queueLength={roomState.queue.length}
@@ -558,7 +608,7 @@ export default function Room() {
                 onChange={handleMixSettings}
                 onAutoMixQueue={handleAutoMixQueue}
                 onClearCustom={handleClearCustom}
-            />
+            />}
 
             {renderQueue()}
 
@@ -787,6 +837,9 @@ export default function Room() {
                     )}
                 </Wrapper>
             </View>
+            {cinemaOpen && (
+                <CinemaBrowser visible onClose={() => setCinemaOpen(false)} onPlay={handleCinemaPlay} />
+            )}
             <UserPopup target={popupUser} onClose={() => setPopupUser(null)} />
             <ReactionPicker
                 visible={!!reactingTo}

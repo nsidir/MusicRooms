@@ -24,7 +24,9 @@ const {
     handleStartTransition,
     handleSetTempo,
     handleSendMessage,
-    handleReact
+    handleReact,
+    handleCinemaPlay,
+    handleCinemaStop
 } = require('./controllers/roomController');
 
 const { createGuest, getUser, updateUserSocket } = require('./services/userService');
@@ -143,6 +145,10 @@ const setupSocket = (io) => {
         socket.on('set_track_meta', (data) => handleSetTrackMeta(io, socket, data));
         socket.on('start_transition', (data) => handleStartTransition(io, socket, data));
         socket.on('set_tempo', (data) => handleSetTempo(io, socket, data));
+
+        // --- Cinema mode (validated server-side: DJ only) ---
+        socket.on('cinema_play', (data) => handleCinemaPlay(io, socket, data));
+        socket.on('cinema_stop', (data) => handleCinemaStop(io, socket, data));
 
         // --- Chat ---
         socket.on('message', (data) => handleSendMessage(io, socket, data));

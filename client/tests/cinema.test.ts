@@ -1,0 +1,36 @@
+/// <reference types="node" />
+/**
+ * Cinema mode sync decisions: follower drift handling and DJ player events.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { followAction, leaderCommand, NUDGE_RATE, SEEK_THRESHOLD } from '../systems/cinema/sync';
+
+test('followers stay put when in sync and while buffering', () => {
+    assert.deepEqual(followAction(100.1, 100, false), { kind: 'none', rate: 1 });
+    assert.deepEqual(followAction(50, 100, true), { kind: 'none', rate: 1 });
+});
+
+test('followers nudge the rate for small drift', () => {
+    assert.deepEqual(followAction(101, 100, false), { kind: 'nudge', rate: 1 - NUDGE_RATE });
+    assert.deepEqual(followAction(99, 100, false), { kind: 'nudge', rate: 1 + NUDGE_RATE });
+});
+
+test('followers seek when far off, never before 0', () => {
+    assert.deepEqual(followAction(100 + SEEK_THRESHOLD + 1, 100, false), { kind: 'seek', to: 100, rate: 1 });
+    assert.deepEqual(followAction(10, -1, false), { kind: 'seek', to: 0, rate: 1 });
+});
+
+test('DJ play / pause map to resume / pause only when the room disagrees', () => {
+    assert.deepEqual(leaderCommand('playing', 42, true, 40), { kind: 'resume', position: 42 });
+    assert.equal(leaderCommand('playing', 42, false, 42), null);
+    assert.deepEqual(leaderCommand('paused', 42, false, 42), { kind: 'pause', position: 42 });
+    assert.equal(leaderCommand('paused', 42, true, 42), null);
+});
+
+test('DJ seeks are broadcast only when they move away from the room playhead', () => {
+    assert.deepEqual(leaderCommand('seeked', 600, false, 100), { kind: 'seek', position: 600 });
+    assert.equal(leaderCommand('seeked', 100.5, false, 100), null);
+    assert.deepEqual(leaderCommand('ended', 5000, false, 5000), { kind: 'ended' });
+    assert.equal(leaderCommand('waiting', 1, false, 1), null);
+});

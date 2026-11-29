@@ -28,11 +28,15 @@
     "pg": "^8.23.0",
     "socket.io": "^4.8.3",
     "uuid": "^13.0.0",
+    "webtorrent": "^3.0.21",
     "ytmusic-api": "^5.3.1"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
     "nodemon": "^3.1.11"
+  },
+  "allowScripts": {
+    "node-datachannel@0.32.3": true
   }
 }

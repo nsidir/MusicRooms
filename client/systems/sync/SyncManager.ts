@@ -1,6 +1,7 @@
 import { clock } from './Clock';
 import type { TrackAnalysis } from '../mix/types';
 import { TempoRamp, timelinePosition, timelineRate } from './tempo';
+import type { CinemaInfo } from '../../services/cinema';
 
 export interface RoomVideoState {
     videoId: string;
@@ -15,6 +16,9 @@ export interface RoomVideoState {
     analysis?: TrackAnalysis | null;
     /** Beat-matching tempo ramp ahead of a mix (see tempo.ts); absent = normal speed. */
     tempo?: TempoRamp | null;
+    /** 'cinema' = a torrent stream on screen (Cinema mode); absent = a YouTube track. */
+    kind?: 'cinema';
+    cinema?: CinemaInfo;
 }
 
 export class SyncManager {

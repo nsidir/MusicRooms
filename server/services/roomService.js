@@ -677,7 +677,52 @@ const applyAnalysisUnlocked = async (roomId, videoId, summary) => {
 const pendingAnalysis = (room, lookahead = 3) => {
     if (!room) return [];
     const tracks = [room.currentVideo, ...room.queue.slice(0, lookahead)];
-    return [...new Set(tracks.filter(t => t && !t.analysis).map(t => t.videoId))];
+    return [...new Set(tracks.filter(t => t && !t.analysis && t.kind !== 'cinema').map(t => t.videoId))];
+};
+
+// --- Cinema mode ---
+
+/**
+ * Put a torrent stream on screen for the whole room. It becomes the current
+ * "video" with the usual timeline fields (position / startedAt / paused), so
+ * pause, resume, seek and the clients' drift correction work unchanged; it
+ * starts paused so everyone's player can buffer before the DJ hits play.
+ * `cinema` carries what players need (see controllers/cinemaController).
+ * The music queue is left alone.
+ */
+const playCinemaUnlocked = async (roomId, { title, cinema }) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+
+    room.currentVideo = {
+        kind: 'cinema',
+        videoId: `cinema-${cinema.infoHash}-${cinema.fileIdx}`,
+        title,
+        position: 0,
+        startedAt: Date.now(),
+        paused: true,
+        uid: newUid(),
+        deck: 0,
+        cinema
+    };
+    room.transition = null;
+    room.isPlaying = false;
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** Leave cinema mode: clears the screen if a torrent stream is on it. */
+const stopCinemaUnlocked = async (roomId) => {
+    const room = await getRoom(roomId);
+    if (!room || room.currentVideo?.kind !== 'cinema') return null;
+
+    room.currentVideo = null;
+    room.transition = null;
+    room.isPlaying = false;
+
+    await saveRoom(roomId, room);
+    return room;
 };
 
 /**
@@ -769,6 +814,8 @@ const setTrackMeta = locked(setTrackMetaUnlocked);
 const applyAnalysis = locked(applyAnalysisUnlocked);
 const startTransition = locked(startTransitionUnlocked);
 const setTempo = locked(setTempoUnlocked);
+const playCinema = locked(playCinemaUnlocked);
+const stopCinema = locked(stopCinemaUnlocked);
 
 const playVideo = async (roomId, videoId) => {
     const meta = await fetchVideoMeta(videoId);
@@ -810,5 +857,7 @@ module.exports = {
     startTransition,
     setTempo,
     applyAnalysis,
-    pendingAnalysis
+    pendingAnalysis,
+    playCinema,
+    stopCinema
 };
