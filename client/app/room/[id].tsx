@@ -141,6 +141,13 @@ export default function Room() {
     }, [roomState.name, roomId, roomState.currentVideo?.title]);
 
     const mixSettings = roomState.mixSettings || DEFAULT_MIX_SETTINGS;
+    // Never leave the loading banner up forever (the server gives up after 60 s)
+    useEffect(() => {
+        if (!cinemaLoading) return;
+        const id = setTimeout(() => setCinemaLoading(null), 90_000);
+        return () => clearTimeout(id);
+    }, [cinemaLoading]);
+
     const cinemaVideo = roomState.currentVideo?.kind === 'cinema' && roomState.currentVideo.cinema
         ? roomState.currentVideo as RoomVideoState & { cinema: CinemaInfo }
         : null;
@@ -154,6 +161,8 @@ export default function Room() {
         const onConnect = () => {
             if (!mounted) return;
             setConnected(true);
+            // A torrent load in flight died with the old connection (or server)
+            setCinemaLoading(null);
             joinRoom();
         };
         const onDisconnect = () => mounted && setConnected(false);
