@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useMemo, useState, useCallback } from 'react';
 import YouTube, { YouTubeProps } from 'react-youtube';
 import { View } from 'react-native';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
@@ -51,11 +51,38 @@ const applyVolume = (player: any, volume: number) => {
     } catch (e) { }
 };
 
+/**
+ * Call a YouTube player method, ignoring failures. react-youtube destroys
+ * the player and builds a new iframe on every videoId change; a call on the
+ * old one in that window throws ("Cannot read properties of null (reading
+ * 'src')") — from inside a React effect, that unmounted the whole app.
+ */
+const safeCall = (player: any, method: string, ...args: any[]) => {
+    try {
+        return player?.[method]?.(...args);
+    } catch {
+        return undefined;
+    }
+};
+
 export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, allowJoinOverlay, onReady, onChangeState, onPlayerError, playerRef, width, height }: Props) {
     const internalPlayerRef = useRef<any>(null);
     const [playerState, setPlayerState] = useState('unstarted');
     const [showJoinOverlay, setShowJoinOverlay] = useState(false);
     const volumeRef = useRef(volume);
+
+    // A new video means a new player (see safeCall): forget the old one until
+    // the new one is ready, so nothing talks to a destroyed iframe. Layout
+    // effect: runs before this component's other effects in the same commit.
+    const firstVideo = useRef(true);
+    useLayoutEffect(() => {
+        if (firstVideo.current) {
+            firstVideo.current = false;
+            return;
+        }
+        internalPlayerRef.current = null;
+        setPlayerState('unstarted');
+    }, [videoState.videoId]);
 
     const onPlayerReady = (event: any) => {
         internalPlayerRef.current = event.target;
@@ -64,6 +91,11 @@ export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, a
     };
 
     const onPlayerStateChange = (event: any) => {
+        // The IFrame player restores its saved volume / mute (shared by every
+        // player on the page) when a video loads, and we only send the volume
+        // when it changes: re-assert it on every transition so a deck meant to
+        // be silent or mid-fade never blares at full volume
+        applyVolume(event.target, volumeRef.current);
         const stateStr = YT_STATE_MAP[event.data] || 'unknown';
         setPlayerState(stateStr);
         onChangeState(stateStr);
@@ -116,12 +148,13 @@ export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, a
     // Enforcement: follow the room's play/pause state imperatively.
     // (The DJ drives their own current deck via the visible controls.)
     useEffect(() => {
-        if (!controlled || !internalPlayerRef.current) return;
+        const player = internalPlayerRef.current;
+        if (!controlled || !player) return;
 
         if (videoState.paused && (playerState === 'playing' || playerState === 'buffering')) {
-            internalPlayerRef.current.pauseVideo?.();
+            safeCall(player, 'pauseVideo');
         } else if (!videoState.paused && (playerState === 'paused' || playerState === 'cued' || playerState === 'unstarted')) {
-            internalPlayerRef.current.playVideo?.();
+            safeCall(player, 'playVideo');
         }
     }, [videoState.paused, playerState, controlled]);
 
@@ -148,11 +181,19 @@ export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, a
         } catch (e) { }
     }, [videoState]);
 
+    // Each new player autoplays at YouTube's saved volume until onReady sets
+    // ours: start it muted when it's meant to be silent (a preloading or parked
+    // deck), so it can't blip at full volume. Fixed per video, because any
+    // playerVars change makes react-youtube rebuild the player.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const startMuted = useMemo(() => volume <= 0, [videoState.videoId]);
+
     const opts: YouTubeProps['opts'] = {
         height: height.toString(),
         width: width.toString(),
         playerVars: {
             autoplay: 1,
+            mute: startMuted ? 1 : 0,
             controls: isDJ ? 1 : 0,
             disablekb: isDJ ? 0 : 1,
             modestbranding: 1,

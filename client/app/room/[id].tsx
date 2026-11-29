@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
 import UserPopup, { PopupTarget } from '../../components/UserPopup';
 import DeckStage from '../../components/DeckStage';
+import PlayerBoundary from '../../components/PlayerBoundary';
 import TransportBar from '../../components/TransportBar';
 import MixPanel from '../../components/mix/MixPanel';
 import TransitionEditor from '../../components/mix/TransitionEditor';
@@ -525,15 +526,17 @@ export default function Room() {
 
             <View className="mb-3">
                 {roomState.currentVideo ? (
-                    <DeckStage
-                        currentVideo={roomState.currentVideo}
-                        transition={roomState.transition || null}
-                        queue={roomState.queue}
-                        mixSettings={mixSettings}
-                        isDJ={isDJ}
-                        roomId={roomId}
-                        audioAvailable={roomState.audioAvailable}
-                    />
+                    <PlayerBoundary>
+                        <DeckStage
+                            currentVideo={roomState.currentVideo}
+                            transition={roomState.transition || null}
+                            queue={roomState.queue}
+                            mixSettings={mixSettings}
+                            isDJ={isDJ}
+                            roomId={roomId}
+                            audioAvailable={roomState.audioAvailable}
+                        />
+                    </PlayerBoundary>
                 ) : (
                     <View className="w-full aspect-video bg-surface rounded-2xl justify-center items-center border border-gray-800">
                         <Ionicons name="musical-notes" size={48} color="#333" />
