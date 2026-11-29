@@ -1,4 +1,5 @@
 import { API_URL } from './api';
+import type { SubtitleOption } from '../systems/cinema/subtitles';
 
 export type CinemaType = 'movie' | 'series';
 
@@ -98,6 +99,27 @@ export const cinemaApi = {
         (await getJSON<{ streams: CinemaStream[] }>(`/api/cinema/streams/${type}/${encodeURIComponent(id)}`)).streams,
 
     stats: (infoHash: string) => getJSON<TorrentStats>(`/api/cinema/stats/${infoHash}`),
+
+    /** Subtitles for the file on screen: the torrent's own, then OpenSubtitles. */
+    subtitles: async (info: CinemaInfo) => {
+        const q = new URLSearchParams({
+            infoHash: info.infoHash,
+            fileIdx: String(info.fileIdx),
+            type: info.type,
+            fileName: info.fileName,
+        });
+        if (info.imdbId) q.set('imdbId', info.imdbId);
+        if (info.season) q.set('season', String(info.season));
+        if (info.episode) q.set('episode', String(info.episode));
+        return (await getJSON<{ subtitles: SubtitleOption[] }>(`/api/cinema/subtitles?${q}`)).subtitles;
+    },
+
+    /** A subtitle as WebVTT text. */
+    subtitleVtt: async (option: SubtitleOption) => {
+        const res = await fetch(`${API_URL}${option.path}`);
+        if (!res.ok) throw new Error(`Couldn't load the subtitle (${res.status})`);
+        return res.text();
+    },
 };
 
 export const streamUrl = (info: CinemaInfo) => `${API_URL}${info.streamPath}`;

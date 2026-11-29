@@ -13,11 +13,11 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Rooms** — create public rooms, browse the live room list with listener counts, join with one tap.
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
-- **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip and remove. When a track ends, the next one auto-plays for everyone.
+- **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip, remove and reorder (▲ / ▼ on each row, or *Move to top / bottom*). When a track ends, the next one auto-plays for everyone.
 - **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker and a GIF picker powered by [KLIPY](https://klipy.com). Recent messages (with reactions) are kept for late joiners.
-- **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Films and episodes can be queued alongside songs. Opt-in (`CINEMA_ENABLED=true`).
+- **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Films and episodes can be queued alongside songs. Each viewer sets their own volume and subtitles (from the torrent or OpenSubtitles). Opt-in (`CINEMA_ENABLED=true`).
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
 - **Ownership** — the room's creator is its owner and can close the room for everyone.
 
@@ -262,6 +262,7 @@ MusicRooms/
 | `video_ended` / `play_next` | `{ roomId }` | DJ | Advance to the next queued track |
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
 | `remove_from_queue` | `{ roomId, index }` | DJ | Curate the queue |
+| `move_in_queue` | `{ roomId, uid, toIndex }` | DJ | Move a queued item (clamped to the queue) |
 | `update_mix_settings` | `{ roomId, settings: { mode, crossfadeSeconds, mixEnabled } }` | DJ | Room-wide transition mode |
 | `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
 | `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |
@@ -303,6 +304,8 @@ Each stream shows its quality, seeders, size, source and a browser-compatibility
 - The **DJ's player leads.** Play, pause and scrubbing on its controls go to the room. If the DJ's player stalls to buffer for more than 1.5 s, the room pauses for everyone and resumes when the DJ's player plays again.
 - **Listeners follow.** Drift under 3 s is absorbed by playing 6 % faster or slower, so you don't see a seek. Beyond that they seek, but never while buffering, because torrent seeks are slow. If the browser blocks autoplay, a *Tap to watch* button rejoins at the room's position.
 - When the film ends or the DJ skips, the next queue item plays. *End* leaves cinema mode without advancing.
+
+**Volume and subtitles** are each viewer's own, next to the time readout under the player. The volume is remembered (in the browser on web). The subtitle button lists `.srt` / `.vtt` files shipped in the torrent, matched to the file being played, then [OpenSubtitles](https://www.opensubtitles.org) results from its Stremio addon (`CINEMA_SUBTITLES_ADDON`, empty = off), grouped by language with the release closest to the playing file first. The server converts them to WebVTT (`GET /api/cinema/subtitles`, `GET /api/cinema/subtitle/...`). A timing offset fixes out-of-sync files, and the chosen language is picked again automatically for the next film or episode.
 
 **Queueing.** Anyone can open the picker and **+ Queue** a film or episode; the DJ also gets **▶ Play now**. Films and songs share one queue. A queued film's torrent is resolved when it comes up, while the room shows the loading banner, so consecutive episodes play back to back. A film that won't load (no peers within 60 s) is skipped with a notice in the chat. DJ mix transitions and preloading stop at a film: there is nothing to crossfade into.
 

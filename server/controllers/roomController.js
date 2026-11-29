@@ -14,6 +14,7 @@ const {
     addToQueue,
     addPlaylistToQueue,
     removeFromQueue,
+    moveInQueue,
     playNext,
     updateMixSettings,
     setTransitions,
@@ -362,6 +363,16 @@ const handleRemoveFromQueue = async (io, socket, { roomId, index }) => {
     }
 };
 
+const handleMoveInQueue = async (io, socket, { roomId, uid, toIndex } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await moveInQueue(roomId, uid, toIndex);
+    if (room) {
+        emitRoomState(io, roomId, room);
+        analyzeUpcoming(io, roomId);
+    }
+};
+
 // --- DJ mix (DJ only) ---
 
 const handleUpdateMixSettings = async (io, socket, { roomId, settings }) => {
@@ -630,6 +641,7 @@ module.exports = {
     handleAddToQueue,
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
+    handleMoveInQueue,
     handleUpdateMixSettings,
     handleSetTransitions,
     handleSetTrackMeta,

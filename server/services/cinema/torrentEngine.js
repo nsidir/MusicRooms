@@ -42,8 +42,12 @@ const VIDEO_MIME = {
     '.webm': 'video/webm',
 };
 
+const SUBTITLE_EXTS = new Set(['.srt', '.vtt']);
+const MAX_SUBTITLE_BYTES = 4 << 20;
+
 const extOf = (name) => path.posix.extname(String(name)).toLowerCase();
 const isVideo = (name) => Object.hasOwn(VIDEO_MIME, extOf(name));
+const isSubtitle = (name) => SUBTITLE_EXTS.has(extOf(name));
 const mimeOf = (name) => VIDEO_MIME[extOf(name)] ?? 'application/octet-stream';
 
 // ---------------------------------------------------------------------------
@@ -138,6 +142,44 @@ const pickIndex = (files, fileIdx, season = 0, episode = 0) => {
     }
     if (idx === -1) throw new Error('torrent contains no supported video files');
     return idx;
+};
+
+const EPISODE_TAG = /s(\d{1,2})e(\d{1,3})/i;
+const stripExt = (name) => String(name).slice(0, String(name).length - extOf(name).length);
+
+/**
+ * Subtitle files of a torrent that belong with video `videoIdx`, best first:
+ * same base name as the video, then the episode's SxxEyy, then a sibling or
+ * Subs/ folder. Subtitles tagged with another episode are left out; a torrent
+ * with a single video keeps all of its subtitles.
+ */
+const pickSubtitles = (files, videoIdx, season = 0, episode = 0) => {
+    const video = files[videoIdx];
+    if (!video) return [];
+    const videoPath = String(video.name).toLowerCase();
+    const videoBase = path.posix.basename(stripExt(videoPath));
+    const videoDir = path.posix.dirname(videoPath);
+    const singleVideo = files.filter((f) => isVideo(f.name)).length === 1;
+    const needle = season > 0 && episode > 0 ? `s${pad2(season)}e${pad2(episode)}` : null;
+
+    const ranked = [];
+    for (const [idx, f] of files.entries()) {
+        if (!isSubtitle(f.name) || f.length > MAX_SUBTITLE_BYTES) continue;
+        const name = String(f.name).toLowerCase();
+        const compact = name.replace(/[ ._-]/g, '');
+        const tag = EPISODE_TAG.exec(compact);
+        if (needle && tag && `s${pad2(Number(tag[1]))}e${pad2(Number(tag[2]))}` !== needle) continue;
+
+        let score = 0;
+        if (path.posix.basename(stripExt(name)).startsWith(videoBase)) score += 4;
+        if (needle && compact.includes(needle)) score += 2;
+        const dir = path.posix.dirname(name);
+        if (dir === videoDir || dir.startsWith(`${videoDir}/`) || path.posix.basename(dir).startsWith(videoBase)) score += 1;
+        if (score === 0 && !singleVideo) continue;
+        ranked.push({ idx, name: f.name, score });
+    }
+    return ranked.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).slice(0, 30)
+        .map(({ idx, name }) => ({ idx, name }));
 };
 
 // ---------------------------------------------------------------------------
@@ -284,6 +326,15 @@ const prepare = async (magnetURI, { fileIdx, season = 0, episode = 0 } = {}) => 
     };
 };
 
+/** The active entry for a torrent, re-adding it from its magnet if it was reaped. null = unknown torrent. */
+const entryFor = async (hash, magnetFor) => {
+    const entry = active.get(hash);
+    if (entry?.torrent.files?.length) return entry;
+    const magnet = await magnetFor(hash);
+    if (!magnet) return null;
+    return (await ensureTorrent(magnet)).entry;
+};
+
 /**
  * Express handler body for /api/cinema/stream/:infoHash/:idx/:name.
  * `magnetFor(hash)` recovers the magnet of a torrent that was reaped (or of a
@@ -295,16 +346,13 @@ const serve = async (req, res, { infoHash, idx, magnetFor }) => {
         return res.status(404).type('text').send('not found');
     }
 
-    let entry = active.get(hash);
-    if (!entry || !entry.torrent.files?.length) {
-        const magnet = await magnetFor(hash);
-        if (!magnet) return res.status(404).type('text').send('not found');
-        try {
-            entry = (await ensureTorrent(magnet)).entry;
-        } catch (err) {
-            return res.status(504).type('text').send(errMsg(err));
-        }
+    let entry;
+    try {
+        entry = await entryFor(hash, magnetFor);
+    } catch (err) {
+        return res.status(504).type('text').send(errMsg(err));
     }
+    if (!entry) return res.status(404).type('text').send('not found');
 
     const t = entry.torrent;
     const fileIdx = Number(idx);
@@ -354,6 +402,33 @@ const serve = async (req, res, { infoHash, idx, magnetFor }) => {
     }
 };
 
+/** Subtitle files that go with a playing video (see pickSubtitles); [] when the torrent isn't active. */
+const subtitleFiles = (infoHash, videoIdx, season = 0, episode = 0) => {
+    const t = active.get(String(infoHash).toLowerCase())?.torrent;
+    if (!t?.files?.length) return [];
+    return pickSubtitles(t.files.map((f) => ({ name: f.path || f.name, length: f.length })), videoIdx, season, episode);
+};
+
+/** Reads a subtitle file out of a torrent (downloading its pieces). null = no such subtitle. */
+const readSubtitle = async (infoHash, idx, { magnetFor }) => {
+    const hash = String(infoHash).toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(hash) || !Number.isInteger(idx) || idx < 0) return null;
+    const entry = await entryFor(hash, magnetFor);
+    const f = entry?.torrent.files[idx];
+    if (!f || !isSubtitle(f.name) || f.length > MAX_SUBTITLE_BYTES) return null;
+
+    entry.lastUsed = Date.now();
+    const stream = f.createReadStream();
+    const timer = setTimeout(() => stream.destroy(new Error('timed out reading subtitle from the swarm')), 30_000);
+    try {
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        return Buffer.concat(chunks);
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
 /** Download stats for the room UI. */
 const stats = (infoHash) => {
     const t = active.get(String(infoHash).toLowerCase())?.torrent;
@@ -369,10 +444,14 @@ const stats = (infoHash) => {
 module.exports = {
     VIDEO_MIME,
     isVideo,
+    isSubtitle,
     mimeOf,
     parseRange,
     magnetInfoHash,
     pickIndex,
+    pickSubtitles,
+    subtitleFiles,
+    readSubtitle,
     prepare,
     serve,
     stats,

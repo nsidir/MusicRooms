@@ -33,6 +33,19 @@ const html = (src: string, poster: string | null | undefined, controls: boolean)
   v.addEventListener('ended', function(){ send('event', { name: 'ended' }); });
   v.addEventListener('error', function(){ send('error', { code: v.error ? v.error.code : 0 }); });
   setInterval(function(){ send('time'); }, 400);
+  var subtitleUrl = null;
+  function setSubtitle(vtt) {
+    var old = v.querySelectorAll('track');
+    for (var i = 0; i < old.length; i++) old[i].remove();
+    if (subtitleUrl) URL.revokeObjectURL(subtitleUrl);
+    subtitleUrl = null;
+    if (vtt === null) return;
+    subtitleUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+    var t = document.createElement('track');
+    t.kind = 'subtitles'; t.label = 'Subtitles'; t.src = subtitleUrl; t.default = true;
+    v.appendChild(t);
+    t.track.mode = 'showing';
+  }
   window.__cmd = function(c) {
     try {
       if (c.op === 'play') v.play().then(function(){ send('play_result', { ok: true }); }, function(e){ send('play_result', { ok: e && e.name !== 'NotAllowedError' }); });
@@ -41,6 +54,7 @@ const html = (src: string, poster: string | null | undefined, controls: boolean)
       else if (c.op === 'rate') v.playbackRate = c.value;
       else if (c.op === 'muted') v.muted = c.value;
       else if (c.op === 'volume') v.volume = c.value;
+      else if (c.op === 'subtitle') setSubtitle(c.value);
       else if (c.op === 'fullscreen') (v.webkitEnterFullscreen || v.requestFullscreen).call(v);
     } catch (e) {}
     send('time');
@@ -93,6 +107,7 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
         isBuffering: () => snap.current.buffering,
         setMuted: (m) => cmd('muted', m),
         setVolume: (v) => cmd('volume', Math.min(1, Math.max(0, v))),
+        setSubtitle: (vtt) => cmd('subtitle', vtt),
         fullscreen: () => cmd('fullscreen'),
     }), []);
 

@@ -1,4 +1,4 @@
-import React, { forwardRef, useImperativeHandle, useRef } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import type { CinemaPlayerHandle, CinemaPlayerProps } from './types';
 
 const MEDIA_ERRORS: Record<number, string> = {
@@ -15,6 +15,31 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
 ) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const bufferingRef = useRef(false);
+    const subtitleUrlRef = useRef<string | null>(null);
+
+    // The track is a blob: URL so it is same-origin whatever host serves the API
+    const setSubtitle = (vtt: string | null) => {
+        const v = videoRef.current;
+        if (!v) return;
+        v.querySelectorAll('track').forEach(t => t.remove());
+        if (subtitleUrlRef.current) URL.revokeObjectURL(subtitleUrlRef.current);
+        subtitleUrlRef.current = null;
+        if (vtt === null) return;
+
+        const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+        subtitleUrlRef.current = url;
+        const track = document.createElement('track');
+        track.kind = 'subtitles';
+        track.label = 'Subtitles';
+        track.src = url;
+        track.default = true;
+        v.appendChild(track);
+        track.track.mode = 'showing';
+    };
+
+    useEffect(() => () => {
+        if (subtitleUrlRef.current) URL.revokeObjectURL(subtitleUrlRef.current);
+    }, []);
 
     useImperativeHandle(ref, () => ({
         play: async () => {
@@ -46,6 +71,7 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
         isBuffering: () => bufferingRef.current || (videoRef.current?.readyState ?? 0) < 3,
         setMuted: (m) => { if (videoRef.current) videoRef.current.muted = m; },
         setVolume: (vol) => { if (videoRef.current) videoRef.current.volume = Math.min(1, Math.max(0, vol)); },
+        setSubtitle,
         fullscreen: () => {
             const v = videoRef.current as any;
             (v?.requestFullscreen || v?.webkitEnterFullscreen)?.call(v);

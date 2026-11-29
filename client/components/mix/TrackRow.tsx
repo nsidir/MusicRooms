@@ -4,7 +4,35 @@ import { Ionicons } from '@expo/vector-icons';
 import { TrackMeta } from '../../systems/mix/types';
 import { CamelotBadge, formatDuration, SPARKLE_GREEN, thumbnailUrl } from './ui';
 
-interface TrackRowProps {
+export interface ReorderProps {
+    /** DJ only: move the item one place up / down (undefined = can't). */
+    onMoveUp?: () => void;
+    onMoveDown?: () => void;
+}
+
+/** Stacked ▲ / ▼ buttons for reordering a queued item. */
+function ReorderButtons({ onMoveUp, onMoveDown }: ReorderProps) {
+    if (!onMoveUp && !onMoveDown) return null;
+    const button = (icon: 'chevron-up' | 'chevron-down', label: string, onPress?: () => void) => (
+        <TouchableOpacity
+            onPress={onPress}
+            disabled={!onPress}
+            accessibilityLabel={label}
+            hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+            style={{ paddingHorizontal: 4, opacity: onPress ? 1 : 0.25 }}
+        >
+            <Ionicons name={icon} size={16} color="#9CA3AF" />
+        </TouchableOpacity>
+    );
+    return (
+        <View className="pl-2">
+            {button('chevron-up', 'Move up', onMoveUp)}
+            {button('chevron-down', 'Move down', onMoveDown)}
+        </View>
+    );
+}
+
+interface TrackRowProps extends ReorderProps {
     videoId: string;
     title: string;
     subtitle?: string;
@@ -18,7 +46,7 @@ interface TrackRowProps {
  * A track in the mix list: artwork, title, and the DJ column — BPM, Camelot
  * key and length (from analysis, or the DJ's own tags).
  */
-export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu }: TrackRowProps) {
+export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu, onMoveUp, onMoveDown }: TrackRowProps) {
     const duration = formatDuration(meta.analysis?.duration);
     return (
         <View className="flex-row items-center py-2">
@@ -44,6 +72,7 @@ export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu }:
                     <Text className="text-gray-600 text-[10px]">not analysed</Text>
                 )}
             </View>
+            <ReorderButtons onMoveUp={onMoveUp} onMoveDown={onMoveDown} />
             {onMenu ? (
                 <TouchableOpacity onPress={onMenu} className="pl-3 py-2" accessibilityLabel="Track options">
                     <Ionicons name="ellipsis-vertical" size={16} color="#9CA3AF" />
@@ -54,7 +83,7 @@ export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu }:
 }
 
 /** A queued film / episode: poster, title, quality. */
-export function CinemaRow({ title, subtitle, poster, quality, onMenu }: {
+export function CinemaRow({ title, subtitle, poster, quality, onMenu, onMoveUp, onMoveDown }: ReorderProps & {
     title: string;
     subtitle?: string;
     poster?: string | null;
@@ -77,6 +106,7 @@ export function CinemaRow({ title, subtitle, poster, quality, onMenu }: {
                 {!!subtitle && <Text className="text-gray-400 text-xs mt-0.5" numberOfLines={1}>{subtitle}</Text>}
             </View>
             {!!quality && <Text className="text-gray-300 text-xs">{quality}</Text>}
+            <ReorderButtons onMoveUp={onMoveUp} onMoveDown={onMoveDown} />
             {onMenu ? (
                 <TouchableOpacity onPress={onMenu} className="pl-3 py-2" accessibilityLabel="Options">
                     <Ionicons name="ellipsis-vertical" size={16} color="#9CA3AF" />

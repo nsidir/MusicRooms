@@ -326,6 +326,12 @@ export default function Room() {
     const handleSkip = () => socket.emit('play_next', { roomId });
 
     const handleRemoveFromQueue = (index: number) => socket.emit('remove_from_queue', { roomId, index });
+    const handleMoveInQueue = (uid: string, toIndex: number) => socket.emit('move_in_queue', { roomId, uid, toIndex });
+    // DJ: ▲ / ▼ on a queued row (undefined at the ends)
+    const reorderProps = (uid: string | undefined, index: number) => (isDJ && uid ? {
+        onMoveUp: index > 0 ? () => handleMoveInQueue(uid, index - 1) : undefined,
+        onMoveDown: index < roomState.queue.length - 1 ? () => handleMoveInQueue(uid, index + 1) : undefined,
+    } : {});
 
     // --- DJ mix ---
     const handleMixSettings = (patch: Partial<MixSettings>) =>
@@ -530,6 +536,7 @@ export default function Room() {
                                 poster={item.poster}
                                 quality={item.quality}
                                 onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                                {...reorderProps(item.uid, index)}
                             />
                         ) : (
                             <TrackRow
@@ -538,6 +545,7 @@ export default function Room() {
                                 subtitle={`#${index + 1} in queue`}
                                 meta={item}
                                 onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                                {...reorderProps(item.uid, index)}
                             />
                         )}
                     </View>
@@ -613,7 +621,7 @@ export default function Room() {
             <View className="mb-3">
                 {cinemaVideo ? (
                     <PlayerBoundary>
-                        <CinemaStage video={cinemaVideo} isDJ={isDJ} roomId={roomId} />
+                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} />
                     </PlayerBoundary>
                 ) : roomState.currentVideo ? (
                     <PlayerBoundary>
@@ -783,16 +791,23 @@ export default function Room() {
                 const index = roomState.queue.findIndex(item => item.uid === menuUid);
                 const track = index >= 0 ? roomState.queue[index] : roomState.currentVideo;
                 if (!track) return null;
+                const last = roomState.queue.length - 1;
+                const moveActions = index >= 0 ? [
+                    ...(index > 0 ? [{ label: 'Move to top', icon: 'arrow-up-outline' as const, onPress: () => handleMoveInQueue(menuUid, 0) }] : []),
+                    ...(index < last ? [{ label: 'Move to bottom', icon: 'arrow-down-outline' as const, onPress: () => handleMoveInQueue(menuUid, last) }] : []),
+                ] : [];
                 return (
                     <TrackMenu
                         title={track.title || track.videoId}
                         onClose={() => setMenuUid(null)}
                         actions={index >= 0 && roomState.queue[index].kind === 'cinema' ? [
+                            ...moveActions,
                             { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
                         ] : [
                             { label: 'BPM & key', icon: 'speedometer-outline', onPress: () => setEditingMetaUid(menuUid) },
                             ...(index >= 0 ? [
                                 { label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) },
+                                ...moveActions,
                                 { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
                             ] : [])
                         ]}

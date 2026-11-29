@@ -578,6 +578,24 @@ const removeFromQueueUnlocked = async (roomId, index) => {
     return room;
 };
 
+/**
+ * Move a queued item (by uid, so a stale index can't move the wrong one) to
+ * position `toIndex`, clamped to the queue. Transitions stay with their item.
+ */
+const moveInQueueUnlocked = async (roomId, uid, toIndex) => {
+    const room = await getRoom(roomId);
+    if (!room || typeof uid !== 'string' || !Number.isInteger(toIndex)) return null;
+    const from = room.queue.findIndex(item => item.uid === uid);
+    if (from < 0) return null;
+    const to = Math.max(0, Math.min(room.queue.length - 1, toIndex));
+    if (to === from) return null;
+
+    const [item] = room.queue.splice(from, 1);
+    room.queue.splice(to, 0, item);
+    await saveRoom(roomId, room);
+    return room;
+};
+
 const playNextUnlocked = async (roomId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
@@ -865,6 +883,7 @@ const pauseVideo = locked(pauseVideoUnlocked);
 const resumeVideo = locked(resumeVideoUnlocked);
 const seekVideo = locked(seekVideoUnlocked);
 const removeFromQueue = locked(removeFromQueueUnlocked);
+const moveInQueue = locked(moveInQueueUnlocked);
 const playNext = locked(playNextUnlocked);
 const updateMixSettings = locked(updateMixSettingsUnlocked);
 const setTransitions = locked(setTransitionsUnlocked);
@@ -910,6 +929,7 @@ module.exports = {
     addToQueue,
     addPlaylistToQueue,
     removeFromQueue,
+    moveInQueue,
     playNext,
     updateMixSettings,
     setTransitions,

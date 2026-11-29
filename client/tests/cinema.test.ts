@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { followAction, leaderCommand, NUDGE_RATE, SEEK_THRESHOLD } from '../systems/cinema/sync';
+import { autoPick, groupSubtitles, shiftVtt, SubtitleOption } from '../systems/cinema/subtitles';
 
 test('followers stay put when in sync and while buffering', () => {
     assert.deepEqual(followAction(100.1, 100, false), { kind: 'none', rate: 1 });
@@ -42,4 +43,27 @@ test('the DJ mixer only sees the queue up to the first film', async () => {
     assert.deepEqual(mixableQueue([song('a'), song('b')]).map(i => i.uid), ['a', 'b']);
     assert.deepEqual(mixableQueue([song('a'), film, song('b')]).map(i => i.uid), ['a']);
     assert.deepEqual(mixableQueue([film, song('b')]), []);
+});
+
+// --- Subtitles ---
+
+test('shiftVtt moves cue timings and clamps at zero', () => {
+    const vtt = 'WEBVTT\n\n1\n00:00:01.500 --> 00:00:03.000\nAt 00:00:01.500 it says\n\n00:59.000 --> 01:00.250\nx\n';
+    assert.equal(
+        shiftVtt(vtt, 2),
+        'WEBVTT\n\n1\n00:00:03.500 --> 00:00:05.000\nAt 00:00:01.500 it says\n\n00:01:01.000 --> 00:01:02.250\nx\n'
+    );
+    assert.ok(shiftVtt(vtt, -2).includes('00:00:00.000 --> 00:00:01.000'));
+    assert.equal(shiftVtt(vtt, 0), vtt);
+});
+
+const opt = (id: string, lang: string, language: string): SubtitleOption =>
+    ({ id, lang, language, source: 'opensubtitles', name: null, path: `/x/${id}` });
+
+test('subtitle groups put the preferred language first, unknown last', () => {
+    const options = [opt('1', 'und', 'Unknown language'), opt('2', 'gre', 'Greek'), opt('3', 'eng', 'English'), opt('4', 'eng', 'English'), opt('5', 'fre', 'French')];
+    assert.deepEqual(groupSubtitles(options, 'gre').map(g => g.lang), ['gre', 'eng', 'fre', 'und']);
+    assert.deepEqual(groupSubtitles(options, null).map(g => g.lang), ['eng', 'fre', 'gre', 'und']);
+    assert.equal(autoPick(options, 'eng')?.id, '3');
+    assert.equal(autoPick(options, null), null);
 });

@@ -6,11 +6,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import CinemaPlayer from './CinemaPlayer';
+import SubtitleMenu from './SubtitleMenu';
+import VolumeControl, { savedVolume, VolumeState } from './VolumeControl';
 import type { CinemaPlayerHandle } from './types';
 import { RoomVideoState, SyncManager } from '../../systems/sync/SyncManager';
 import { useCinemaSync } from '../../systems/cinema/useCinemaSync';
 import { CinemaInfo, cinemaApi, formatBytes, streamUrl, TorrentStats } from '../../services/cinema';
 import { socket } from '../../services/socket';
+import { autoPick, shiftVtt, SubtitleOption } from '../../systems/cinema/subtitles';
+
+// The viewer's subtitle language, so the next film / episode picks it up
+let preferredLang: string | null = null;
 
 interface Props {
     video: RoomVideoState & { cinema: CinemaInfo };
@@ -30,16 +36,16 @@ const formatTime = (s: number | null): string => {
 /**
  * Cinema mode screen: the torrent stream in a synced video player, with a
  * small control row. The DJ drives the room with the player's own controls;
- * everyone else gets mute / fullscreen and follows.
+ * everyone else follows. Volume and subtitles are each viewer's own.
+ * Mounted per film (keyed by videoId), so its state starts fresh.
  */
 export default function CinemaStage({ video, isDJ, roomId }: Props) {
     const playerRef = useRef<CinemaPlayerHandle | null>(null);
-    const { ready, needsTap, stalled, onReady, onEvent, tapToJoin } = useCinemaSync(video, isDJ, roomId, playerRef);
+    const { ready, needsTap, stalled, onReady: onSyncReady, onEvent, tapToJoin } = useCinemaSync(video, isDJ, roomId, playerRef);
     // Player errors, keyed by stream so a new stream starts clean
     const [errorState, setErrorState] = useState<{ videoId: string; message: string } | null>(null);
     const error = errorState?.videoId === video.videoId ? errorState.message : null;
     const setError = (message: string) => setErrorState({ videoId: video.videoId, message });
-    const [muted, setMuted] = useState(false);
     const [stats, setStats] = useState<TorrentStats | null>(null);
     const info = video.cinema;
 
@@ -65,9 +71,75 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
 
     const position = SyncManager.getExpectedTime(video);
 
-    const toggleMute = () => {
-        playerRef.current?.setMuted(!muted);
-        setMuted(!muted);
+    // --- Volume (this viewer only) ---
+    const applyVolume = ({ volume, muted }: VolumeState) => {
+        playerRef.current?.setVolume(volume);
+        playerRef.current?.setMuted(muted);
+    };
+
+    // --- Subtitles (this viewer only) ---
+    const [subtitleOptions, setSubtitleOptions] = useState<SubtitleOption[] | null>(null);
+    const [subtitleError, setSubtitleError] = useState<string | null>(null);
+    const [subtitle, setSubtitle] = useState<{ id: string; vtt: string } | null>(null);
+    const [loadingSubtitle, setLoadingSubtitle] = useState<string | null>(null);
+    const [subtitleOffset, setSubtitleOffset] = useState(0);
+    const [subtitleMenu, setSubtitleMenu] = useState(false);
+    const subtitleRequest = useRef(0);
+    const listRequested = useRef(false);
+
+    const loadSubtitleList = () => {
+        if (listRequested.current) return;
+        listRequested.current = true;
+        cinemaApi.subtitles(info)
+            .then(options => {
+                setSubtitleOptions(options);
+                const pick = autoPick(options, preferredLang);
+                if (pick) selectSubtitle(pick, false);
+            })
+            .catch(e => {
+                listRequested.current = false;
+                setSubtitleOptions([]);
+                setSubtitleError(e?.message || "Couldn't look up subtitles");
+            });
+    };
+
+    const selectSubtitle = (option: SubtitleOption | null, remember = true) => {
+        const request = ++subtitleRequest.current;
+        if (remember) preferredLang = option?.lang ?? null;
+        if (!option) {
+            setSubtitle(null);
+            setLoadingSubtitle(null);
+            return;
+        }
+        setLoadingSubtitle(option.id);
+        setSubtitleError(null);
+        cinemaApi.subtitleVtt(option)
+            .then(vtt => { if (request === subtitleRequest.current) setSubtitle({ id: option.id, vtt }); })
+            .catch(e => { if (request === subtitleRequest.current) setSubtitleError(e?.message || "Couldn't load that subtitle"); })
+            .finally(() => { if (request === subtitleRequest.current) setLoadingSubtitle(null); });
+    };
+
+    // Look up subtitles straight away when the viewer already has a language
+    useEffect(() => {
+        if (preferredLang) loadSubtitleList();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    const shownVtt = subtitle ? shiftVtt(subtitle.vtt, subtitleOffset) : null;
+    useEffect(() => {
+        playerRef.current?.setSubtitle(shownVtt);
+    }, [shownVtt]);
+
+    // A (re)loaded player starts with the viewer's own volume and subtitles
+    const onReady = () => {
+        applyVolume(savedVolume());
+        playerRef.current?.setSubtitle(shownVtt);
+        onSyncReady();
+    };
+
+    const openSubtitles = () => {
+        loadSubtitleList();
+        setSubtitleMenu(true);
     };
 
     const stop = () => socket.emit('cinema_stop', { roomId });
@@ -146,11 +218,10 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
                         stats ? `${stats.peers} peers · ${formatBytes(stats.downloadSpeed)}/s` : null,
                     ].filter(Boolean).join('  ·  ')}
                 </Text>
-                {!isDJ && (
-                    <TouchableOpacity onPress={toggleMute} accessibilityLabel={muted ? 'Unmute' : 'Mute'} className="p-2">
-                        <Ionicons name={muted ? 'volume-mute' : 'volume-high'} size={16} color="#ccc" />
-                    </TouchableOpacity>
-                )}
+                <VolumeControl onChange={applyVolume} />
+                <TouchableOpacity onPress={openSubtitles} accessibilityLabel="Subtitles" className="p-2">
+                    <Ionicons name={subtitle ? 'chatbox-ellipses' : 'chatbox-ellipses-outline'} size={16} color={subtitle ? '#E11D48' : '#ccc'} />
+                </TouchableOpacity>
                 <TouchableOpacity onPress={() => playerRef.current?.fullscreen()} accessibilityLabel="Fullscreen" className="p-2">
                     <Ionicons name="expand" size={16} color="#ccc" />
                 </TouchableOpacity>
@@ -161,6 +232,19 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
                     </TouchableOpacity>
                 )}
             </View>
+            {subtitleMenu && (
+                <SubtitleMenu
+                    options={subtitleOptions}
+                    error={subtitleError}
+                    selectedId={subtitle?.id ?? null}
+                    loadingId={loadingSubtitle}
+                    offset={subtitleOffset}
+                    preferredLang={preferredLang}
+                    onSelect={selectSubtitle}
+                    onOffset={setSubtitleOffset}
+                    onClose={() => setSubtitleMenu(false)}
+                />
+            )}
             {isDJ && video.paused && ready && !error && (
                 <Text className="text-gray-500 text-xs px-1 mt-1">
                     Paused for everyone — press play on the video when the room is ready.

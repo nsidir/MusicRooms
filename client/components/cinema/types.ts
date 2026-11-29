@@ -12,6 +12,8 @@ export interface CinemaPlayerHandle {
     isBuffering(): boolean;
     setMuted(muted: boolean): void;
     setVolume(volume: number): void; // 0..1
+    /** Show a WebVTT document as the subtitle track; null hides subtitles. */
+    setSubtitle(vtt: string | null): void;
     fullscreen(): void;
 }
 
