@@ -173,9 +173,10 @@ test('only the DJ can start cinema; prepare failures are reported to the DJ', as
     assert.ok(dj);
 });
 
-test('cinema shares the music timeline: resume, seek, and ending leaves cinema mode', async () => {
+test('cinema shares the music timeline: resume, seek, and ending plays the next queue item', async () => {
     const { roomId, io, dj } = await setupRoom();
-    await rs.addToQueue(roomId, videoId());
+    const nextSong = videoId();
+    await rs.addToQueue(roomId, nextSong);
     await withPrepare(prepared, () => ctl.handleCinemaPlay(io, dj, request(roomId)));
 
     await ctl.handleResumeVideo(io, dj, { roomId, position: 0 });
@@ -190,18 +191,82 @@ test('cinema shares the music timeline: resume, seek, and ending leaves cinema m
 
     await ctl.handleVideoEnded(io, dj, { roomId, videoId: io.lastRoomState().currentVideo.videoId });
     const room = io.lastRoomState();
-    assert.equal(room.currentVideo, null);
-    assert.equal(room.queue.length, 1, 'the music queue does not auto-advance');
+    assert.equal(room.currentVideo.videoId, nextSong);
+    assert.equal(room.queue.length, 0);
 });
 
-test('cinema_stop clears a cinema video but never a music track', async () => {
+test('anyone can queue films; they play in order when the current item ends', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    const listener = fakeSocket('listener');
+    await ctl.handlePlayVideo(io, dj, { roomId, videoId: videoId() });
+
+    await ctl.handleCinemaQueue(io, listener, request(roomId, { title: 'Show', type: 'series', season: 1, episode: 1 }));
+    await ctl.handleCinemaQueue(io, listener, request(roomId, { title: 'Show', type: 'series', season: 1, episode: 2 }));
+    let room = io.lastRoomState();
+    assert.deepEqual(room.queue.map(i => [i.kind, i.title]), [['cinema', 'Show · S01E01'], ['cinema', 'Show · S01E02']]);
+    assert.equal(room.queue[0].request.stream.infoHash, HASH);
+
+    const seen = [];
+    await withPrepare(async (magnet, opts) => { seen.push(opts.episode); return prepared(); }, async () => {
+        await ctl.handlePlayNext(io, dj, { roomId });
+        room = io.lastRoomState();
+        assert.equal(room.currentVideo.kind, 'cinema');
+        assert.equal(room.currentVideo.title, 'Show · S01E01');
+        assert.equal(room.currentVideo.cinema.episode, 1);
+        assert.equal(room.queue.length, 1);
+        assert.equal(room.nextCinema, undefined, 'never broadcast');
+
+        await ctl.handleVideoEnded(io, dj, { roomId, videoId: room.currentVideo.videoId });
+        assert.equal(io.lastRoomState().currentVideo.title, 'Show · S01E02');
+    });
+    assert.deepEqual(seen, [1, 2]);
+});
+
+test('a queued film that fails to load is skipped', async () => {
     const { roomId, io, dj } = await setupRoom();
     await ctl.handlePlayVideo(io, dj, { roomId, videoId: videoId() });
-    const before = io.emitted.length;
-    await ctl.handleCinemaStop(io, dj, { roomId });
-    assert.equal(io.emitted.length, before);
+    await ctl.handleCinemaQueue(io, dj, request(roomId));
+    const song = videoId();
+    await rs.addToQueue(roomId, song);
 
-    await withPrepare(prepared, () => ctl.handleCinemaPlay(io, dj, request(roomId)));
-    await ctl.handleCinemaStop(io, dj, { roomId });
-    assert.equal(io.lastRoomState().currentVideo, null);
+    await withPrepare(async () => { throw new Error('no peers'); }, () => ctl.handlePlayNext(io, dj, { roomId }));
+    assert.equal(io.lastRoomState().currentVideo.videoId, song);
+    assert.ok(io.emitted.some(e => e.event === 'message' && /Couldn't load Sintel/.test(e.data.text)));
+});
+
+test('DJ queueing a film into an idle room plays it; listeners cannot queue outside the room', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    await withPrepare(prepared, () => ctl.handleCinemaQueue(io, dj, request(roomId)));
+    assert.equal(io.lastRoomState().currentVideo.kind, 'cinema');
+
+    const before = io.emitted.length;
+    await ctl.handleCinemaQueue(io, fakeSocket('stranger'), request(roomId));
+    assert.equal(io.emitted.length, before);
+});
+
+test('no mix transition into or out of a film', async () => {
+    const AUTOMATION = {
+        volume: { shape: 'smooth_crossfade', lane: { out: [[0, 1], [1, 0]], in: [[0, 0], [1, 1]] } },
+        eq: { shape: 'none', low: { out: [[0, 1], [1, 1]], in: [[0, 1], [1, 1]] } },
+        filter: { shape: 'none', outType: null, inType: null, lane: { out: [[0, 1], [1, 1]], in: [[0, 1], [1, 1]] } },
+        effect: { shape: 'none' }
+    };
+    const mixInto = (roomId, fromVideoId) => rs.startTransition(roomId, {
+        fromVideoId,
+        startAt: Date.now() + 1000,
+        transition: { preset: 'fade', automation: AUTOMATION, length: 4, introSkip: 0 },
+    });
+
+    const { roomId, io, dj } = await setupRoom();
+    const playing = videoId();
+    await ctl.handlePlayVideo(io, dj, { roomId, videoId: playing });
+    await ctl.handleCinemaQueue(io, dj, request(roomId));
+    assert.equal(await mixInto(roomId, playing), null);
+
+    // The same spec works into a song (so the rejection above is the film's doing)
+    const other = await setupRoom();
+    const first = videoId();
+    await ctl.handlePlayVideo(other.io, other.dj, { roomId: other.roomId, videoId: first });
+    await rs.addToQueue(other.roomId, videoId());
+    assert.ok(await mixInto(other.roomId, first));
 });

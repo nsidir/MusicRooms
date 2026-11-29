@@ -11,10 +11,10 @@ import MixPanel from '../../components/mix/MixPanel';
 import TransitionEditor from '../../components/mix/TransitionEditor';
 import TrackMetaEditor from '../../components/mix/TrackMetaEditor';
 import { MetaBadges } from '../../components/mix/ui';
-import { HandoffPill, TrackRow } from '../../components/mix/TrackRow';
+import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
-import { DEFAULT_MIX_SETTINGS, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
+import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
 import { autoTransition, describeMode } from '../../systems/mix/resolve';
 import { socket, initializeSocket } from '../../services/socket';
 import ChatMessageItem from '../../components/chat/ChatMessageItem';
@@ -340,10 +340,18 @@ export default function Room() {
         return cur ? { title: cur.title || cur.videoId, videoId: cur.videoId, bpm: cur.bpm, key: cur.key, analysis: cur.analysis } : null;
     };
 
+    // A handoff into queue item `index` can be mixed only between two songs
+    const isMixable = (index: number): boolean => {
+        const item = roomState.queue[index];
+        const before = index > 0 ? roomState.queue[index - 1] : roomState.currentVideo;
+        return !!item && item.kind !== 'cinema' && before?.kind !== 'cinema';
+    };
+
     // "Auto" for a whole queue: a suggested transition into every track
     const handleAutoMixQueue = () => {
         const transitions: Record<string, TransitionSpec> = {};
         roomState.queue.forEach((item, i) => {
+            if (!isMixable(i)) return;
             transitions[item.uid] = autoTransition(trackBefore(i) || {}, item);
         });
         setTransitions(transitions);
@@ -375,6 +383,8 @@ export default function Room() {
         socket.emit('cinema_play', { roomId, ...req });
         setCinemaOpen(false);
     };
+
+    const handleCinemaQueue = (req: CinemaPlayRequest) => socket.emit('cinema_queue', { roomId, ...req });
 
     const handleRequestDj = () => {
         socket.emit('request_dj', { roomId });
@@ -455,6 +465,7 @@ export default function Room() {
 
     // The handoff into a queued track ("✦ Auto ›"). The DJ taps it to open the editor.
     const renderTransitionRow = (item: QueueItem, index: number) => {
+        if (!isMixable(index)) return null;
         const custom = mixSettings.mixEnabled && item.transition ? item.transition : null;
         const mixing = mixSettings.mode !== 'off' || !!custom;
         if (!isDJ && !mixing) return null;
@@ -487,6 +498,14 @@ export default function Room() {
                     </TouchableOpacity>
                 )}
             </View>
+            {cinemaVideo && (
+                <CinemaRow
+                    title={cinemaVideo.title || 'Film'}
+                    subtitle="Now showing"
+                    poster={cinemaVideo.cinema.poster}
+                    quality={cinemaVideo.cinema.quality}
+                />
+            )}
             {roomState.currentVideo && !cinemaVideo && (
                 <TrackRow
                     videoId={roomState.currentVideo.videoId}
@@ -503,13 +522,23 @@ export default function Room() {
                 roomState.queue.map((item, index) => (
                     <View key={item.uid || `${item.videoId}-${index}`}>
                         {renderTransitionRow(item, index)}
-                        <TrackRow
-                            videoId={item.videoId}
-                            title={item.title}
-                            subtitle={`#${index + 1} in queue`}
-                            meta={item}
-                            onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
-                        />
+                        {item.kind === 'cinema' ? (
+                            <CinemaRow
+                                title={item.title}
+                                subtitle={`#${index + 1} in queue`}
+                                poster={item.poster}
+                                quality={item.quality}
+                                onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                            />
+                        ) : (
+                            <TrackRow
+                                videoId={item.videoId}
+                                title={item.title}
+                                subtitle={`#${index + 1} in queue`}
+                                meta={item}
+                                onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                            />
+                        )}
                     </View>
                 ))
             )}
@@ -530,10 +559,10 @@ export default function Room() {
                             : <Text>DJ: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
                     </Text>
                 </View>
-                {isDJ && roomState.cinemaAvailable && (
+                {roomState.cinemaAvailable && (
                     <TouchableOpacity
                         onPress={() => setCinemaOpen(true)}
-                        className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full border border-gray-600"
+                        className={`flex-row items-center bg-gray-800 px-3 py-1 rounded-full border border-gray-600 ${isDJ ? '' : 'mr-2'}`}
                     >
                         <Ionicons name="film-outline" size={12} color="#E11D48" />
                         <Text className="text-xs text-gray-200 ml-1 font-bold">Cinema</Text>
@@ -587,7 +616,7 @@ export default function Room() {
                     <DeckStage
                         currentVideo={roomState.currentVideo}
                         transition={roomState.transition || null}
-                        queue={roomState.queue}
+                        queue={mixableQueue(roomState.queue)}
                         mixSettings={mixSettings}
                         isDJ={isDJ}
                         roomId={roomId}
@@ -753,7 +782,9 @@ export default function Room() {
                     <TrackMenu
                         title={track.title || track.videoId}
                         onClose={() => setMenuUid(null)}
-                        actions={[
+                        actions={index >= 0 && roomState.queue[index].kind === 'cinema' ? [
+                            { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
+                        ] : [
                             { label: 'BPM & key', icon: 'speedometer-outline', onPress: () => setEditingMetaUid(menuUid) },
                             ...(index >= 0 ? [
                                 { label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) },
@@ -847,7 +878,13 @@ export default function Room() {
                 </Wrapper>
             </View>
             {cinemaOpen && (
-                <CinemaBrowser visible onClose={() => setCinemaOpen(false)} onPlay={handleCinemaPlay} />
+                <CinemaBrowser
+                    visible
+                    isDJ={isDJ}
+                    onClose={() => setCinemaOpen(false)}
+                    onPlay={handleCinemaPlay}
+                    onQueue={handleCinemaQueue}
+                />
             )}
             <UserPopup target={popupUser} onClose={() => setPopupUser(null)} />
             <ReactionPicker

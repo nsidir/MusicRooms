@@ -34,3 +34,12 @@ test('DJ seeks are broadcast only when they move away from the room playhead', (
     assert.deepEqual(leaderCommand('ended', 5000, false, 5000), { kind: 'ended' });
     assert.equal(leaderCommand('waiting', 1, false, 1), null);
 });
+
+test('the DJ mixer only sees the queue up to the first film', async () => {
+    const { mixableQueue } = await import('../systems/mix/types.js');
+    const song = (uid: string) => ({ uid, videoId: uid, title: uid });
+    const film = { uid: 'f', videoId: 'cinema-x', title: 'Film', kind: 'cinema' as const };
+    assert.deepEqual(mixableQueue([song('a'), song('b')]).map(i => i.uid), ['a', 'b']);
+    assert.deepEqual(mixableQueue([song('a'), film, song('b')]).map(i => i.uid), ['a']);
+    assert.deepEqual(mixableQueue([film, song('b')]), []);
+});

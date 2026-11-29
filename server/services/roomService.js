@@ -572,6 +572,20 @@ const playNextUnlocked = async (roomId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
+    // A queued film needs its torrent resolved first (seconds, outside the
+    // lock): clear the screen and hand the item to the caller, which loads it
+    // and puts it on screen (controllers/roomController → advance).
+    if (room.queue[0]?.kind === 'cinema') {
+        const next = room.queue.shift();
+        room.currentVideo = null;
+        room.transition = null;
+        room.isPlaying = false;
+        await saveRoom(roomId, room);
+        // Non-enumerable: never persisted or broadcast
+        Object.defineProperty(room, 'nextCinema', { value: next, enumerable: false });
+        return room;
+    }
+
     if (room.queue.length > 0) {
         const next = room.queue.shift();
         room.currentVideo = toVideoState(next, { deck: room.currentVideo?.deck ?? 0 });
@@ -712,6 +726,39 @@ const playCinemaUnlocked = async (roomId, { title, cinema }) => {
     return room;
 };
 
+/**
+ * Queue a film / episode. `request` is a sanitised cinema_play request
+ * (see controllers/roomController); the torrent is only resolved when the
+ * item comes up, so queueing is instant.
+ */
+const addCinemaToQueueUnlocked = async (roomId, request) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+
+    room.queue.push({
+        uid: newUid(),
+        kind: 'cinema',
+        videoId: `cinema-${request.stream.infoHash}`,
+        title: request.title,
+        poster: request.poster,
+        quality: request.stream.quality,
+        request
+    });
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** Remove a queue item by uid and return it (null if it's gone). */
+const takeFromQueueUnlocked = async (roomId, uid) => {
+    const room = await getRoom(roomId);
+    const index = room ? room.queue.findIndex(item => item.uid === uid) : -1;
+    if (index < 0) return null;
+
+    const [item] = room.queue.splice(index, 1);
+    await saveRoom(roomId, room);
+    return { room, item };
+};
+
 /** Leave cinema mode: clears the screen if a torrent stream is on it. */
 const stopCinemaUnlocked = async (roomId) => {
     const room = await getRoom(roomId);
@@ -738,6 +785,7 @@ const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transitio
     if (!room || !room.currentVideo || room.currentVideo.paused) return null;
     if (room.currentVideo.videoId !== fromVideoId) return null;
     if (room.transition || room.queue.length === 0) return null;
+    if (room.currentVideo.kind === 'cinema' || room.queue[0].kind === 'cinema') return null;
 
     const spec = sanitizeResolvedTransition(transition);
     if (!spec) return null;
@@ -816,6 +864,8 @@ const startTransition = locked(startTransitionUnlocked);
 const setTempo = locked(setTempoUnlocked);
 const playCinema = locked(playCinemaUnlocked);
 const stopCinema = locked(stopCinemaUnlocked);
+const addCinemaToQueue = locked(addCinemaToQueueUnlocked);
+const takeFromQueue = locked(takeFromQueueUnlocked);
 
 const playVideo = async (roomId, videoId) => {
     const meta = await fetchVideoMeta(videoId);
@@ -859,5 +909,7 @@ module.exports = {
     applyAnalysis,
     pendingAnalysis,
     playCinema,
-    stopCinema
+    stopCinema,
+    addCinemaToQueue,
+    takeFromQueue
 };

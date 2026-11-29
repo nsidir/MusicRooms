@@ -17,7 +17,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker and a GIF picker powered by [KLIPY](https://klipy.com). Recent messages (with reactions) are kept for late joiners.
-- **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Opt-in (`CINEMA_ENABLED=true`).
+- **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Films and episodes can be queued alongside songs. Opt-in (`CINEMA_ENABLED=true`).
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
 - **Ownership** — the room's creator is its owner and can close the room for everyone.
 
@@ -270,6 +270,7 @@ MusicRooms/
 | `react` | `{ roomId, messageId, emoji }` | room member | Toggle your emoji reaction on a message |
 | `set_tempo` | `{ roomId, uid, at, length, rate }` | DJ | Tempo ramp on the current track ahead of a beat-matched mix |
 | `cinema_play` | `{ roomId, title, type, imdbId, season?, episode?, poster?, background?, stream: { infoHash, fileIdx?, sources?, filename?, quality? } }` | DJ | Resolve a torrent and put it on screen for the room (paused) |
+| `cinema_queue` | same as `cinema_play` | room member | Queue a film / episode (plays at once if the DJ queues into an idle room) |
 | `cinema_stop` | `{ roomId }` | DJ | Leave cinema mode |
 | `sync_time` | `{}` + ack | anyone | Clock calibration |
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
@@ -301,7 +302,9 @@ Each stream shows its quality, seeders, size, source and a browser-compatibility
 - It arrives **paused**, so everyone can buffer. The DJ presses play on the video when the room is ready.
 - The **DJ's player leads.** Play, pause and scrubbing on its controls go to the room. If the DJ's player stalls to buffer for more than 1.5 s, the room pauses for everyone and resumes when the DJ's player plays again.
 - **Listeners follow.** Drift under 3 s is absorbed by playing 6 % faster or slower, so you don't see a seek. Beyond that they seek, but never while buffering, because torrent seeks are slow. If the browser blocks autoplay, a *Tap to watch* button rejoins at the room's position.
-- When the film ends (or the DJ skips or presses *End*), the room leaves cinema mode. The music queue is untouched.
+- When the film ends or the DJ skips, the next queue item plays. *End* leaves cinema mode without advancing.
+
+**Queueing.** Anyone can open the picker and **+ Queue** a film or episode; the DJ also gets **▶ Play now**. Films and songs share one queue. A queued film's torrent is resolved when it comes up, while the room shows the loading banner, so consecutive episodes play back to back. A film that won't load (no peers within 60 s) is skipped with a notice in the chat. DJ mix transitions and preloading stop at a film: there is nothing to crossfade into.
 
 > **Heads-up:** BitTorrent uploads while it downloads, and what you stream may be copyrighted where you live. You are responsible for what your server fetches. Keep `CINEMA_ENABLED` off on public deployments unless you mean it. All the `CINEMA_*` settings are listed in `server/.env.example`.
 

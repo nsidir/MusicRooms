@@ -26,6 +26,7 @@ const {
     handleSendMessage,
     handleReact,
     handleCinemaPlay,
+    handleCinemaQueue,
     handleCinemaStop
 } = require('./controllers/roomController');
 
@@ -148,6 +149,7 @@ const setupSocket = (io) => {
 
         // --- Cinema mode (validated server-side: DJ only) ---
         socket.on('cinema_play', (data) => handleCinemaPlay(io, socket, data));
+        socket.on('cinema_queue', (data) => handleCinemaQueue(io, socket, data));
         socket.on('cinema_stop', (data) => handleCinemaStop(io, socket, data));
 
         // --- Chat ---

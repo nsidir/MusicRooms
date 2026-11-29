@@ -18,8 +18,11 @@ export interface CinemaPlayRequest {
 
 interface Props {
     visible: boolean;
+    /** The DJ can play right away; everyone can queue. */
+    isDJ: boolean;
     onClose: () => void;
     onPlay: (req: CinemaPlayRequest) => void;
+    onQueue: (req: CinemaPlayRequest) => void;
 }
 
 const COMPAT: Record<Compatibility, { label: string; color: string }> = {
@@ -39,10 +42,10 @@ const Chip = ({ label, active, onPress }: { label: string; active: boolean; onPr
 );
 
 /**
- * Cinema mode picker (DJ): search movies / series (Cinemeta or TMDB), pick an
- * episode, then a torrent stream from torrentio.
+ * Cinema mode picker: search movies / series (Cinemeta or TMDB), pick an
+ * episode, then a torrent stream from torrentio to play (DJ) or queue (anyone).
  */
-export default function CinemaBrowser({ visible, onClose, onPlay }: Props) {
+export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue }: Props) {
     const { width } = useWindowDimensions();
     const columns = width > 900 ? 6 : width > 600 ? 4 : 3;
 
@@ -135,9 +138,17 @@ export default function CinemaBrowser({ visible, onClose, onPlay }: Props) {
         else selectTitle(null);
     };
 
-    const play = (s: CinemaStream) => {
-        if (!meta) return;
-        onPlay({
+    // Brief "Queued ✓" confirmation (the picker stays open to queue more)
+    const [queued, setQueued] = useState<string | null>(null);
+    useEffect(() => {
+        if (!queued) return;
+        const id = setTimeout(() => setQueued(null), 2500);
+        return () => clearTimeout(id);
+    }, [queued]);
+
+    const requestFor = (s: CinemaStream): CinemaPlayRequest | null => {
+        if (!meta) return null;
+        return {
             title: meta.name,
             type: meta.type,
             imdbId: meta.id,
@@ -146,7 +157,21 @@ export default function CinemaBrowser({ visible, onClose, onPlay }: Props) {
             poster: meta.poster,
             background: meta.background,
             stream: { infoHash: s.infoHash, fileIdx: s.fileIdx, sources: s.sources, filename: s.filename, quality: s.quality },
-        });
+        };
+    };
+
+    const play = (s: CinemaStream) => {
+        const req = requestFor(s);
+        if (req) onPlay(req);
+    };
+
+    const queue = (s: CinemaStream) => {
+        const req = requestFor(s);
+        if (!req) return;
+        onQueue(req);
+        setQueued(episode
+            ? `${req.title} S${String(episode.season).padStart(2, '0')}E${String(episode.episode).padStart(2, '0')}`
+            : req.title);
     };
 
     const renderGrid = () => (
@@ -187,7 +212,7 @@ export default function CinemaBrowser({ visible, onClose, onPlay }: Props) {
                 return (
                     <TouchableOpacity
                         key={`${s.infoHash}-${s.fileIdx}`}
-                        onPress={() => play(s)}
+                        onPress={() => (isDJ ? play(s) : queue(s))}
                         className="flex-row items-center bg-gray-900 border border-gray-800 rounded-xl px-3 py-2.5 mb-2"
                     >
                         <View className="bg-gray-800 rounded-md px-2 py-1 mr-3" style={{ minWidth: 56 }}>
@@ -202,7 +227,22 @@ export default function CinemaBrowser({ visible, onClose, onPlay }: Props) {
                                 <Text className="text-[11px]" style={{ color: compat.color }}>● {compat.label}</Text>
                             </View>
                         </View>
-                        <Ionicons name="play-circle" size={28} color="#E11D48" />
+                        <TouchableOpacity
+                            onPress={() => queue(s)}
+                            accessibilityLabel="Add to queue"
+                            className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
+                        >
+                            <Ionicons name="add" size={18} color="white" />
+                        </TouchableOpacity>
+                        {isDJ && (
+                            <TouchableOpacity
+                                onPress={() => play(s)}
+                                accessibilityLabel="Play now"
+                                className="bg-primary w-8 h-8 rounded-full items-center justify-center ml-2"
+                            >
+                                <Ionicons name="play" size={15} color="white" />
+                            </TouchableOpacity>
+                        )}
                     </TouchableOpacity>
                 );
             })}
@@ -319,6 +359,12 @@ export default function CinemaBrowser({ visible, onClose, onPlay }: Props) {
                         )}
                     </ScrollView>
 
+                    {queued && (
+                        <View className="mx-4 mb-2 bg-green-900/60 border border-green-700 rounded-lg px-3 py-2 flex-row items-center">
+                            <Ionicons name="checkmark-circle" size={16} color="#4ADE80" />
+                            <Text className="text-green-200 text-xs ml-2 flex-1" numberOfLines={1}>Queued: {queued}</Text>
+                        </View>
+                    )}
                     <Text className="text-gray-600 text-[10px] px-4 pb-3 pt-1 text-center">
                         Streams come from public torrents. Only watch content you have the right to.
                     </Text>
