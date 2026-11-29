@@ -69,23 +69,25 @@ const HANDOVER_MS = 150;
 
 /**
  * Level (0..1) of the YouTube audio around an engine handover: ramps 1 → 0
- * over HANDOVER_MS when the engine takes over (it fades in meanwhile), and
- * jumps straight back to 1 when it lets go (it fades out meanwhile).
+ * over HANDOVER_MS when the engine takes over, and 0 → 1 when it lets go —
+ * the engine fades the other way meanwhile, so the two never play at full
+ * level together (jumping straight back to 1 was an audible volume spike).
  */
 const useHandoverLevel = (engine: boolean): number => {
+    // at = 0: no handover yet (initial state, no ramp)
     const [since, setSince] = useState({ engine, at: 0 });
     if (since.engine !== engine) setSince({ engine, at: clock.now() });
 
     const [, tick] = useReducer((x: number) => x + 1, 0);
     useEffect(() => {
-        if (!engine) return;
+        if (since.at === 0) return;
         const interval = setInterval(tick, 30);
         const stop = setTimeout(() => clearInterval(interval), HANDOVER_MS + 60);
         return () => { clearInterval(interval); clearTimeout(stop); };
-    }, [engine]);
+    }, [since]);
 
-    if (!engine) return 1;
-    return Math.max(0, 1 - (clock.now() - since.at) / HANDOVER_MS);
+    const t = since.at === 0 ? 1 : Math.min(1, Math.max(0, (clock.now() - since.at) / HANDOVER_MS));
+    return engine ? 1 - t : t;
 };
 
 /** One of the two player decks. Stacked by DeckStage; only the current deck is interactive. */

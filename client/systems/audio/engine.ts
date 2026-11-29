@@ -168,7 +168,7 @@ export class RoomAudioEngine {
         if (this.ctx === ctx && this.master) return;
         this.ctx = ctx;
         this.master = ctx.createGain();
-        this.master.gain.setValueAtTime(this.snapshot.duck, ctx.currentTime);
+        applyEvents(this.master.gain, [{ type: 'set', value: this.snapshot.duck, time: ctx.currentTime }], ctx.currentTime);
         this.master.connect(ctx.destination);
         this.decks = [new DeckGraph(ctx, this.master), new DeckGraph(ctx, this.master)];
     }
