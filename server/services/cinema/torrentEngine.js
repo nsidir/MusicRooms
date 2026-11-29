@@ -15,7 +15,16 @@ const { pipeline } = require('node:stream/promises');
 
 const errMsg = (err) => (err instanceof Error ? err.message : String(err));
 
-const READAHEAD_BYTES = 16 << 20;
+// Pieces fetched first for each read: just what the player is waiting on.
+// Read-ahead beyond that comes from WebTorrent's own sequential stream
+// selection; marking megabytes "critical" at once only makes the bytes the
+// player needs now compete with the rest.
+const URGENT_PIECES = 2;
+// Prefetched when a film is picked, while the room's loading banner is up:
+// containers keep their headers at the start and (MKV cues / some MP4 moov
+// atoms) their index at the end, and players read both before the first frame.
+const PREFETCH_HEAD_BYTES = 8 << 20;
+const PREFETCH_TAIL_BYTES = 4 << 20;
 const METADATA_TIMEOUT_MS = 60_000;
 const IDLE_MS = (Number(process.env.CINEMA_IDLE_MINUTES) || 30) * 60_000;
 const MAX_TORRENTS = Math.max(1, Number(process.env.CINEMA_MAX_TORRENTS) || 3);
@@ -236,6 +245,26 @@ const ensureTorrent = async (magnetURI) => {
     return { hash, entry };
 };
 
+/** Piece indexes covering bytes [start, end] of a file. */
+const piecesFor = (torrent, file, start, end) => {
+    const offset = file.offset ?? 0;
+    return [Math.floor((offset + start) / torrent.pieceLength), Math.floor((offset + end) / torrent.pieceLength)];
+};
+
+/** Start downloading the head and tail of a file (see PREFETCH_*). */
+const prefetch = (torrent, file) => {
+    if (!torrent.pieceLength || !file.length || typeof torrent.select !== 'function') return;
+    const ranges = [
+        [0, Math.min(file.length, PREFETCH_HEAD_BYTES) - 1],
+        [Math.max(0, file.length - PREFETCH_TAIL_BYTES), file.length - 1],
+    ];
+    for (const [start, end] of ranges) {
+        const [first, last] = piecesFor(torrent, file, start, end);
+        torrent.critical(first, Math.min(last, first + URGENT_PIECES - 1));
+        torrent.select(first, last, 1);
+    }
+};
+
 /**
  * Adds a magnet, waits for metadata and picks the video file to play.
  * Returns what the room needs to point players at the stream.
@@ -245,6 +274,7 @@ const prepare = async (magnetURI, { fileIdx, season = 0, episode = 0 } = {}) => 
     const files = entry.torrent.files;
     const idx = pickIndex(files.map((f) => ({ name: f.path || f.name, length: f.length })), fileIdx, season, episode);
     const file = files[idx];
+    prefetch(entry.torrent, file);
     return {
         infoHash: hash,
         fileIdx: idx,
@@ -305,13 +335,10 @@ const serve = async (req, res, { infoHash, idx, magnetFor }) => {
         return;
     }
 
-    // Prioritise the next 16 MiB from where the player is reading
-    const pieceLength = t.pieceLength;
-    const offset = f.offset ?? 0;
-    if (pieceLength && typeof t.critical === 'function') {
-        const first = Math.floor((offset + start) / pieceLength);
-        const last = Math.floor((offset + Math.min(end, start + READAHEAD_BYTES - 1)) / pieceLength);
-        t.critical(first, last);
+    // Fetch what the player is waiting on before anything else
+    if (t.pieceLength && typeof t.critical === 'function') {
+        const [first, last] = piecesFor(t, f, start, end);
+        t.critical(first, Math.min(last, first + URGENT_PIECES - 1));
     }
 
     entry.readers += 1;

@@ -90,6 +90,11 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
                     <View pointerEvents="none" className="absolute inset-0 items-center justify-center bg-black/60">
                         <ActivityIndicator color="#E11D48" size="large" />
                         <Text className="text-gray-300 mt-3 text-sm">Buffering from the swarm…</Text>
+                        {stats && (
+                            <Text className="text-gray-500 mt-1 text-xs">
+                                {stats.peers} peers · {formatBytes(stats.downloadSpeed)}/s
+                            </Text>
+                        )}
                     </View>
                 )}
 
