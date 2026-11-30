@@ -1,0 +1,298 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { root, fakeIo, fakeSocket, videoId, storedRooms } = require('./helpers');
+
+process.env.UPLOAD_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-uploads-'));
+
+const rs = require(path.join(root, 'services/roomService'));
+const settingsLib = require(path.join(root, 'services/roomSettings'));
+const rotation = require(path.join(root, 'services/rotation'));
+const uploads = require(path.join(root, 'services/uploadService'));
+const chat = require(path.join(root, 'services/chatService'));
+const ctl = require(path.join(root, 'controllers/roomController'));
+
+const { DEFAULT_SETTINGS, sanitizeSettings } = settingsLib;
+
+// --- Settings ---
+
+test('default settings reproduce the original room', () => {
+    assert.deepEqual(sanitizeSettings(undefined), {
+        visibility: 'public',
+        theme: { palette: 'default', backgroundUrl: null },
+        content: 'all',
+        genre: 'any',
+        personalLists: false,
+        djCount: 1,
+        seatMode: 'request'
+    });
+});
+
+test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to personal lists', () => {
+    const s = sanitizeSettings({
+        visibility: 'private', content: 'music', genre: 'rock', personalLists: true, djCount: 3, seatMode: 'both',
+        theme: { palette: 'ocean', backgroundUrl: '/api/uploads/0123456789abcdef0123456789abcdef.png' }
+    });
+    assert.equal(s.visibility, 'private');
+    assert.equal(s.djCount, 3);
+    assert.equal(s.theme.backgroundUrl, '/api/uploads/0123456789abcdef0123456789abcdef.png');
+
+    const bad = sanitizeSettings({ visibility: 'secret', content: 'podcasts', genre: 'polka', djCount: 99, seatMode: 'fight', theme: { palette: 'x', backgroundUrl: 'javascript:alert(1)' } });
+    assert.deepEqual(bad, { ...DEFAULT_SETTINGS, theme: { palette: 'default', backgroundUrl: null } });
+
+    // More than one DJ only with personal lists; a films room has no lists
+    assert.equal(sanitizeSettings({ djCount: 4 }).djCount, 1);
+    assert.equal(sanitizeSettings({ personalLists: true, djCount: 40 }).djCount, settingsLib.MAX_DJS);
+    assert.equal(sanitizeSettings({ personalLists: true, content: 'movies' }).personalLists, false);
+
+    // A partial update leaves the rest alone
+    const updated = sanitizeSettings({ genre: 'jazz' }, s);
+    assert.equal(updated.genre, 'jazz');
+    assert.equal(updated.theme.palette, 'ocean');
+    assert.equal(updated.personalLists, true);
+});
+
+test('invite codes: unambiguous characters, typed in any form', () => {
+    for (let i = 0; i < 50; i++) assert.match(settingsLib.newInviteCode(), /^[A-HJKMNP-Z2-9]{6}$/);
+    assert.equal(settingsLib.normalizeInviteCode(' ab-c 23d '), 'ABC23D');
+    assert.equal(settingsLib.normalizeInviteCode('ABC10O'), null);
+    assert.equal(settingsLib.normalizeInviteCode(42), null);
+});
+
+// --- Private rooms ---
+
+test('private rooms are unlisted and need the invite code', async () => {
+    await rs.createRoom('secret-room', 'owner', 'Secret', 'default', { visibility: 'private' });
+    await rs.createRoom('open-room', 'owner', 'Open', 'default', {});
+    const listed = (await rs.getAllRooms()).map(r => r.roomId);
+    assert.ok(listed.includes('open-room'));
+    assert.ok(!listed.includes('secret-room'));
+
+    const room = await rs.getRoom('secret-room');
+    assert.match(room.inviteCode, /^[A-Z2-9]{6}$/);
+    assert.equal(storedRooms.get('secret-room').isPrivate, true);
+
+    assert.equal((await rs.joinRoom('secret-room', 'stranger', 'Stranger')).denied, true);
+    assert.equal((await rs.joinRoom('secret-room', 'stranger', 'Stranger', 'WRONG2')).denied, true);
+    const joined = await rs.joinRoom('secret-room', 'friend', 'Friend', room.inviteCode.toLowerCase());
+    assert.ok(joined.users.includes('friend'));
+    assert.ok(!(await rs.joinRoom('secret-room', 'owner', 'Owner')).denied, 'owner needs no code');
+
+    // Once in, a later visit needs no code; a new code revokes that
+    await rs.syncRoomState('secret-room', [{ userId: 'owner', username: 'Owner' }]);
+    assert.ok(!(await rs.joinRoom('secret-room', 'friend', 'Friend')).denied);
+    await rs.syncRoomState('secret-room', [{ userId: 'owner', username: 'Owner' }]);
+    assert.ok((await rs.regenerateInviteCode('secret-room', 'friend')).error, 'only the owner');
+    const { room: renewed } = await rs.regenerateInviteCode('secret-room', 'owner');
+    assert.notEqual(renewed.inviteCode, room.inviteCode);
+    assert.equal((await rs.joinRoom('secret-room', 'friend', 'Friend')).denied, true);
+
+    assert.deepEqual(await rs.findRoomByCode(renewed.inviteCode), { roomId: 'secret-room', name: 'Secret', code: renewed.inviteCode });
+    assert.equal(await rs.findRoomByCode(room.inviteCode), null);
+});
+
+test('the broadcast room state carries no personal lists or admission list', async () => {
+    await rs.createRoom('strip-room', 'owner', 'S', 'default', { visibility: 'private', personalLists: true });
+    await rs.listAdd('strip-room', 'owner', videoId());
+    const pub = rs.publicRoomState(await rs.getRoom('strip-room'));
+    assert.equal(pub.lists, undefined);
+    assert.equal(pub.allowed, undefined);
+    assert.ok(pub.inviteCode);
+});
+
+test('owner-only settings updates; switching to private creates a code', async () => {
+    await rs.createRoom('opts-room', 'owner', 'Opts', 'default', {});
+    assert.ok((await rs.updateSettings('opts-room', 'guest', { settings: { genre: 'pop' } })).error);
+
+    const { room } = await rs.updateSettings('opts-room', 'owner', { name: 'Renamed', settings: { visibility: 'private', genre: 'pop' } });
+    assert.equal(room.name, 'Renamed');
+    assert.equal(room.settings.genre, 'pop');
+    assert.ok(room.inviteCode);
+    assert.equal(storedRooms.get('opts-room').inviteCode, room.inviteCode);
+});
+
+// --- Content type ---
+
+test('content type decides songs, Cinema and DJ mix', () => {
+    const { allowsTracks, allowsCinema, allowsMix } = settingsLib;
+    const table = ['all', 'music', 'youtube', 'movies'].map(content => {
+        const s = sanitizeSettings({ content });
+        return [content, allowsTracks(s), allowsCinema(s), allowsMix(s)];
+    });
+    assert.deepEqual(table, [
+        ['all', true, true, true],
+        ['music', true, false, true],
+        ['youtube', true, false, false],
+        ['movies', false, true, false],
+    ]);
+});
+
+test('a films-only room refuses songs', async () => {
+    const emitted = [];
+    const dj = fakeSocket('dj', emitted);
+    await rs.createRoom('films-room', 'dj', 'Films', 'default', { content: 'movies' });
+    await ctl.handleAddToQueue(fakeIo(), dj, { roomId: 'films-room', videoId: videoId() });
+    await ctl.handlePlayVideo(fakeIo(), dj, { roomId: 'films-room', videoId: videoId() });
+    const room = await rs.getRoom('films-room');
+    assert.equal(room.queue.length, 0);
+    assert.equal(room.currentVideo, null);
+    assert.equal(emitted.filter(e => e.event === 'error_message').length, 2);
+});
+
+test('YouTube-video rooms have no DJ mix', async () => {
+    const io = fakeIo();
+    const dj = fakeSocket('ytdj');
+    await rs.createRoom('yt-room', 'ytdj', 'YT', 'default', { content: 'youtube' });
+    await ctl.handleUpdateMixSettings(io, dj, { roomId: 'yt-room', settings: { mode: 'automix' } });
+    assert.equal((await rs.getRoom('yt-room')).mixSettings.mode, 'off');
+});
+
+// --- Personal lists and rotation ---
+
+const listsRoom = async (roomId, djCount, seatMode = 'request') => {
+    await rs.createRoom(roomId, 'a', 'Lists', 'default', { personalLists: true, djCount, seatMode });
+    await rs.syncRoomState(roomId, ['a', 'b', 'c'].map(userId => ({ userId, username: userId.toUpperCase() })));
+};
+
+test('DJs take turns, each playing their own list; an empty list is skipped', async () => {
+    await listsRoom('rot-room', 2);
+    assert.deepEqual((await rs.takeSeat('rot-room', 'b')).room.djSeats, ['a', 'b']);
+    assert.equal((await rs.takeSeat('rot-room', 'c')).granted, false, 'only 2 seats');
+
+    const [a1, a2, b1] = [videoId(), videoId(), videoId()];
+    await rs.listAdd('rot-room', 'a', a1);
+    await rs.listAdd('rot-room', 'a', a2);
+    let room = (await rs.listAdd('rot-room', 'b', b1)).room;
+    assert.deepEqual(room.queue.map(i => [i.videoId, i.djId]), [[a1, 'a']], 'A is on deck');
+
+    room = await rs.playNext('rot-room');
+    assert.equal(room.currentVideo.videoId, a1);
+    assert.equal(room.djId, 'a');
+    assert.deepEqual([...room.listChanged], ['a']);
+    assert.deepEqual(room.queue.map(i => [i.videoId, i.djId]), [[b1, 'b']]);
+
+    room = await rs.playNext('rot-room');
+    assert.equal(room.currentVideo.videoId, b1);
+    assert.equal(room.djId, 'b', 'the controls follow the song');
+    assert.deepEqual(room.queue.map(i => [i.videoId, i.djId]), [[a2, 'a']]);
+
+    room = await rs.playNext('rot-room');
+    assert.equal(room.currentVideo.videoId, a2);
+    assert.deepEqual(room.queue, [], "B's list is empty: no one on deck");
+
+    room = await rs.playNext('rot-room');
+    assert.equal(room.currentVideo, null);
+    assert.ok(room.djSeats.includes(room.djId));
+});
+
+test('list edits: reorder, remove and the song on deck follows', async () => {
+    await listsRoom('edit-room', 1);
+    const ids = [videoId(), videoId(), videoId()];
+    for (const id of ids) await rs.listAdd('edit-room', 'a', id);
+    let list = await rs.getMyList('edit-room', 'a');
+    let room = await rs.listMove('edit-room', 'a', list[2].uid, 0);
+    assert.equal(room.queue[0].videoId, ids[2]);
+    room = await rs.listRemove('edit-room', 'a', list[2].uid);
+    assert.equal(room.queue[0].videoId, ids[0]);
+    assert.equal(await rs.removeFromQueue('edit-room', 0), null, 'the on-deck song is not the shared queue');
+    room = await rs.listClear('edit-room', 'a');
+    assert.deepEqual(room.queue, []);
+    assert.equal(await rs.listAdd('edit-room', 'stranger', videoId()).then(r => r && r.room), null);
+});
+
+test('switching personal lists off empties the rotation from the queue', async () => {
+    await listsRoom('off-room', 1);
+    await rs.listAdd('off-room', 'a', videoId());
+    await rs.listAdd('off-room', 'a', videoId());
+    await rs.playNext('off-room');
+    assert.equal((await rs.getRoom('off-room')).queue.length, 1);
+    const { room } = await rs.updateSettings('off-room', 'a', { settings: { personalLists: false } });
+    assert.deepEqual(room.queue, []);
+    assert.deepEqual(room.djSeats, []);
+});
+
+test('a room without personal lists has no list operations', async () => {
+    await rs.createRoom('nolists-room', 'a', 'N', 'default', {});
+    assert.equal(await rs.listAdd('nolists-room', 'a', videoId()), null);
+});
+
+// --- Stealing ---
+
+test('drawWinner favours the fastest bid but lets anyone win', () => {
+    const bids = [{ userId: 'slow', at: 30 }, { userId: 'fast', at: 10 }, { userId: 'mid', at: 20 }];
+    assert.equal(rotation.drawWinner(bids, () => 0), 'fast');
+    assert.equal(rotation.drawWinner(bids, () => 0.99), 'slow');
+    // weights 1, 1/2, 1/3 of 11/6: 'mid' wins between 6/11 and 9/11
+    assert.equal(rotation.drawWinner(bids, () => 0.7), 'mid');
+    assert.equal(rotation.drawWinner([]), null);
+});
+
+test('a steal takes the seat whose turn is next; the loser waits before stealing back', async () => {
+    await listsRoom('steal-room', 2, 'steal');
+    await rs.takeSeat('steal-room', 'b');
+    for (const dj of ['a', 'b']) await rs.listAdd('steal-room', dj, videoId());
+    await rs.listAdd('steal-room', 'c', videoId());
+    let room = await rs.playNext('steal-room'); // A plays, B on deck
+
+    assert.equal((await rs.stealBid('steal-room', 'a')).ok, false, 'DJs cannot steal');
+    const bid = await rs.stealBid('steal-room', 'c');
+    assert.deepEqual([bid.ok, bid.first], [true, true]);
+    assert.equal((await rs.stealBid('steal-room', 'c')).ok, false, 'one bid each');
+
+    const outcome = await rs.resolveSteal('steal-room', room.currentVideo.uid);
+    assert.deepEqual([outcome.winner, outcome.victim], ['c', 'b']);
+    room = outcome.room;
+    assert.deepEqual(room.djSeats, ['a', 'c']);
+    assert.equal(room.queue[0].djId, 'c', "the thief's song is on deck");
+    assert.equal(room.djId, 'a', 'A keeps the controls until their song ends');
+    assert.equal(await rs.resolveSteal('steal-room', room.currentVideo.uid), null, 'one round per song');
+
+    room = await rs.playNext('steal-room');
+    assert.equal(room.djId, 'c');
+    assert.match((await rs.stealBid('steal-room', 'b')).reason, /wait/);
+});
+
+test('shared-queue room: the steal winner takes over when the next song starts', async () => {
+    await rs.createRoom('steal-shared', 'a', 'S', 'default', { seatMode: 'both' });
+    await rs.syncRoomState('steal-shared', [{ userId: 'a', username: 'A' }, { userId: 'b', username: 'B' }]);
+    await rs.addToQueue('steal-shared', videoId());
+    await rs.addToQueue('steal-shared', videoId());
+    let room = await rs.playNext('steal-shared');
+    assert.equal((await rs.stealBid('steal-shared', 'b')).ok, true);
+    room = (await rs.resolveSteal('steal-shared', room.currentVideo.uid)).room;
+    assert.equal(room.djId, 'a');
+    room = await rs.playNext('steal-shared');
+    assert.equal(room.djId, 'b');
+});
+
+test('request-only rooms have no stealing', async () => {
+    await rs.createRoom('nosteal', 'a', 'N', 'default', {});
+    await rs.syncRoomState('nosteal', [{ userId: 'a', username: 'A' }, { userId: 'b', username: 'B' }]);
+    await rs.playVideo('nosteal', videoId());
+    assert.equal((await rs.stealBid('nosteal', 'b')).ok, false);
+});
+
+// --- Uploads and chat images ---
+
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+
+test('uploads accept images by their bytes, not their name', async () => {
+    assert.equal(uploads.sniffImage(PNG), 'png');
+    assert.equal(uploads.sniffImage(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null);
+    assert.equal(uploads.sniffImage(Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBP'), Buffer.alloc(8)])), 'webp');
+
+    const url = await uploads.saveImage(PNG);
+    assert.match(url, /^\/api\/uploads\/[a-f0-9]{32}\.png$/);
+    assert.ok(fs.existsSync(path.join(process.env.UPLOAD_DIR, url.split('/').pop())));
+    await assert.rejects(uploads.saveImage(Buffer.from('<html>hello</html>')), { status: 415 });
+    await assert.rejects(uploads.saveImage(Buffer.alloc(uploads.MAX_UPLOAD_BYTES + 1, 0xff)), { status: 413 });
+});
+
+test('chat images must come from this server', () => {
+    const url = '/api/uploads/0123456789abcdef0123456789abcdef.jpg';
+    assert.deepEqual(chat.sanitizeImage({ url, width: 800, height: 600 }), { url, width: 800, height: 600 });
+    assert.equal(chat.sanitizeImage({ url: 'https://evil.example/x.jpg', width: 1, height: 1 }), null);
+    assert.equal(chat.sanitizeImage({ url, width: 0, height: 600 }), null);
+});

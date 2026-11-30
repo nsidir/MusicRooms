@@ -13,6 +13,13 @@ const {
     clampStartAt,
     isTransitionActive
 } = require('./mixService');
+const {
+    DEFAULT_SETTINGS,
+    sanitizeSettings,
+    newInviteCode,
+    normalizeInviteCode
+} = require('./roomSettings');
+const rotation = require('./rotation');
 
 const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
 
@@ -57,6 +64,9 @@ const toVideoState = (item, { position = 0, startedAt = Date.now(), deck = 0 } =
 // Bring rooms stored by older versions up to the current shape, and drop
 // transitions whose blend has already finished.
 const normalizeRoom = (room) => {
+    room.settings = sanitizeSettings({}, room.settings || DEFAULT_SETTINGS);
+    room.lists = room.lists || {};
+    room.djSeats = room.djSeats || [];
     room.mixSettings = sanitizeMixSettings(room.mixSettings, DEFAULT_MIX_SETTINGS);
     room.queue = (room.queue || []).map(item =>
         typeof item === 'string' ? makeQueueItem(item, item) : (item.uid ? item : { ...item, uid: newUid() })
@@ -94,9 +104,13 @@ const getRoom = async (roomId) => {
         roomId: dbRoom.id,
         name: dbRoom.name,
         style: dbRoom.style || 'default',
+        settings: sanitizeSettings({}, dbRoom.settings || DEFAULT_SETTINGS),
+        inviteCode: dbRoom.inviteCode || null,
         ownerId: dbRoom.ownerId,
         hostId: dbRoom.ownerId,
         djId: dbRoom.ownerId,
+        djSeats: [],
+        lists: {},
         users: [],
         usernames: {},
         queue: [],
@@ -144,16 +158,24 @@ const saveRoom = async (roomId, roomData) => {
  * What the room list needs about a room. The list goes to every connected
  * client on each join / leave, so it carries no queue, chat or analysis.
  */
-const summarizeRoom = (room) => ({
-    id: room.id ?? room.roomId,
-    roomId: room.roomId ?? room.id,
-    name: room.name,
-    style: room.style || 'default',
-    ownerId: room.ownerId ?? null,
-    users: room.users || [],
-    nowPlaying: room.currentVideo?.title || null,
-    updatedAt: room.updatedAt
-});
+const summarizeRoom = (room) => {
+    const settings = sanitizeSettings({}, room.settings || DEFAULT_SETTINGS);
+    return {
+        id: room.id ?? room.roomId,
+        roomId: room.roomId ?? room.id,
+        name: room.name,
+        style: room.style || 'default',
+        ownerId: room.ownerId ?? null,
+        users: room.users || [],
+        nowPlaying: room.currentVideo?.title || null,
+        content: settings.content,
+        genre: settings.genre,
+        theme: settings.theme,
+        updatedAt: room.updatedAt
+    };
+};
+
+const isPrivateRoom = (room) => (room.settings?.visibility || 'public') === 'private';
 
 /** Live room state for these ids in one MGET; ids whose state expired are dropped from active_rooms. */
 const loadActiveRooms = async () => {
@@ -187,17 +209,22 @@ const getAllRooms = async () => {
     } catch (err) {
         console.error('Error fetching all rooms:', err);
         // Database briefly unreachable: the live rooms are still worth listing
-        return [...live.values()].map(summarizeRoom);
+        return [...live.values()].filter(room => !isPrivateRoom(room)).map(summarizeRoom);
     }
 
-    const rooms = new Map([...live].map(([id, room]) => [id, summarizeRoom(room)]));
+    // Private rooms are joined with their invite code, never listed
+    const rooms = new Map([...live]
+        .filter(([, room]) => !isPrivateRoom(room))
+        .map(([id, room]) => [id, summarizeRoom(room)]));
+    const privateIds = new Set([...live].filter(([, room]) => isPrivateRoom(room)).map(([id]) => id));
     // Persistent rooms with nobody in them (idle) are listed too
     for (const dbRoom of dbRooms) {
-        if (rooms.has(dbRoom.id)) continue;
+        if (rooms.has(dbRoom.id) || privateIds.has(dbRoom.id) || dbRoom.isPrivate) continue;
         rooms.set(dbRoom.id, summarizeRoom({
             id: dbRoom.id,
             name: dbRoom.name,
             style: dbRoom.style,
+            settings: dbRoom.settings,
             ownerId: dbRoom.ownerId,
             updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
         }));
@@ -210,8 +237,8 @@ const getAllRooms = async () => {
  * runtime state from Redis in a single MGET. Rooms with no Redis state are
  * idle: they exist but nobody is listening.
  */
-const getRoomsByOwner = async (ownerId) => {
-    const dbRooms = await roomRepository.findRoomsByOwner(ownerId);
+const getRoomsByOwner = async (ownerId, { includePrivate = false } = {}) => {
+    const dbRooms = (await roomRepository.findRoomsByOwner(ownerId)).filter(r => includePrivate || !r.isPrivate);
     if (!dbRooms.length) return [];
 
     const cached = await redis.mget(dbRooms.map(r => `room:${r.id}`)).catch(() => []);
@@ -224,6 +251,7 @@ const getRoomsByOwner = async (ownerId) => {
             style: dbRoom.style || 'default',
             listeners: live?.users?.length || 0,
             nowPlaying: live?.currentVideo?.title || null,
+            isPrivate: !!dbRoom.isPrivate,
             createdAt: new Date(dbRoom.createdAt).getTime(),
         };
     });
@@ -325,15 +353,31 @@ const fetchPlaylistItems = async (playlistId) => {
 /**
  * Create room: Persistent in PostgreSQL + Runtime state initialized in Redis
  */
-const createRoomUnlocked = async (roomId, hostId, name, style) => {
+/** Store the room row; a private room gets a fresh invite code (retried on the rare collision). */
+const persistNewRoom = async (row) => {
+    if (row.settings.visibility !== 'private') return roomRepository.createRoom(row);
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await roomRepository.createRoom({ ...row, inviteCode: newInviteCode() });
+        } catch (err) {
+            if (attempt >= 4 || err?.code !== '23505') throw err; // 23505: unique violation
+        }
+    }
+};
+
+const createRoomUnlocked = async (roomId, hostId, name, style, settingsInput = null) => {
     const existing = await getRoom(roomId);
     if (existing) return existing;
 
+    const settings = sanitizeSettings(settingsInput || {}, DEFAULT_SETTINGS);
+
     // 1. Persist room in PostgreSQL
-    const dbRoom = await roomRepository.createRoom({
+    const dbRoom = await persistNewRoom({
         id: roomId,
         name: name || roomId,
         style: style || 'default',
+        isPrivate: settings.visibility === 'private',
+        settings,
         ownerId: hostId,
     });
 
@@ -348,11 +392,15 @@ const createRoomUnlocked = async (roomId, hostId, name, style) => {
         roomId: roomId,
         name: dbRoom.name || name || roomId,
         style: dbRoom.style || style || 'default',
+        settings,
+        inviteCode: dbRoom.inviteCode || null,
 
         // Ownership & Roles
         ownerId: hostId,
         hostId,
         djId: hostId,
+        djSeats: settings.personalLists && hostId ? [hostId] : [],
+        lists: {},
 
         users: hostId ? [hostId] : [],
         usernames: {},
@@ -393,10 +441,26 @@ const deleteRoomUnlocked = async (roomId, userId) => {
 /**
  * Join room: Record persistent membership in PostgreSQL, track active participant in Redis
  */
-const joinRoomUnlocked = async (roomId, userId, username) => {
+/**
+ * Whether `userId` may enter: public rooms are open; private ones admit the
+ * owner, whoever is already inside, and anyone with the current invite code
+ * (remembered in `room.allowed` until the code is regenerated).
+ */
+const admits = (room, userId, code) => {
+    if (!isPrivateRoom(room)) return true;
+    if (userId === room.ownerId || room.users.includes(userId) || (room.allowed || []).includes(userId)) return true;
+    return !!room.inviteCode && normalizeInviteCode(code) === room.inviteCode;
+};
+
+const joinRoomUnlocked = async (roomId, userId, username, code = null) => {
     let room = await getRoom(roomId);
     if (!room) {
         room = await createRoomUnlocked(roomId, userId, roomId, 'default');
+    }
+
+    if (!admits(room, userId, code)) return { denied: true, room };
+    if (isPrivateRoom(room) && userId !== room.ownerId && !(room.allowed || []).includes(userId)) {
+        room.allowed = [...(room.allowed || []), userId];
     }
 
     // Persist room membership in PostgreSQL
@@ -418,6 +482,7 @@ const joinRoomUnlocked = async (roomId, userId, username) => {
     if (!room.djId) {
         room.djId = room.hostId;
     }
+    rotation.syncSeats(room);
 
     await saveRoom(roomId, room);
     return room;
@@ -451,6 +516,7 @@ const syncRoomStateUnlocked = async (roomId, activeUsers) => {
     if (room.users.length > 0 && !room.djId) {
         room.djId = room.hostId || room.users[0];
     }
+    rotation.syncSeats(room);
 
     await saveRoom(roomId, room);
     return room;
@@ -480,6 +546,7 @@ const playVideoUnlocked = async (roomId, videoId, meta) => {
     );
     room.transition = null;
     room.isPlaying = true;
+    rotation.onTrackStart(room);
 
     await saveRoom(roomId, room);
 
@@ -572,6 +639,8 @@ const addPlaylistToQueueUnlocked = async (roomId, items) => {
 const removeFromQueueUnlocked = async (roomId, index) => {
     const room = await getRoom(roomId);
     if (!room || typeof index !== 'number' || index < 0 || index >= room.queue.length) return null;
+    // The song on deck belongs to a DJ's own list: it can't be removed from here
+    if (room.queue[index].rotation) return null;
 
     room.queue.splice(index, 1);
     await saveRoom(roomId, room);
@@ -586,7 +655,7 @@ const moveInQueueUnlocked = async (roomId, uid, toIndex) => {
     const room = await getRoom(roomId);
     if (!room || typeof uid !== 'string' || !Number.isInteger(toIndex)) return null;
     const from = room.queue.findIndex(item => item.uid === uid);
-    if (from < 0) return null;
+    if (from < 0 || room.queue[from].rotation) return null;
     const to = Math.max(0, Math.min(room.queue.length - 1, toIndex));
     if (to === from) return null;
 
@@ -608,6 +677,7 @@ const playNextUnlocked = async (roomId) => {
         room.currentVideo = null;
         room.transition = null;
         room.isPlaying = false;
+        rotation.onTrackStart(room);
         await saveRoom(roomId, room);
         // Non-enumerable: never persisted or broadcast
         Object.defineProperty(room, 'nextCinema', { value: next, enumerable: false });
@@ -618,6 +688,7 @@ const playNextUnlocked = async (roomId) => {
         const next = room.queue.shift();
         room.currentVideo = toVideoState(next, { deck: room.currentVideo?.deck ?? 0 });
         room.isPlaying = true;
+        rotation.onTrackStart(room, next);
 
         // Asynchronously record watch history in PostgreSQL
         historyRepository.recordWatchHistory({
@@ -629,6 +700,7 @@ const playNextUnlocked = async (roomId) => {
     } else {
         room.currentVideo = null;
         room.isPlaying = false;
+        rotation.onIdle(room);
     }
     room.transition = null;
 
@@ -844,6 +916,7 @@ const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transitio
         spec
     };
     room.isPlaying = true;
+    rotation.onTrackStart(room, next);
 
     await saveRoom(roomId, room);
 
@@ -877,6 +950,170 @@ const setTempoUnlocked = async (roomId, { uid, ...request }) => {
     return room;
 };
 
+// --- Room options (owner) ---
+
+/** Persist a new invite code, retrying on the rare collision with another room's. */
+const persistInviteCode = async (roomId, data) => {
+    for (let attempt = 0; ; attempt++) {
+        const inviteCode = newInviteCode();
+        try {
+            await roomRepository.updateRoom(roomId, { ...data, inviteCode });
+            return inviteCode;
+        } catch (err) {
+            if (attempt >= 4 || err?.code !== '23505') throw err;
+        }
+    }
+};
+
+/**
+ * Owner: change the room's name and / or options ({ name?, settings? }).
+ * Returns { room } or { error }.
+ */
+const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+    if (room.ownerId !== userId) return { error: 'Only the room owner can change its options' };
+
+    const before = room.settings;
+    room.settings = sanitizeSettings(settings, before);
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 60) : '';
+    if (cleanName) room.name = cleanName;
+
+    // Personal lists switched on: the DJ in control takes the first seat
+    if (room.settings.personalLists && !before.personalLists) {
+        room.djSeats = room.djId ? [room.djId] : [];
+        room.turnDj = null;
+    }
+    rotation.syncSeats(room);
+
+    const data = { name: room.name, settings: room.settings, isPrivate: room.settings.visibility === 'private' };
+    if (data.isPrivate && !room.inviteCode) {
+        room.inviteCode = await persistInviteCode(roomId, data);
+    } else {
+        await roomRepository.updateRoom(roomId, data);
+    }
+
+    await saveRoom(roomId, room);
+    return { room };
+};
+
+/** Owner: replace the invite code; people let in with the old one must use the new one next time. */
+const regenerateInviteCodeUnlocked = async (roomId, userId) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+    if (room.ownerId !== userId) return { error: 'Only the room owner can change the invite code' };
+    if (!isPrivateRoom(room)) return { error: 'Only private rooms have an invite code' };
+
+    room.inviteCode = await persistInviteCode(roomId, {});
+    room.allowed = [];
+    await saveRoom(roomId, room);
+    return { room };
+};
+
+/** The private room an invite code opens: { roomId, name }, or null. */
+const findRoomByCode = async (input) => {
+    const code = normalizeInviteCode(input);
+    if (!code) return null;
+    const dbRoom = await roomRepository.findRoomByInviteCode(code);
+    if (!dbRoom || !dbRoom.isPrivate) return null;
+    return { roomId: dbRoom.id, name: dbRoom.name, code };
+};
+
+// --- Personal lists and DJ seats (see rotation.js) ---
+
+const inListsRoom = (room, userId) => !!room && room.settings.personalLists && room.users.includes(userId);
+
+/** Append songs ({ videoId, title }) to `userId`'s list in the room. Returns { room, added } or null. */
+const listAddUnlocked = async (roomId, userId, songs) => {
+    const room = await getRoom(roomId);
+    if (!inListsRoom(room, userId) || !songs?.length) return null;
+    const added = rotation.addToList(room, userId, songs);
+    if (!added) return { room: null, added: 0 };
+    await saveRoom(roomId, room);
+    return { room, added };
+};
+
+const listEdit = (edit) => async (roomId, userId, ...args) => {
+    const room = await getRoom(roomId);
+    if (!inListsRoom(room, userId) || !edit(room, userId, ...args)) return null;
+    await saveRoom(roomId, room);
+    return room;
+};
+
+const listRemoveUnlocked = listEdit(rotation.removeFromList);
+const listMoveUnlocked = listEdit(rotation.moveInList);
+const listClearUnlocked = listEdit(rotation.clearList);
+
+/** `userId`'s own list in the room ([] if none). */
+const getMyList = async (roomId, userId) => {
+    const room = await getRoom(roomId);
+    return room ? rotation.listOf(room, userId) : [];
+};
+
+/**
+ * Take a free DJ seat if there is one (personal lists: up to djCount seats;
+ * otherwise only when nobody is DJ). Returns { room, granted }.
+ */
+const takeSeatUnlocked = async (roomId, userId) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.users.includes(userId)) return null;
+    let granted;
+    if (room.settings.personalLists) {
+        granted = rotation.takeFreeSeat(room, userId);
+    } else {
+        granted = !room.djId || room.djId === userId;
+        if (granted) room.djId = userId;
+    }
+    if (granted) await saveRoom(roomId, room);
+    return { room, granted };
+};
+
+/** Approved request: `fromId` gives their seat to `toId`. */
+const handOverSeatUnlocked = async (roomId, fromId, toId) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.users.includes(toId)) return null;
+    if (room.settings.personalLists) {
+        if (!rotation.handOverSeat(room, fromId, toId)) return null;
+    } else {
+        if (room.djId && room.djId !== fromId) return null;
+        room.djId = toId;
+    }
+    await saveRoom(roomId, room);
+    return room;
+};
+
+const leaveSeatUnlocked = async (roomId, userId) => {
+    const room = await getRoom(roomId);
+    if (!room || !room.settings.personalLists || !rotation.leaveSeat(room, userId)) return null;
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** A steal attempt on the current song. Returns { room, ok, first?, reason? }. */
+const stealBidUnlocked = async (roomId, userId) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+    const result = rotation.placeStealBid(room, userId);
+    if (result.ok) await saveRoom(roomId, room);
+    return { room, ...result };
+};
+
+/** Close the steal round for song `uid`. Returns { room, winner, victim, bidders } or null. */
+const resolveStealUnlocked = async (roomId, uid) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+    const result = rotation.resolveSteal(room, uid);
+    await saveRoom(roomId, room);
+    return result ? { room, ...result } : null;
+};
+
+/** The room as players may see it: no one's personal list, no admission list. */
+const publicRoomState = (room) => {
+    if (!room) return room;
+    const { lists, allowed, ...rest } = room;
+    return rest;
+};
+
 // --- Locked entry points (see withRoomLock) ---
 // Network lookups (YouTube titles / playlists) run before taking the lock so a
 // slow response never holds up other changes to the room.
@@ -904,6 +1141,26 @@ const playCinema = locked(playCinemaUnlocked);
 const stopCinema = locked(stopCinemaUnlocked);
 const addCinemaToQueue = locked(addCinemaToQueueUnlocked);
 const takeFromQueue = locked(takeFromQueueUnlocked);
+const updateSettings = locked(updateSettingsUnlocked);
+const regenerateInviteCode = locked(regenerateInviteCodeUnlocked);
+const listRemove = locked(listRemoveUnlocked);
+const listMove = locked(listMoveUnlocked);
+const listClear = locked(listClearUnlocked);
+const takeSeat = locked(takeSeatUnlocked);
+const handOverSeat = locked(handOverSeatUnlocked);
+const leaveSeat = locked(leaveSeatUnlocked);
+const stealBid = locked(stealBidUnlocked);
+const resolveSteal = locked(resolveStealUnlocked);
+
+/** Add one song to `userId`'s list (YouTube lookup first, outside the lock). */
+const listAdd = async (roomId, userId, videoId) => {
+    const meta = await fetchVideoMeta(videoId);
+    if (!meta.embeddable) return { error: 'not_embeddable' };
+    return withRoomLock(roomId, () => listAddUnlocked(roomId, userId, [{ videoId, title: meta.title || videoId }]));
+};
+
+/** Add many songs (a YouTube playlist or a saved list) to `userId`'s list. */
+const listAddMany = (roomId, userId, songs) => withRoomLock(roomId, () => listAddUnlocked(roomId, userId, songs));
 
 const playVideo = async (roomId, videoId) => {
     const meta = await fetchVideoMeta(videoId);
@@ -919,6 +1176,8 @@ const addPlaylistToQueue = async (roomId, playlistId) => {
     const items = await fetchPlaylistItems(playlistId);
     return withRoomLock(roomId, () => addPlaylistToQueueUnlocked(roomId, items));
 };
+
+const fetchPlaylist = fetchPlaylistItems;
 
 module.exports = {
     getRoom,
@@ -950,5 +1209,21 @@ module.exports = {
     playCinema,
     stopCinema,
     addCinemaToQueue,
-    takeFromQueue
+    takeFromQueue,
+    fetchPlaylist,
+    findRoomByCode,
+    publicRoomState,
+    updateSettings,
+    regenerateInviteCode,
+    listAdd,
+    listAddMany,
+    listRemove,
+    listMove,
+    listClear,
+    getMyList,
+    takeSeat,
+    handOverSeat,
+    leaveSeat,
+    stealBid,
+    resolveSteal
 };

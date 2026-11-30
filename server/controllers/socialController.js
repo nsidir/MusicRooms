@@ -66,7 +66,9 @@ const listConnections = (direction) => async (req, res) => {
 // GET /api/users/:id/rooms — rooms the user owns and hasn't closed
 const listOwnedRooms = async (req, res) => {
     try {
-        res.json({ rooms: await getRoomsByOwner(req.params.id) });
+        // Private rooms are only listed to their owner
+        const includePrivate = req.viewer?.userId === req.params.id;
+        res.json({ rooms: await getRoomsByOwner(req.params.id, { includePrivate }) });
     } catch (error) {
         console.error('Error fetching owned rooms:', error);
         res.status(500).json({ error: 'Internal server error' });
