@@ -9,14 +9,20 @@ import type { CinemaPlayerHandle, CinemaPlayerProps } from './types';
  * through injectJavaScript. Android's WebView plays H.264 MKV / MP4; iOS only
  * MP4 / MOV.
  */
+/** A JSON literal that is safe inside an inline <script> (no `</script>` break-out). */
+const jsLiteral = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
+
 const html = (src: string, poster: string | null | undefined, controls: boolean) => `<!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain;background:#000}</style>
 </head><body>
-<video id="v" playsinline webkit-playsinline preload="auto" ${controls ? 'controls' : ''}
-  src=${JSON.stringify(src)} ${poster ? `poster=${JSON.stringify(poster)}` : ''}></video>
+<video id="v" playsinline webkit-playsinline preload="auto" ${controls ? 'controls' : ''}></video>
 <script>
   var v = document.getElementById('v');
+  // Set as properties, not attributes: URLs from metadata can't inject markup
+  var poster = ${jsLiteral(poster || null)};
+  if (poster) v.poster = poster;
+  v.src = ${jsLiteral(src)};
   var buffering = false;
   function send(type, extra) {
     var msg = { type: type, t: v.currentTime || 0, d: isFinite(v.duration) ? v.duration : null,
@@ -48,7 +54,7 @@ const html = (src: string, poster: string | null | undefined, controls: boolean)
   }
   window.__cmd = function(c) {
     try {
-      if (c.op === 'play') v.play().then(function(){ send('play_result', { ok: true }); }, function(e){ send('play_result', { ok: e && e.name !== 'NotAllowedError' }); });
+      if (c.op === 'play') v.play().then(function(){ send('play_result', { ok: true }); }, function(e){ send('play_result', { ok: !!e && e.name === 'AbortError' }); });
       else if (c.op === 'pause') v.pause();
       else if (c.op === 'seek') v.currentTime = Math.max(0, c.value);
       else if (c.op === 'rate') v.playbackRate = c.value;
@@ -82,10 +88,16 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
         webRef.current?.injectJavaScript(`window.__cmd(${JSON.stringify({ op, value })}); true;`);
 
     useImperativeHandle(ref, () => ({
+        // No reply within 3 s counts as not started; a later 'playing' event clears the tap prompt
         play: () => new Promise<boolean>((resolve) => {
-            playWaiters.current.push(resolve);
+            const done = (ok: boolean) => {
+                clearTimeout(timer);
+                playWaiters.current = playWaiters.current.filter((w) => w !== done);
+                resolve(ok);
+            };
+            const timer = setTimeout(() => done(false), 3000);
+            playWaiters.current.push(done);
             cmd('play');
-            setTimeout(() => resolve(true), 3000);
         }),
         pause: () => cmd('pause'),
         seekTo: (s) => {

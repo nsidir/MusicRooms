@@ -49,8 +49,9 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
                 await v.play();
                 return true;
             } catch (e: any) {
-                // NotAllowedError = autoplay with sound blocked until a tap
-                return e?.name !== 'NotAllowedError';
+                // AbortError = interrupted by our own pause / source change, not a failure.
+                // Anything else (autoplay blocked, load failure) leaves the video paused.
+                return e?.name === 'AbortError';
             }
         },
         pause: () => videoRef.current?.pause(),

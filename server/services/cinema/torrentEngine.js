@@ -255,11 +255,23 @@ const waitForMetadata = (torrent, timeoutMs) => {
     });
 };
 
+/** hash → in-flight ensureTorrent, so concurrent requests share one torrent. */
+const pending = new Map();
+
 /** Adds (or reuses) a torrent and waits for its file list. */
 const ensureTorrent = async (magnetURI) => {
     const hash = magnetInfoHash(magnetURI);
     if (!hash) throw new Error('invalid magnet link');
 
+    let load = pending.get(hash);
+    if (!load) {
+        load = loadTorrent(hash, magnetURI).finally(() => pending.delete(hash));
+        pending.set(hash, load);
+    }
+    return load;
+};
+
+const loadTorrent = async (hash, magnetURI) => {
     let entry = active.get(hash);
     if (!entry) {
         const client = await getClient();

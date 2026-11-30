@@ -469,13 +469,26 @@ const sanitizeCinemaRequest = (data = {}) => {
 /**
  * Resolve a (sanitised) cinema request's torrent and put it on screen.
  * Failures are reported to `socket` when given (the DJ who picked it) and in
- * the chat. Returns whether the film is now on screen.
+ * the chat. Returns false when the film couldn't be loaded (the caller may
+ * move on to the next item); true when it is on screen, or was dropped
+ * because something else started playing while the torrent loaded.
  */
 const startCinema = async (io, roomId, req, socket = null) => {
     if (cinemaLoading.has(roomId)) {
         socket?.emit('error_message', { message: 'Still loading the previous torrent, hang on…' });
         return false;
     }
+    cinemaLoading.add(roomId);
+    try {
+        return await loadCinema(io, roomId, req, socket);
+    } finally {
+        cinemaLoading.delete(roomId);
+    }
+};
+
+const loadCinema = async (io, roomId, req, socket) => {
+    // What is on screen now; if it changes while the torrent loads, the film is stale
+    const expectedUid = (await getRoom(roomId))?.currentVideo?.uid ?? null;
 
     const magnet = magnetFromStream({
         infoHash: req.stream.infoHash,
@@ -483,7 +496,6 @@ const startCinema = async (io, roomId, req, socket = null) => {
         behaviorHints: req.stream.filename ? { filename: req.stream.filename } : undefined,
     });
 
-    cinemaLoading.add(roomId);
     io.to(roomId).emit('cinema_loading', { title: req.title, poster: req.poster });
     systemMessage(io, roomId, `🎬 Loading ${req.title}…`);
 
@@ -500,13 +512,12 @@ const startCinema = async (io, roomId, req, socket = null) => {
         systemMessage(io, roomId, `🎬 Couldn't load ${req.title}: ${err.message}`);
         socket?.emit('error_message', { message: `Couldn't load that torrent: ${err.message}. Try another stream (more seeders helps).` });
         return false;
-    } finally {
-        cinemaLoading.delete(roomId);
     }
 
     await rememberMagnet(file.infoHash, magnet);
 
     const room = await playCinema(roomId, {
+        expectedUid,
         title: req.title,
         cinema: {
             infoHash: file.infoHash,
@@ -526,6 +537,10 @@ const startCinema = async (io, roomId, req, socket = null) => {
     });
     io.to(roomId).emit('cinema_loading', null);
     if (!room) return false;
+    if (room.superseded) {
+        console.log(`[Cinema] ${roomId}: dropped ${req.title}, something else started playing while it loaded`);
+        return true;
+    }
 
     emitRoomState(io, roomId, room);
     systemMessage(io, roomId, `🎬 Now showing: ${req.title} — the DJ starts it when everyone's ready`);

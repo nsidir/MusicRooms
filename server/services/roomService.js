@@ -732,9 +732,18 @@ const pendingAnalysis = (room, lookahead = 3) => {
  * `cinema` carries what players need (see controllers/cinemaController).
  * The music queue is left alone.
  */
-const playCinemaUnlocked = async (roomId, { title, cinema }) => {
+/**
+ * Put a loaded film on screen. `expectedUid` is the uid of what was on screen
+ * (or null) when the load started; if that changed meanwhile, the room is left
+ * alone and returned with a non-enumerable `superseded` flag.
+ */
+const playCinemaUnlocked = async (roomId, { expectedUid = null, title, cinema }) => {
     const room = await getRoom(roomId);
     if (!room) return null;
+    if ((room.currentVideo?.uid ?? null) !== expectedUid) {
+        Object.defineProperty(room, 'superseded', { value: true, enumerable: false });
+        return room;
+    }
 
     room.currentVideo = {
         kind: 'cinema',
