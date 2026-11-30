@@ -7,6 +7,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { registry, RoomInfo } from '../systems/registry/RegistryManager';
 import { initializeSocket, socket } from '../services/socket';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import RoomOptionsModal from '../components/room/RoomOptionsModal';
+import { CONTENT_OPTIONS, ContentType, GENRES, RoomSettings, genreLabel, paletteById } from '../systems/room/settings';
+import { lookupInviteCode, roomCodeKey } from '../services/rooms';
+
+const CONTENT_ICONS: Record<ContentType, keyof typeof Ionicons.glyphMap> = {
+    all: 'apps-outline',
+    music: 'musical-notes-outline',
+    youtube: 'logo-youtube',
+    movies: 'film-outline',
+};
 
 export default function HomeScreen() {
     const [username, setUsername] = useState('');
@@ -15,6 +25,11 @@ export default function HomeScreen() {
     const [roomName, setRoomName] = useState('');
     const [activeRooms, setActiveRooms] = useState<RoomInfo[]>([]);
     const [refreshing, setRefreshing] = useState(false);
+    const [optionsOpen, setOptionsOpen] = useState(false);
+    const [inviteCode, setInviteCode] = useState('');
+    const [joiningByCode, setJoiningByCode] = useState(false);
+    const [genreFilter, setGenreFilter] = useState('any');
+    const [contentFilter, setContentFilter] = useState<ContentType | 'any'>('any');
     const router = useRouter();
 
     useEffect(() => {
@@ -62,7 +77,7 @@ export default function HomeScreen() {
     };
 
     const handleLogout = async () => {
-        await AsyncStorage.multiRemove(['authToken', 'userId', 'username']);
+        await AsyncStorage.multiRemove(['authToken', 'userId', 'username', 'isGuest']);
         setIsAuthenticated(false);
         setUsername('');
         socket.disconnect();
@@ -79,9 +94,11 @@ export default function HomeScreen() {
         });
     };
 
-    const handleCreateRoom = async () => {
+    // No settings = the original room (public, shared queue, one DJ)
+    const handleCreateRoom = async (name: string = roomName, settings?: RoomSettings) => {
         if (!username.trim()) return alert('Please enter a username or login');
-        if (!roomName.trim()) return alert('Please enter a room name');
+        if (!name.trim()) return alert('Please enter a room name');
+        setOptionsOpen(false);
 
         // Make sure we're connected under the right identity (guest name included)
         await initializeSocket(username.trim());
@@ -90,7 +107,7 @@ export default function HomeScreen() {
         const roomId = 'room-' + Math.random().toString(36).substring(7);
 
         // Register/Create Room on Server
-        registry.createRoom(roomId, roomName, 'default');
+        registry.createRoom(roomId, name.trim(), settings);
         setRoomName('');
 
         // Navigate
@@ -99,6 +116,28 @@ export default function HomeScreen() {
             params: { id: roomId, username }
         });
     };
+
+    const handleJoinByCode = async () => {
+        if (!username.trim()) return alert('Please enter a username or login');
+        if (!inviteCode.trim()) return;
+        setJoiningByCode(true);
+        try {
+            const room = await lookupInviteCode(inviteCode);
+            await AsyncStorage.setItem(roomCodeKey(room.roomId), room.code);
+            setInviteCode('');
+            await handleJoinRoom(room.roomId);
+        } catch (e: any) {
+            alert(e?.message || 'No room with that code');
+        } finally {
+            setJoiningByCode(false);
+        }
+    };
+
+    const shownRooms = activeRooms.filter(r =>
+        (genreFilter === 'any' || r.genre === genreFilter)
+        && (contentFilter === 'any' || (r.content || 'all') === contentFilter));
+    // Genres offered as filters: the ones some listed room has
+    const listedGenres = GENRES.filter(g => g.id !== 'any' && activeRooms.some(r => r.genre === g.id));
 
     const handleJoinRoom = async (roomId: string) => {
         if (!username.trim()) return alert('Please enter a username or login');
@@ -114,11 +153,25 @@ export default function HomeScreen() {
             className="bg-surface p-4 mb-3 rounded-xl border border-gray-700 flex-row justify-between items-center active:bg-gray-800"
             onPress={() => handleJoinRoom(item.roomId)}
         >
-            <View>
-                <Text className="text-white font-bold text-lg">{item.name}</Text>
-                <View className="flex-row items-center mt-0.5">
-                    <Ionicons name="people" size={12} color="#9CA3AF" />
-                    <Text className="text-gray-400 text-xs ml-1">{item.users?.length || 0} listening</Text>
+            <View className="flex-row items-center flex-1 mr-2">
+                <View style={{ width: 6, alignSelf: 'stretch', borderRadius: 3, marginRight: 10, backgroundColor: paletteById(item.theme?.palette).primary }} />
+                <View className="flex-1">
+                    <Text className="text-white font-bold text-lg" numberOfLines={1}>{item.name}</Text>
+                    <View className="flex-row items-center mt-0.5 flex-wrap">
+                        <Ionicons name="people" size={12} color="#9CA3AF" />
+                        <Text className="text-gray-400 text-xs ml-1 mr-3">{item.users?.length || 0} listening</Text>
+                        {item.content && item.content !== 'all' && (
+                            <View className="flex-row items-center mr-3">
+                                <Ionicons name={CONTENT_ICONS[item.content]} size={12} color="#9CA3AF" />
+                                <Text className="text-gray-400 text-xs ml-1">{CONTENT_OPTIONS.find(c => c.id === item.content)?.label}</Text>
+                            </View>
+                        )}
+                        {item.genre && item.genre !== 'any' && (
+                            <View className="bg-gray-800 rounded-full px-2 py-0.5">
+                                <Text className="text-gray-300 text-[10px] font-bold">{genreLabel(item.genre)}</Text>
+                            </View>
+                        )}
+                    </View>
                 </View>
             </View>
             <View className="bg-primary/20 px-3 py-1 rounded-full">
@@ -215,11 +268,39 @@ export default function HomeScreen() {
                             onChangeText={setRoomName}
                         />
                         <TouchableOpacity
+                            className={`bg-surface border border-gray-700 px-3 rounded-xl justify-center items-center ${!username ? 'opacity-50' : ''}`}
+                            onPress={() => setOptionsOpen(true)}
+                            disabled={!username}
+                            accessibilityLabel="Create with options"
+                        >
+                            <Ionicons name="options-outline" size={22} color="white" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
                             className={`bg-primary px-4 rounded-xl justify-center items-center ${(!username || !roomName) ? 'opacity-50' : ''}`}
-                            onPress={handleCreateRoom}
+                            onPress={() => handleCreateRoom()}
                             disabled={!username || !roomName}
+                            accessibilityLabel="Create room"
                         >
                             <Ionicons name="add" size={24} color="white" />
+                        </TouchableOpacity>
+                    </View>
+                    <View className="flex-row gap-2 mt-2">
+                        <TextInput
+                            className="flex-1 bg-surface text-white p-3 rounded-xl border border-gray-700 focus:border-primary"
+                            placeholder="Have an invite code?"
+                            placeholderTextColor="#666"
+                            autoCapitalize="characters"
+                            value={inviteCode}
+                            onChangeText={setInviteCode}
+                            onSubmitEditing={handleJoinByCode}
+                            maxLength={12}
+                        />
+                        <TouchableOpacity
+                            className={`bg-gray-800 px-4 rounded-xl justify-center items-center ${(!inviteCode.trim() || joiningByCode) ? 'opacity-50' : ''}`}
+                            onPress={handleJoinByCode}
+                            disabled={!inviteCode.trim() || joiningByCode}
+                        >
+                            <Text className="text-white font-bold">Join</Text>
                         </TouchableOpacity>
                     </View>
                     {!isAuthenticated && !username && (
@@ -252,6 +333,31 @@ export default function HomeScreen() {
                         </TouchableOpacity>
                     </View>
 
+                    {activeRooms.length > 0 && (
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-3 flex-grow-0">
+                            {(['any', ...CONTENT_OPTIONS.map(c => c.id)] as (ContentType | 'any')[]).map(id => (
+                                <TouchableOpacity
+                                    key={`c-${id}`}
+                                    onPress={() => setContentFilter(id)}
+                                    className={`px-3 py-1 rounded-full mr-2 border ${contentFilter === id ? 'bg-primary border-primary' : 'border-gray-700'}`}
+                                >
+                                    <Text className={`text-xs font-bold ${contentFilter === id ? 'text-white' : 'text-gray-400'}`}>
+                                        {id === 'any' ? 'All rooms' : CONTENT_OPTIONS.find(c => c.id === id)?.label}
+                                    </Text>
+                                </TouchableOpacity>
+                            ))}
+                            {listedGenres.length > 0 && <View className="w-px bg-gray-700 mx-1" />}
+                            {listedGenres.map(g => (
+                                <TouchableOpacity
+                                    key={`g-${g.id}`}
+                                    onPress={() => setGenreFilter(genreFilter === g.id ? 'any' : g.id)}
+                                    className={`px-3 py-1 rounded-full ml-1 mr-1 border ${genreFilter === g.id ? 'bg-primary border-primary' : 'border-gray-700'}`}
+                                >
+                                    <Text className={`text-xs font-bold ${genreFilter === g.id ? 'text-white' : 'text-gray-400'}`}>{g.label}</Text>
+                                </TouchableOpacity>
+                            ))}
+                        </ScrollView>
+                    )}
                     {activeRooms.length === 0 ? (
                         <View className="flex-1 justify-center items-center opacity-50">
                             <Ionicons name="globe-outline" size={64} color="#666" />
@@ -259,7 +365,8 @@ export default function HomeScreen() {
                         </View>
                     ) : (
                         <FlatList
-                            data={activeRooms}
+                            data={shownRooms}
+                            ListEmptyComponent={<Text className="text-gray-500 text-center mt-6">No rooms match these filters.</Text>}
                             keyExtractor={item => item.roomId}
                             renderItem={renderRoomItem}
                             refreshControl={
@@ -271,6 +378,16 @@ export default function HomeScreen() {
 
                 <StatusBar style="light" />
             </KeyboardAvoidingView>
+            {optionsOpen && (
+                <RoomOptionsModal
+                    visible
+                    title="New room"
+                    submitLabel="Create"
+                    initialName={roomName}
+                    onSubmit={(name, settings) => handleCreateRoom(name, settings)}
+                    onClose={() => setOptionsOpen(false)}
+                />
+            )}
         </SafeAreaView>
     );
 }

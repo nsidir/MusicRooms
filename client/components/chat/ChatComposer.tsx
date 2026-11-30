@@ -1,13 +1,17 @@
 import React, { useRef, useState } from 'react';
-import { Keyboard, Platform, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import EmojiPicker from './EmojiPicker';
 import GifPicker from './GifPicker';
 import type { GifResult } from '../../services/gifs';
+import type { ChatImage } from '../../systems/chat/types';
+import { pickImage, uploadImage } from '../../services/uploads';
 
 interface Props {
     onSendText: (text: string) => void;
     onSendGif: (gif: GifResult, query: string) => void;
+    onSendImage: (image: ChatImage) => void;
+    onError: (message: string) => void;
 }
 
 type Panel = 'emoji' | 'gif' | null;
@@ -17,9 +21,10 @@ type Panel = 'emoji' | 'gif' | null;
  * open as panels above the input. Emoji are inserted at the cursor; picking a
  * GIF sends it straight away.
  */
-export default function ChatComposer({ onSendText, onSendGif }: Props) {
+export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError }: Props) {
     const [text, setText] = useState('');
     const [panel, setPanel] = useState<Panel>(null);
+    const [uploading, setUploading] = useState(false);
     const selection = useRef({ start: 0, end: 0 });
     const input = useRef<TextInput>(null);
     const isWeb = Platform.OS === 'web';
@@ -41,6 +46,22 @@ export default function ChatComposer({ onSendText, onSendGif }: Props) {
         setText(next);
         const caret = s + emoji.length;
         selection.current = { start: caret, end: caret };
+    };
+
+    // Pick an image and send it straight away (like a GIF)
+    const sendImage = async () => {
+        setPanel(null);
+        try {
+            const picked = await pickImage();
+            if (!picked) return;
+            setUploading(true);
+            const url = await uploadImage(picked);
+            onSendImage({ url, width: picked.width, height: picked.height });
+        } catch (e: any) {
+            onError(e?.message || 'Could not send that image');
+        } finally {
+            setUploading(false);
+        }
     };
 
     const toggle = (p: Exclude<Panel, null>) => {
@@ -80,6 +101,9 @@ export default function ChatComposer({ onSendText, onSendGif }: Props) {
                         onFocus={() => { if (!isWeb) setPanel(null); }}
                         blurOnSubmit={false}
                     />
+                    {uploading
+                        ? <ActivityIndicator size="small" color="#B5BAC1" style={{ width: 36, marginLeft: 4 }} />
+                        : iconButton('image-outline', 'Send an image', false, sendImage)}
                     {iconButton('images-outline', 'GIFs', panel === 'gif', () => toggle('gif'))}
                     {iconButton('happy-outline', 'Emoji', panel === 'emoji', () => toggle('emoji'))}
                 </View>

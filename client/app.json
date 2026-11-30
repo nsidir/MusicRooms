@@ -42,7 +42,13 @@
       "expo-font",
       "expo-image",
       "expo-status-bar",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Pick images to share in the chat and to use as room backgrounds."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

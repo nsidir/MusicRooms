@@ -67,13 +67,14 @@ export const initializeSocket = async (guestUsername?: string) => {
 };
 
 // Persist whatever identity the server confirms (guest or registered)
-socket.on('auth_success', async ({ userId, token, username }) => {
+socket.on('auth_success', async ({ userId, token, username, isGuest }) => {
     console.log('[Socket] Auth Success:', username, userId);
     (socket.auth as any) = { token, userId, username };
     try {
         await AsyncStorage.setItem('authToken', token);
         await AsyncStorage.setItem('userId', userId);
         await AsyncStorage.setItem('username', username);
+        await AsyncStorage.setItem('isGuest', isGuest ? '1' : '0');
     } catch (e) {
         console.error('Failed to save auth data', e);
     }
