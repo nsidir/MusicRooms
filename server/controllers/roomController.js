@@ -276,7 +276,7 @@ const handleVideoEnded = async (io, socket, { roomId, videoId }) => {
     if (videoId && current && current.videoId !== videoId) return;
 
     if (current?.kind === 'cinema') systemMessage(io, roomId, `🎬 Finished: ${current.title}`);
-    await advance(io, roomId);
+    await advance(io, roomId, socket);
 };
 
 const handlePlayNext = async (io, socket, { roomId }) => {
@@ -294,7 +294,7 @@ const handleVideoError = async (io, socket, { roomId, videoId }) => {
 
     const skippedTitle = room.currentVideo.title || videoId;
     systemMessage(io, roomId, `Skipped "${skippedTitle}" — YouTube won't play it in embedded players.`);
-    await advance(io, roomId);
+    await advance(io, roomId, socket);
 };
 
 // --- Queue (anyone can add, DJ can remove) ---
@@ -334,7 +334,8 @@ const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
 
     let room = result.room;
     // If nothing is playing and the DJ queued the playlist, start the first track
-    if (!room.currentVideo && room.djId === socket.userId) {
+    // (not while a film loads: the screen is empty then, but the next item couldn't start)
+    if (!room.currentVideo && room.djId === socket.userId && !cinemaLoading.has(roomId)) {
         const next = await playNext(roomId);
         // A film queued earlier comes first: load it instead
         if (next?.nextCinema) {
@@ -551,8 +552,13 @@ const loadCinema = async (io, roomId, req, socket) => {
  * Play whatever is next in the queue: a track right away, a film once its
  * torrent is resolved. A film that won't load is skipped (a few at most).
  */
-const advance = async (io, roomId) => {
+const advance = async (io, roomId, socket = null) => {
     for (let attempt = 0; attempt < 5; attempt++) {
+        // A film taken off the queue now couldn't start (one load per room) and would be lost
+        if (cinemaLoading.has(roomId)) {
+            socket?.emit('error_message', { message: 'Still loading the previous torrent, hang on…' });
+            return;
+        }
         const room = await playNext(roomId);
         if (!room) return;
         emitRoomState(io, roomId, room);
