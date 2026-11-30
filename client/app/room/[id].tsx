@@ -13,6 +13,7 @@ import TransitionEditor from '../../components/mix/TransitionEditor';
 import TrackMetaEditor from '../../components/mix/TrackMetaEditor';
 import { MetaBadges } from '../../components/mix/ui';
 import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
+import { DraggableList } from '../../components/mix/DraggableList';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
@@ -126,6 +127,8 @@ export default function Room() {
     const [cinemaOpen, setCinemaOpen] = useState(false);
     const [cinemaLoading, setCinemaLoading] = useState<{ title: string; poster: string | null } | null>(null);
     const flatListRef = useRef<FlatList>(null);
+    // While the DJ drags a queue row, the page must not scroll under the finger
+    const [queueDragging, setQueueDragging] = useState(false);
     const msgCounter = useRef(0);
 
     const isDJ = !!(userId && roomState.djId === userId);
@@ -327,11 +330,6 @@ export default function Room() {
 
     const handleRemoveFromQueue = (index: number) => socket.emit('remove_from_queue', { roomId, index });
     const handleMoveInQueue = (uid: string, toIndex: number) => socket.emit('move_in_queue', { roomId, uid, toIndex });
-    // DJ: ▲ / ▼ on a queued row (undefined at the ends)
-    const reorderProps = (uid: string | undefined, index: number) => (isDJ && uid ? {
-        onMoveUp: index > 0 ? () => handleMoveInQueue(uid, index - 1) : undefined,
-        onMoveDown: index < roomState.queue.length - 1 ? () => handleMoveInQueue(uid, index + 1) : undefined,
-    } : {});
 
     // --- DJ mix ---
     const handleMixSettings = (patch: Partial<MixSettings>) =>
@@ -526,30 +524,37 @@ export default function Room() {
             {roomState.queue.length === 0 ? (
                 <Text className="text-gray-600 text-xs italic mt-1">Queue is empty — search or paste a link below to add a track.</Text>
             ) : (
-                roomState.queue.map((item, index) => (
-                    <View key={item.uid || `${item.videoId}-${index}`}>
-                        {renderTransitionRow(item, index)}
-                        {item.kind === 'cinema' ? (
-                            <CinemaRow
-                                title={item.title}
-                                subtitle={`#${index + 1} in queue`}
-                                poster={item.poster}
-                                quality={item.quality}
-                                onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
-                                {...reorderProps(item.uid, index)}
-                            />
-                        ) : (
-                            <TrackRow
-                                videoId={item.videoId}
-                                title={item.title}
-                                subtitle={`#${index + 1} in queue`}
-                                meta={item}
-                                onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
-                                {...reorderProps(item.uid, index)}
-                            />
-                        )}
-                    </View>
-                ))
+                <DraggableList
+                    items={roomState.queue}
+                    keyOf={(item, index) => item.uid || `${item.videoId}-${index}`}
+                    enabled={isDJ && roomState.queue.every(item => !!item.uid)}
+                    onMove={(item, _from, to) => handleMoveInQueue(item.uid!, to)}
+                    onDragActive={setQueueDragging}
+                    renderItem={(item, index, handle) => (
+                        <View>
+                            {renderTransitionRow(item, index)}
+                            {item.kind === 'cinema' ? (
+                                <CinemaRow
+                                    title={item.title}
+                                    subtitle={`#${index + 1} in queue`}
+                                    poster={item.poster}
+                                    quality={item.quality}
+                                    onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                                    dragHandle={handle}
+                                />
+                            ) : (
+                                <TrackRow
+                                    videoId={item.videoId}
+                                    title={item.title}
+                                    subtitle={`#${index + 1} in queue`}
+                                    meta={item}
+                                    onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                                    dragHandle={handle}
+                                />
+                            )}
+                        </View>
+                    )}
+                />
             )}
         </View>
     );
@@ -862,6 +867,7 @@ export default function Room() {
                                 even when the video pushes them past the viewport */}
                             <ScrollView
                                 className="flex-[2]"
+                                scrollEnabled={!queueDragging}
                                 showsVerticalScrollIndicator={false}
                                 contentContainerStyle={{ maxWidth: 880, width: '100%', paddingBottom: 16 }}
                             >
@@ -888,6 +894,7 @@ export default function Room() {
                                     data={messages}
                                     keyExtractor={item => item.id}
                                     className="flex-1 p-2"
+                                    scrollEnabled={!queueDragging}
                                     ListHeaderComponent={<View className="mb-4">{renderPlayerSection()}</View>}
                                     renderItem={renderChatMessage}
                                 />
