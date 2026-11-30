@@ -208,17 +208,56 @@ export const voiceEnvelope = (
 };
 
 /**
- * Replace a param's future automation with `events`. Cancelling mid-ramp can
- * snap a param back in some browsers, so pin its current value first.
+ * What we last scheduled on each param, from a known starting point, so its
+ * value at any moment can be computed without asking the browser: reading
+ * `AudioParam.value` during automation is unreliable (Firefox reports the last
+ * scheduled target, not the value right now), and a wrong reading pinned as
+ * "current" jumps the gain, e.g. straight to full volume mid fade-in.
+ */
+interface ParamHistory {
+    from: { value: number; time: number };
+    events: ParamEvent[];
+}
+const histories = new WeakMap<ParamLike, ParamHistory>();
+
+/** Value of an automation timeline at time `t` (Web Audio semantics for set / linear ramp). */
+export const automationValueAt = (from: { value: number; time: number }, events: ParamEvent[], t: number): number => {
+    let cur = from;
+    for (const e of events) {
+        if (e.time <= t) {
+            cur = { value: e.value, time: e.time };
+            continue;
+        }
+        if (e.type === 'ramp' && e.time > cur.time) {
+            return cur.value + ((e.value - cur.value) * (t - cur.time)) / (e.time - cur.time);
+        }
+        break; // a future 'set' doesn't affect the value yet
+    }
+    return cur.value;
+};
+
+/** The param's value at `now`: from our own record when we have one, else what the browser reports. */
+export const paramValueAt = (param: ParamLike, now: number): number => {
+    const h = histories.get(param);
+    const v = h ? automationValueAt(h.from, h.events, now) : param.value;
+    return Number.isFinite(v) ? v : param.value;
+};
+
+/**
+ * Replace a param's future automation with `events`. Cancelling mid-ramp
+ * snaps a param back to the ramp's start value, so pin the value it has right
+ * now (computed, see ParamHistory) before scheduling. `current` overrides that
+ * (e.g. a brand-new voice that must start from silence).
  */
 export const applyEvents = (param: ParamLike, events: ParamEvent[], now: number, current?: number) => {
+    const held = current ?? paramValueAt(param, now);
     param.cancelScheduledValues(now);
     const first = events[0];
-    if (!first || first.type === 'ramp' || first.time > now) {
-        param.setValueAtTime(current ?? param.value, now);
-    }
+    const pin = !first || first.type === 'ramp' || first.time > now;
+    if (pin) param.setValueAtTime(held, now);
     for (const e of events) {
         if (e.type === 'set') param.setValueAtTime(e.value, e.time);
         else param.linearRampToValueAtTime(e.value, e.time);
     }
+    histories.set(param, { from: { value: pin ? held : first.value, time: now }, events });
 };

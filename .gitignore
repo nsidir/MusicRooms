@@ -10,3 +10,6 @@ terraform/
 
 # Claude Code local state (agent worktrees, session settings, scratch tests)
 .claude/
+
+# Claude Code project instructions (kept local)
+CLAUDE.md

@@ -1,10 +1,15 @@
-import React from 'react';
+import React, { ReactNode } from 'react';
 import { Image, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { TrackMeta } from '../../systems/mix/types';
 import { CamelotBadge, formatDuration, SPARKLE_GREEN, thumbnailUrl } from './ui';
 
-interface TrackRowProps {
+export interface ReorderProps {
+    /** DJ only: the drag grip that moves this queued item (see DraggableList). */
+    dragHandle?: ReactNode;
+}
+
+interface TrackRowProps extends ReorderProps {
     videoId: string;
     title: string;
     subtitle?: string;
@@ -18,7 +23,7 @@ interface TrackRowProps {
  * A track in the mix list: artwork, title, and the DJ column — BPM, Camelot
  * key and length (from analysis, or the DJ's own tags).
  */
-export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu }: TrackRowProps) {
+export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu, dragHandle }: TrackRowProps) {
     const duration = formatDuration(meta.analysis?.duration);
     return (
         <View className="flex-row items-center py-2">
@@ -44,8 +49,43 @@ export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu }:
                     <Text className="text-gray-600 text-[10px]">not analysed</Text>
                 )}
             </View>
+            {dragHandle}
             {onMenu ? (
                 <TouchableOpacity onPress={onMenu} className="pl-3 py-2" accessibilityLabel="Track options">
+                    <Ionicons name="ellipsis-vertical" size={16} color="#9CA3AF" />
+                </TouchableOpacity>
+            ) : <View style={{ width: 8 }} />}
+        </View>
+    );
+}
+
+/** A queued film / episode: poster, title, quality. */
+export function CinemaRow({ title, subtitle, poster, quality, onMenu, dragHandle }: ReorderProps & {
+    title: string;
+    subtitle?: string;
+    poster?: string | null;
+    quality?: string | null;
+    onMenu?: () => void;
+}) {
+    return (
+        <View className="flex-row items-center py-2">
+            {poster ? (
+                <Image source={{ uri: poster }} style={{ width: 52, height: 52, borderRadius: 4, backgroundColor: '#222' }} resizeMode="cover" />
+            ) : (
+                <View style={{ width: 52, height: 52, borderRadius: 4 }} className="bg-gray-800 items-center justify-center">
+                    <Ionicons name="film-outline" size={20} color="#666" />
+                </View>
+            )}
+            <View className="flex-1 ml-3 mr-2">
+                <Text className="text-white text-base" numberOfLines={1}>
+                    <Ionicons name="film" size={13} color="#E11D48" /> {title}
+                </Text>
+                {!!subtitle && <Text className="text-gray-400 text-xs mt-0.5" numberOfLines={1}>{subtitle}</Text>}
+            </View>
+            {!!quality && <Text className="text-gray-300 text-xs">{quality}</Text>}
+            {dragHandle}
+            {onMenu ? (
+                <TouchableOpacity onPress={onMenu} className="pl-3 py-2" accessibilityLabel="Options">
                     <Ionicons name="ellipsis-vertical" size={16} color="#9CA3AF" />
                 </TouchableOpacity>
             ) : <View style={{ width: 8 }} />}

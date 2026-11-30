@@ -119,7 +119,17 @@ export interface QueueItem extends TrackMeta {
     videoId: string;
     title: string;
     transition?: TransitionSpec;
+    /** 'cinema' = a queued film / episode (Cinema mode); absent = a YouTube track. */
+    kind?: 'cinema';
+    poster?: string | null;
+    quality?: string | null;
 }
+
+/** The queue up to the first film: what the DJ mixer may preload and blend into. */
+export const mixableQueue = (queue: QueueItem[]): QueueItem[] => {
+    const film = queue.findIndex(item => item.kind === 'cinema');
+    return film < 0 ? queue : queue.slice(0, film);
+};
 
 export const DEFAULT_MIX_SETTINGS: MixSettings = {
     mode: 'off',

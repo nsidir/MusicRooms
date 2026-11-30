@@ -13,10 +13,11 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Rooms** — create public rooms, browse the live room list with listener counts, join with one tap.
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
-- **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip and remove. When a track ends, the next one auto-plays for everyone.
+- **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip, remove and reorder (drag a row by its ≡ grip to any position, or *Move to top / bottom* from its menu). When a track ends, the next one auto-plays for everyone. Everyone also has their own volume slider under the player, which only changes what they hear (a level on top of the mix, shared with Cinema mode).
 - **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker and a GIF picker powered by [KLIPY](https://klipy.com). Recent messages (with reactions) are kept for late joiners.
+- **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Films and episodes can be queued alongside songs. Each viewer sets their own volume and subtitles (from the torrent or OpenSubtitles). Opt-in (`CINEMA_ENABLED=true`).
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
 - **Ownership** — the room's creator is its owner and can close the room for everyone.
 
@@ -218,6 +219,7 @@ MusicRooms/
 │   ├── db/                       # Drizzle schema + PostgreSQL pool
 │   └── services/
 │       ├── analysisService.js    # Analysis service client + Redis cache
+│       ├── cinema/               # Cinema mode: Stremio addon client, catalog (Cinemeta/TMDB + torrentio), torrent → HTTP engine
 │       ├── mixService.js         # DJ mix settings / transition validation
 │       ├── roomService.js        # Room state model + Redis persistence
 │       ├── searchService.js      # YouTube Music search (ytmusic-api)
@@ -236,6 +238,7 @@ MusicRooms/
     │   └── WebMusicPlayer.tsx    # Web IFrame player + autoplay fallback
     ├── systems/
     │   ├── audio/                # Web Audio engine: decks, automation, buffer cache, preview
+    │   ├── cinema/               # Cinema sync (drift nudging, DJ-led play/pause/seek, buffering pauses)
     │   ├── mix/                  # Gain curves, Camelot keys, transition resolver
     │   ├── sync/                 # Clock, SyncManager, useSyncPlayer hook
     │   └── registry/             # Live room list manager
@@ -259,6 +262,7 @@ MusicRooms/
 | `video_ended` / `play_next` | `{ roomId }` | DJ | Advance to the next queued track |
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
 | `remove_from_queue` | `{ roomId, index }` | DJ | Curate the queue |
+| `move_in_queue` | `{ roomId, uid, toIndex }` | DJ | Move a queued item (clamped to the queue) |
 | `update_mix_settings` | `{ roomId, settings: { mode, crossfadeSeconds, mixEnabled } }` | DJ | Room-wide transition mode |
 | `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
 | `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |
@@ -266,14 +270,46 @@ MusicRooms/
 | `message` | `{ roomId, text?, gif?, gifQuery? }` | room member | Room chat; `gif` is a KLIPY result from the picker (only `static.klipy.com` media is accepted) |
 | `react` | `{ roomId, messageId, emoji }` | room member | Toggle your emoji reaction on a message |
 | `set_tempo` | `{ roomId, uid, at, length, rate }` | DJ | Tempo ramp on the current track ahead of a beat-matched mix |
+| `cinema_play` | `{ roomId, title, type, imdbId, season?, episode?, poster?, background?, stream: { infoHash, fileIdx?, sources?, filename?, quality? } }` | DJ | Resolve a torrent and put it on screen for the room (paused) |
+| `cinema_queue` | same as `cinema_play` | room member | Queue a film / episode (plays at once if the DJ queues into an idle room) |
+| `cinema_stop` | `{ roomId }` | DJ | Leave cinema mode |
 | `sync_time` | `{}` + ack | anyone | Clock calibration |
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
 
-Server broadcasts: `room_state` (full room snapshot), `room_list_update`, `message` (with an `id` and `reactions`), `message_reactions` (`{ messageId, reactions }`), `chat_history` (to a joiner: the last 100 messages), `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
+Server broadcasts: `room_state` (full room snapshot, incl. `cinemaAvailable`), `cinema_loading` (`{ title, poster }` while a torrent is resolved, then `null`), `room_list_update`, `message` (with an `id` and `reactions`), `message_reactions` (`{ messageId, reactions }`), `chat_history` (to a joiner: the last 100 messages), `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
 
 #### GIFs (KLIPY)
 
 The GIF picker goes through the server (`GET /api/gifs/trending | search | categories`), which holds the KLIPY app key, so set `KLIPY_API_KEY` on the server: in `./.env` for Docker Compose, `server/.env` otherwise (get a key at [partner.klipy.com](https://partner.klipy.com)). Without it the picker says GIFs aren't set up. A key in testing mode allows 100 requests an hour; trending and categories are cached for 10 minutes and searches for an hour to stay well inside that. Sending a GIF reports a share to KLIPY with an anonymous, hashed user id.
+
+### 🎬 Cinema mode
+
+Watch movies and series together, Stremio-style. It is **off by default**: set `CINEMA_ENABLED=true` on the server (`./.env` for Docker Compose, `server/.env` otherwise). Rooms then show a **Cinema** button to the DJ.
+
+**Finding something to watch.** The picker talks to the server, which speaks the [Stremio addon protocol](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md) (`server/services/cinema/stremio.js`):
+
+| Step | Source |
+|---|---|
+| Search / popular shelf | [Cinemeta](https://v3-cinemeta.strem.io) by default (no key). With `TMDB_API_KEY` (a v3 key or v4 read token from [themoviedb.org](https://www.themoviedb.org/settings/api)), TMDB search and trending, mapped to IMDb ids |
+| Details, seasons, episodes | Cinemeta, by IMDb id |
+| Streams | torrentio (`CINEMA_STREAM_ADDON`; paste a *configured* torrentio URL to bake in providers, quality filters, etc.) |
+
+Each stream shows its quality, seeders, size, source and a browser-compatibility hint: MP4/WebM play everywhere, H.264 MKV plays in Chrome, Firefox and Android, and HEVC/x265 mostly doesn't play in browsers. On web, the picker shows only browser-friendly streams by default.
+
+**Streaming.** When the DJ picks a stream, the server adds the magnet to an in-process [WebTorrent](https://webtorrent.io) client, waits for the torrent's metadata (up to 60 s), chooses the file (the addon's `fileIdx`, then an `SxxEyy` match, then the largest video), and serves it at `GET /api/cinema/stream/:infoHash/:fileIdx/:name` with Range support. Only the pieces players ask for are downloaded, with the next 16 MiB from each read position prioritised. Every member's `<video>` element streams from the server (a WebView on native). Torrents nobody has read for `CINEMA_IDLE_MINUTES` (30) are dropped and their data deleted, and at most `CINEMA_MAX_TORRENTS` (3) stay active. The magnet is kept in Redis for 24 h, so a dropped torrent is re-added when someone presses play again.
+
+**Sync.** A film is the room's `currentVideo` with `kind: 'cinema'` and the same timeline fields as a track, so `pause_video` / `resume_video` / `seek_video` and the shared clock work unchanged (`client/systems/cinema/`):
+
+- It arrives **paused**, so everyone can buffer. The DJ presses play on the video when the room is ready.
+- The **DJ's player leads.** Play, pause and scrubbing on its controls go to the room. If the DJ's player stalls to buffer for more than 1.5 s, the room pauses for everyone and resumes when the DJ's player plays again.
+- **Listeners follow.** Drift under 3 s is absorbed by playing 6 % faster or slower, so you don't see a seek. Beyond that they seek, but never while buffering, because torrent seeks are slow. If the browser blocks autoplay, a *Tap to watch* button rejoins at the room's position.
+- When the film ends or the DJ skips, the next queue item plays. *End* leaves cinema mode without advancing.
+
+**Volume and subtitles** are each viewer's own, next to the time readout under the player. The volume is the same personal level as in music rooms, remembered in the browser on web. The subtitle button lists `.srt` / `.vtt` files shipped in the torrent, matched to the file being played, then [OpenSubtitles](https://www.opensubtitles.org) results from its Stremio addon (`CINEMA_SUBTITLES_ADDON`, empty = off), grouped by language with the release closest to the playing file first. The server converts them to WebVTT (`GET /api/cinema/subtitles`, `GET /api/cinema/subtitle/...`). A timing offset fixes out-of-sync files, and the chosen language is picked again automatically for the next film or episode.
+
+**Queueing.** Anyone can open the picker and **+ Queue** a film or episode; the DJ also gets **▶ Play now**. Films and songs share one queue. A queued film's torrent is resolved when it comes up, while the room shows the loading banner, so consecutive episodes play back to back. A film that won't load (no peers within 60 s) is skipped with a notice in the chat. DJ mix transitions and preloading stop at a film: there is nothing to crossfade into.
+
+> **Heads-up:** BitTorrent uploads while it downloads, and what you stream may be copyrighted where you live. You are responsible for what your server fetches. Keep `CINEMA_ENABLED` off on public deployments unless you mean it. All the `CINEMA_*` settings are listed in `server/.env.example`.
 
 ---
 
@@ -340,7 +376,7 @@ Connect the repo in Cloudflare Pages with:
 
 **Client:** Expo / React Native, expo-router, NativeWind (Tailwind), socket.io-client, react-native-youtube-iframe (native), react-youtube (web)
 
-**Server:** Node.js, Express, Socket.IO, Redis (ioredis), PostgreSQL (Drizzle ORM), bcryptjs, [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api)
+**Server:** Node.js, Express, Socket.IO, Redis (ioredis), PostgreSQL (Drizzle ORM), bcryptjs, [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), [WebTorrent](https://webtorrent.io) (Cinema mode)
 
 **Analysis (optional):** Python, FastAPI, [yt-dlp](https://github.com/yt-dlp/yt-dlp), ffmpeg, [librosa](https://librosa.org)
 

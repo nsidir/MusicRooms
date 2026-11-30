@@ -141,58 +141,68 @@ const saveRoom = async (roomId, roomData) => {
 };
 
 /**
- * Get all rooms: PostgreSQL is persistent authority, enriched by Redis active state
+ * What the room list needs about a room. The list goes to every connected
+ * client on each join / leave, so it carries no queue, chat or analysis.
+ */
+const summarizeRoom = (room) => ({
+    id: room.id ?? room.roomId,
+    roomId: room.roomId ?? room.id,
+    name: room.name,
+    style: room.style || 'default',
+    ownerId: room.ownerId ?? null,
+    users: room.users || [],
+    nowPlaying: room.currentVideo?.title || null,
+    updatedAt: room.updatedAt
+});
+
+/** Live room state for these ids in one MGET; ids whose state expired are dropped from active_rooms. */
+const loadActiveRooms = async () => {
+    const ids = await redis.smembers('active_rooms').catch(() => []);
+    if (!ids.length) return new Map();
+
+    const values = await redis.mget(ids.map(id => `room:${id}`)).catch(() => []);
+    const live = new Map();
+    const expired = [];
+    ids.forEach((id, i) => {
+        if (!values[i]) return expired.push(id);
+        try {
+            live.set(id, JSON.parse(values[i]));
+        } catch {
+            expired.push(id);
+        }
+    });
+    if (expired.length) redis.srem('active_rooms', ...expired).catch(() => {});
+    return live;
+};
+
+/**
+ * Get all rooms (summaries): PostgreSQL is the persistent authority, enriched
+ * with live state from Redis.
  */
 const getAllRooms = async () => {
+    const live = await loadActiveRooms();
+    let dbRooms;
     try {
-        const dbRooms = await roomRepository.findAllRooms();
-        const activeIds = new Set(await redis.smembers('active_rooms').catch(() => []));
-        const roomMap = new Map();
-
-        // 1. Load active rooms from Redis
-        for (const id of activeIds) {
-            const cached = await redis.get(`room:${id}`).catch(() => null);
-            if (cached) {
-                const parsed = JSON.parse(cached);
-                roomMap.set(id, parsed);
-            } else {
-                await redis.srem('active_rooms', id).catch(() => {});
-            }
-        }
-
-        // 2. Include all persistent rooms from PostgreSQL (even if inactive/idle)
-        for (const dbRoom of dbRooms) {
-            if (!roomMap.has(dbRoom.id)) {
-                roomMap.set(dbRoom.id, {
-                    id: dbRoom.id,
-                    roomId: dbRoom.id,
-                    name: dbRoom.name,
-                    style: dbRoom.style || 'default',
-                    ownerId: dbRoom.ownerId,
-                    hostId: dbRoom.ownerId,
-                    djId: dbRoom.ownerId,
-                    users: [],
-                    usernames: {},
-                    queue: [],
-                    currentVideo: null,
-                    isPlaying: false,
-                    updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
-                });
-            }
-        }
-
-        return Array.from(roomMap.values());
+        dbRooms = await roomRepository.findAllRooms();
     } catch (err) {
         console.error('Error fetching all rooms:', err);
-        // Fallback to active Redis rooms if database is briefly unreachable
-        const activeIds = await redis.smembers('active_rooms').catch(() => []);
-        const rooms = [];
-        for (const id of activeIds) {
-            const r = await redis.get(`room:${id}`).catch(() => null);
-            if (r) rooms.push(JSON.parse(r));
-        }
-        return rooms;
+        // Database briefly unreachable: the live rooms are still worth listing
+        return [...live.values()].map(summarizeRoom);
     }
+
+    const rooms = new Map([...live].map(([id, room]) => [id, summarizeRoom(room)]));
+    // Persistent rooms with nobody in them (idle) are listed too
+    for (const dbRoom of dbRooms) {
+        if (rooms.has(dbRoom.id)) continue;
+        rooms.set(dbRoom.id, summarizeRoom({
+            id: dbRoom.id,
+            name: dbRoom.name,
+            style: dbRoom.style,
+            ownerId: dbRoom.ownerId,
+            updatedAt: dbRoom.updatedAt ? new Date(dbRoom.updatedAt).getTime() : Date.now()
+        }));
+    }
+    return [...rooms.values()];
 };
 
 /**
@@ -568,9 +578,41 @@ const removeFromQueueUnlocked = async (roomId, index) => {
     return room;
 };
 
+/**
+ * Move a queued item (by uid, so a stale index can't move the wrong one) to
+ * position `toIndex`, clamped to the queue. Transitions stay with their item.
+ */
+const moveInQueueUnlocked = async (roomId, uid, toIndex) => {
+    const room = await getRoom(roomId);
+    if (!room || typeof uid !== 'string' || !Number.isInteger(toIndex)) return null;
+    const from = room.queue.findIndex(item => item.uid === uid);
+    if (from < 0) return null;
+    const to = Math.max(0, Math.min(room.queue.length - 1, toIndex));
+    if (to === from) return null;
+
+    const [item] = room.queue.splice(from, 1);
+    room.queue.splice(to, 0, item);
+    await saveRoom(roomId, room);
+    return room;
+};
+
 const playNextUnlocked = async (roomId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
+
+    // A queued film needs its torrent resolved first (seconds, outside the
+    // lock): clear the screen and hand the item to the caller, which loads it
+    // and puts it on screen (controllers/roomController → advance).
+    if (room.queue[0]?.kind === 'cinema') {
+        const next = room.queue.shift();
+        room.currentVideo = null;
+        room.transition = null;
+        room.isPlaying = false;
+        await saveRoom(roomId, room);
+        // Non-enumerable: never persisted or broadcast
+        Object.defineProperty(room, 'nextCinema', { value: next, enumerable: false });
+        return room;
+    }
 
     if (room.queue.length > 0) {
         const next = room.queue.shift();
@@ -677,7 +719,94 @@ const applyAnalysisUnlocked = async (roomId, videoId, summary) => {
 const pendingAnalysis = (room, lookahead = 3) => {
     if (!room) return [];
     const tracks = [room.currentVideo, ...room.queue.slice(0, lookahead)];
-    return [...new Set(tracks.filter(t => t && !t.analysis).map(t => t.videoId))];
+    return [...new Set(tracks.filter(t => t && !t.analysis && t.kind !== 'cinema').map(t => t.videoId))];
+};
+
+// --- Cinema mode ---
+
+/**
+ * Put a torrent stream on screen for the whole room. It becomes the current
+ * "video" with the usual timeline fields (position / startedAt / paused), so
+ * pause, resume, seek and the clients' drift correction work unchanged; it
+ * starts paused so everyone's player can buffer before the DJ hits play.
+ * `cinema` carries what players need (see controllers/cinemaController).
+ * The music queue is left alone.
+ */
+/**
+ * Put a loaded film on screen. `expectedUid` is the uid of what was on screen
+ * (or null) when the load started; if that changed meanwhile, the room is left
+ * alone and returned with a non-enumerable `superseded` flag.
+ */
+const playCinemaUnlocked = async (roomId, { expectedUid = null, title, cinema }) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+    if ((room.currentVideo?.uid ?? null) !== expectedUid) {
+        Object.defineProperty(room, 'superseded', { value: true, enumerable: false });
+        return room;
+    }
+
+    room.currentVideo = {
+        kind: 'cinema',
+        videoId: `cinema-${cinema.infoHash}-${cinema.fileIdx}`,
+        title,
+        position: 0,
+        startedAt: Date.now(),
+        paused: true,
+        uid: newUid(),
+        deck: 0,
+        cinema
+    };
+    room.transition = null;
+    room.isPlaying = false;
+
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/**
+ * Queue a film / episode. `request` is a sanitised cinema_play request
+ * (see controllers/roomController); the torrent is only resolved when the
+ * item comes up, so queueing is instant.
+ */
+const addCinemaToQueueUnlocked = async (roomId, request) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+
+    room.queue.push({
+        uid: newUid(),
+        kind: 'cinema',
+        videoId: `cinema-${request.stream.infoHash}`,
+        title: request.title,
+        poster: request.poster,
+        quality: request.stream.quality,
+        request
+    });
+    await saveRoom(roomId, room);
+    return room;
+};
+
+/** Remove a queue item by uid and return it (null if it's gone). */
+const takeFromQueueUnlocked = async (roomId, uid) => {
+    const room = await getRoom(roomId);
+    const index = room ? room.queue.findIndex(item => item.uid === uid) : -1;
+    if (index < 0) return null;
+
+    const [item] = room.queue.splice(index, 1);
+    await saveRoom(roomId, room);
+    return { room, item };
+};
+
+/** Leave cinema mode: clears the screen if a torrent stream is on it. */
+const stopCinemaUnlocked = async (roomId) => {
+    const room = await getRoom(roomId);
+    if (!room || room.currentVideo?.kind !== 'cinema') return null;
+
+    room.currentVideo = null;
+    room.transition = null;
+    room.isPlaying = false;
+
+    await saveRoom(roomId, room);
+    return room;
 };
 
 /**
@@ -693,6 +822,7 @@ const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transitio
     if (!room || !room.currentVideo || room.currentVideo.paused) return null;
     if (room.currentVideo.videoId !== fromVideoId) return null;
     if (room.transition || room.queue.length === 0) return null;
+    if (room.currentVideo.kind === 'cinema' || room.queue[0].kind === 'cinema') return null;
 
     const spec = sanitizeResolvedTransition(transition);
     if (!spec) return null;
@@ -762,6 +892,7 @@ const pauseVideo = locked(pauseVideoUnlocked);
 const resumeVideo = locked(resumeVideoUnlocked);
 const seekVideo = locked(seekVideoUnlocked);
 const removeFromQueue = locked(removeFromQueueUnlocked);
+const moveInQueue = locked(moveInQueueUnlocked);
 const playNext = locked(playNextUnlocked);
 const updateMixSettings = locked(updateMixSettingsUnlocked);
 const setTransitions = locked(setTransitionsUnlocked);
@@ -769,6 +900,10 @@ const setTrackMeta = locked(setTrackMetaUnlocked);
 const applyAnalysis = locked(applyAnalysisUnlocked);
 const startTransition = locked(startTransitionUnlocked);
 const setTempo = locked(setTempoUnlocked);
+const playCinema = locked(playCinemaUnlocked);
+const stopCinema = locked(stopCinemaUnlocked);
+const addCinemaToQueue = locked(addCinemaToQueueUnlocked);
+const takeFromQueue = locked(takeFromQueueUnlocked);
 
 const playVideo = async (roomId, videoId) => {
     const meta = await fetchVideoMeta(videoId);
@@ -803,6 +938,7 @@ module.exports = {
     addToQueue,
     addPlaylistToQueue,
     removeFromQueue,
+    moveInQueue,
     playNext,
     updateMixSettings,
     setTransitions,
@@ -810,5 +946,9 @@ module.exports = {
     startTransition,
     setTempo,
     applyAnalysis,
-    pendingAnalysis
+    pendingAnalysis,
+    playCinema,
+    stopCinema,
+    addCinemaToQueue,
+    takeFromQueue
 };

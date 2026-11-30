@@ -52,12 +52,21 @@ services:
       # GIF picker in the chat (KLIPY). Put KLIPY_API_KEY in ./.env; unset = no GIFs
       KLIPY_API_KEY: ${KLIPY_API_KEY:-}
 
+      # Cinema mode (torrent streaming via Stremio addons). Opt-in: put
+      # CINEMA_ENABLED=true in ./.env. TMDB_API_KEY is optional (better search).
+      CINEMA_ENABLED: ${CINEMA_ENABLED:-false}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      CINEMA_CACHE_DIR: /data/cinema
+
     volumes:
       # Mount source code for live development
       - ./server:/usr/src/app
 
       # Keep node_modules inside Docker
       - server_node_modules:/usr/src/app/node_modules
+
+      # Cinema mode torrent data (pieces are deleted when a torrent goes idle)
+      - cinema_cache:/data/cinema
 
     # Sync the node_modules volume with package.json on every start, so newly
     # added dependencies get installed (a no-op when already up to date)
@@ -111,3 +120,4 @@ volumes:
   db_data:
   server_node_modules:
   analysis_audio:
+  cinema_cache:

@@ -68,6 +68,9 @@ export class RoomAudioEngine {
     private input: RoomInput | null = null;
     private ctx: CtxLike | null = null;
     private master: GainLike | null = null;
+    /** The listener's own volume, after the room's master (ducking) gain. */
+    private listener: GainLike | null = null;
+    private listenerLevel = 1;
     private decks: DeckGraph[] = [];
     private snapshot: EngineSnapshot = { active: [false, false], needsUnlock: false, duck: 1 };
     private listeners = new Set<() => void>();
@@ -122,6 +125,15 @@ export class RoomAudioEngine {
         this.setSnapshot({ ...this.snapshot, duck: level });
     }
 
+    /** This listener's own volume (0..1), on top of everything the room controls. */
+    setListenerVolume(level: number) {
+        this.listenerLevel = Math.min(1, Math.max(0, level));
+        if (this.listener && this.ctx) {
+            const now = this.ctx.currentTime;
+            applyEvents(this.listener.gain, planHold(this.listenerLevel, now, 0.05), now);
+        }
+    }
+
     /** Duration (from the buffer) and room position of the current track, when the engine plays it. */
     timing(): { duration: number; position: number } | null {
         const cur = this.input?.currentVideo;
@@ -168,8 +180,11 @@ export class RoomAudioEngine {
         if (this.ctx === ctx && this.master) return;
         this.ctx = ctx;
         this.master = ctx.createGain();
-        this.master.gain.setValueAtTime(this.snapshot.duck, ctx.currentTime);
-        this.master.connect(ctx.destination);
+        applyEvents(this.master.gain, [{ type: 'set', value: this.snapshot.duck, time: ctx.currentTime }], ctx.currentTime);
+        this.listener = ctx.createGain();
+        applyEvents(this.listener.gain, [{ type: 'set', value: this.listenerLevel, time: ctx.currentTime }], ctx.currentTime);
+        this.master.connect(this.listener);
+        this.listener.connect(ctx.destination);
         this.decks = [new DeckGraph(ctx, this.master), new DeckGraph(ctx, this.master)];
     }
 

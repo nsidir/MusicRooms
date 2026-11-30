@@ -169,6 +169,9 @@ const audioLimiter = rateLimit({
 
 app.get('/api/audio/:videoId', audioLimiter, (req, res) => analysisService.proxyAudio(req.params.videoId, req, res));
 
+// Cinema mode: Stremio catalogs + torrent streaming (opt-in, CINEMA_ENABLED=true)
+app.use('/api/cinema', require('./controllers/cinemaController').router);
+
 const server = http.createServer(app);
 
 const io = new Server(server, {

@@ -13,7 +13,7 @@ import {
     echoDelay, echoSendGain, eqDb, filterCutoffs, highpassHz, lowpassHz, volumeGain
 } from '../systems/audio/params';
 import {
-    applyEvents, heardPosition, makeTimeBase, outputLatencyOf, ParamEvent, ParamLike, planLane, sampleXs,
+    applyEvents, automationValueAt, heardPosition, makeTimeBase, outputLatencyOf, ParamEvent, ParamLike, planLane, sampleXs,
     serverToContextTime, startPoint, timelineConstant, voiceEnvelope
 } from '../systems/audio/schedule';
 import { AsyncLRU } from '../systems/audio/lru';
@@ -210,6 +210,34 @@ test('applyEvents cancels, pins the current value, then schedules', () => {
     assert.deepEqual(q.calls, [['cancel', 5], ['set', 1, 5]]);
 });
 
+test('automationValueAt follows sets and linear ramps', () => {
+    const from = { value: 0, time: 0 };
+    const events: ParamEvent[] = [{ type: 'ramp', value: 1, time: 2 }, { type: 'set', value: 0.2, time: 3 }];
+    assert.equal(automationValueAt(from, events, 1), 0.5);
+    assert.equal(automationValueAt(from, events, 2.5), 1);
+    assert.equal(automationValueAt(from, events, 3), 0.2);
+    assert.equal(automationValueAt(from, [], 9), 0);
+});
+
+test('rescheduling mid-ramp pins the real current value, not the ramp target (no volume jump)', () => {
+    // FakeParam reports the last scheduled target as .value, like Firefox does
+    const p = new FakeParam(0);
+    applyEvents(p, [{ type: 'set', value: 0, time: 10 }, { type: 'ramp', value: 1, time: 14 }], 10);
+    assert.equal(p.value, 1, 'the browser would now claim full volume');
+
+    // Halfway through the fade-in something re-plans the gain (seek, new lane…)
+    p.calls = [];
+    applyEvents(p, [{ type: 'ramp', value: 1, time: 14 }], 12);
+    assert.deepEqual(p.calls[1], ['set', 0.5, 12], 'held at 0.5, where the fade actually is');
+
+    // And mid fade-out: held where the fade is, not snapped back to 1
+    const q = new FakeParam(1);
+    applyEvents(q, [{ type: 'ramp', value: 0, time: 4 }], 0);
+    q.calls = [];
+    applyEvents(q, [{ type: 'ramp', value: 0, time: 5 }], 1);
+    assert.deepEqual(q.calls[1], ['set', 0.75, 1]);
+});
+
 test('voice envelope: fade-in for joins, exact silence at the stop time', () => {
     assert.deepEqual(voiceEnvelope(10, 0, null, 9), [{ type: 'set', value: 1, time: 9 }]);
     assert.deepEqual(voiceEnvelope(10, 0.15, null, 9, 0.01), [
@@ -388,6 +416,27 @@ test('engine reports which decks it plays; unloaded tracks stay on YouTube', () 
     assert.deepEqual(engine.getSnapshot().active, [false, true]);
     engine.update(input(video({ videoId: 'missing' })));
     assert.deepEqual(engine.getSnapshot().active, [false, false]);
+    engine.clear();
+});
+
+test("the listener's own volume sits between the room master and the speakers", () => {
+    const ctx = new FakeCtx();
+    const gains: any[] = [];
+    const createGain = ctx.createGain.bind(ctx);
+    ctx.createGain = () => { const g = createGain(); gains.push(g); return g; };
+    const { engine } = makeEngine({ buffers: { cur: 200 }, ctx });
+    engine.setListenerVolume(0.4); // before the graph exists: applied when it is built
+    engine.update(input(video()));
+
+    const listener = gains.find(g => g.connections.includes(ctx.destination));
+    assert.ok(listener, 'a gain feeds the destination');
+    assert.equal(listener.gain.value, 0.4);
+    assert.ok(gains.some(g => g !== listener && g.connections.includes(listener)), 'the master feeds it');
+
+    engine.setListenerVolume(0);
+    assert.equal(listener.gain.value, 0);
+    engine.setListenerVolume(3);
+    assert.equal(listener.gain.value, 1);
     engine.clear();
 });
 
