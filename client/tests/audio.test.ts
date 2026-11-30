@@ -419,6 +419,27 @@ test('engine reports which decks it plays; unloaded tracks stay on YouTube', () 
     engine.clear();
 });
 
+test("the listener's own volume sits between the room master and the speakers", () => {
+    const ctx = new FakeCtx();
+    const gains: any[] = [];
+    const createGain = ctx.createGain.bind(ctx);
+    ctx.createGain = () => { const g = createGain(); gains.push(g); return g; };
+    const { engine } = makeEngine({ buffers: { cur: 200 }, ctx });
+    engine.setListenerVolume(0.4); // before the graph exists: applied when it is built
+    engine.update(input(video()));
+
+    const listener = gains.find(g => g.connections.includes(ctx.destination));
+    assert.ok(listener, 'a gain feeds the destination');
+    assert.equal(listener.gain.value, 0.4);
+    assert.ok(gains.some(g => g !== listener && g.connections.includes(listener)), 'the master feeds it');
+
+    engine.setListenerVolume(0);
+    assert.equal(listener.gain.value, 0);
+    engine.setListenerVolume(3);
+    assert.equal(listener.gain.value, 1);
+    engine.clear();
+});
+
 test('engine stays off when disabled (DJ Mix off / no audio)', () => {
     const { engine, ctx } = makeEngine({ buffers: { cur: 200 } });
     engine.update({ ...input(video()), enabled: false });

@@ -10,6 +10,7 @@ import { QueueItem, RoomTransition } from '../mix/types';
 import { loadTrackBuffer, peekTrackBuffer } from './buffers';
 import { getAudioContext, onAudioContextStateChange, resumeAudioContext } from './context';
 import { EngineSnapshot, RoomAudioEngine } from './engine';
+import { listenerLevel, subscribeListenerVolume } from './listenerVolume';
 
 export const roomAudio = new RoomAudioEngine({
     getContext: getAudioContext,
@@ -22,6 +23,10 @@ export const roomAudio = new RoomAudioEngine({
         socket.emit('video_ended', { roomId, videoId });
     }
 });
+
+// The listener's own volume applies to the engine's output too
+roomAudio.setListenerVolume(listenerLevel());
+subscribeListenerVolume(() => roomAudio.setListenerVolume(listenerLevel()));
 
 // Context started / suspended → refresh "Tap to listen"
 onAudioContextStateChange(() => roomAudio.reconcile(false));

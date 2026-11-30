@@ -10,6 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { socket } from '../services/socket';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import { roomAudio, useRoomAudioSnapshot } from '../systems/audio/roomAudio';
+import VolumeControl from './VolumeControl';
 
 interface Props {
     currentVideo: RoomVideoState;
@@ -34,8 +35,9 @@ const formatTime = (s: number | null): string => {
  *
  * In engine mode the YouTube player's own controls no longer drive the room,
  * so the DJ drives it from here (emitting the same events useSyncPlayer does).
- * Otherwise (DJ Mix off, or this track fell back to YouTube audio) it renders
- * nothing and the DJ uses the player's controls as before.
+ * Otherwise (DJ Mix off, or this track fell back to YouTube audio) it only
+ * shows the listener's volume and the DJ uses the player's controls as before.
+ * The volume is everyone's own and is always there.
  */
 export default function TransportBar({ currentVideo, isDJ, roomId }: Props) {
     const audio = useRoomAudioSnapshot();
@@ -107,8 +109,15 @@ export default function TransportBar({ currentVideo, isDJ, roomId }: Props) {
     const shown = scrub ?? position;
     const fraction = duration ? Math.min(1, Math.max(0, shown / duration)) : 0;
 
-    // Only in engine mode: otherwise the YouTube player's controls drive the room
-    if (!engine) return null;
+    // Progress / transport only in engine mode: otherwise the YouTube
+    // player's controls drive the room
+    if (!engine) {
+        return (
+            <View className="flex-row items-center justify-end mt-2 px-1">
+                <VolumeControl />
+            </View>
+        );
+    }
 
     return (
         <View className="flex-row items-center mt-2 px-1">
@@ -155,6 +164,8 @@ export default function TransportBar({ currentVideo, isDJ, roomId }: Props) {
             <Text className="text-gray-500 text-xs w-10" style={{ fontVariant: ['tabular-nums'] }}>
                 {formatTime(duration)}
             </Text>
+
+            <VolumeControl />
 
             {isDJ && (
                 <TouchableOpacity onPress={skip} accessibilityLabel="Skip" className="p-2 ml-1">

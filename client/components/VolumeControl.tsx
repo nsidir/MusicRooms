@@ -1,53 +1,17 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { GestureResponderEvent, Platform, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-
-const STORAGE_KEY = 'musicrooms.cinema.volume';
-
-export interface VolumeState {
-    volume: number; // 0..1
-    muted: boolean;
-}
-
-// Kept for the session (and on web, across visits) so the next film keeps
-// the viewer's level
-let saved: VolumeState = (() => {
-    if (Platform.OS !== 'web') return { volume: 1, muted: false };
-    try {
-        const raw = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) || 'null');
-        if (raw && typeof raw.volume === 'number' && raw.volume >= 0 && raw.volume <= 1) {
-            return { volume: raw.volume, muted: !!raw.muted };
-        }
-    } catch {
-        // storage unavailable
-    }
-    return { volume: 1, muted: false };
-})();
-
-export const savedVolume = (): VolumeState => saved;
-
-const persist = (state: VolumeState) => {
-    saved = state;
-    if (Platform.OS !== 'web') return;
-    try {
-        globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-        // storage unavailable
-    }
-};
+import { getListenerVolume, listenerLevel, setListenerVolume, useListenerVolume } from '../systems/audio/listenerVolume';
 
 const TRACK_WIDTH = 84;
 
-/** Mute button + drag / tap slider for this viewer's own volume. */
-export default function VolumeControl({ onChange }: { onChange: (state: VolumeState) => void }) {
-    const [state, setState] = useState<VolumeState>(saved);
-    const stateRef = useRef(state);
-    const apply = (next: VolumeState) => {
-        stateRef.current = next;
-        setState(next);
-        persist(next);
-        onChange(next);
-    };
+/**
+ * Mute button + drag / tap slider for this listener's own volume (music and
+ * Cinema share it; see systems/audio/listenerVolume).
+ */
+export default function VolumeControl() {
+    const state = useListenerVolume();
+    const apply = setListenerVolume;
 
     const setFromX = (x: number) => {
         const volume = Math.round(Math.min(1, Math.max(0, x / TRACK_WIDTH)) * 100) / 100;
@@ -68,10 +32,10 @@ export default function VolumeControl({ onChange }: { onChange: (state: VolumeSt
         onResponderMove: (e: GestureResponderEvent) => setFromX(e.nativeEvent.pageX - trackLeft.current),
     };
 
-    const level = state.muted ? 0 : state.volume;
+    const level = listenerLevel(state);
     const icon = level === 0 ? 'volume-mute' : level < 0.5 ? 'volume-low' : 'volume-high';
     const toggleMute = () => {
-        const s = stateRef.current;
+        const s = getListenerVolume();
         // Unmuting from a dragged-to-zero level comes back at a usable volume
         apply(s.muted || s.volume === 0 ? { volume: s.volume || 0.5, muted: false } : { ...s, muted: true });
     };

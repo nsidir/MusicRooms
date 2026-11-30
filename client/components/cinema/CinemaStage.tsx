@@ -7,7 +7,8 @@ import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import CinemaPlayer from './CinemaPlayer';
 import SubtitleMenu from './SubtitleMenu';
-import VolumeControl, { savedVolume, VolumeState } from './VolumeControl';
+import VolumeControl from '../VolumeControl';
+import { getListenerVolume, ListenerVolume, useListenerVolume } from '../../systems/audio/listenerVolume';
 import type { CinemaPlayerHandle } from './types';
 import { RoomVideoState, SyncManager } from '../../systems/sync/SyncManager';
 import { useCinemaSync } from '../../systems/cinema/useCinemaSync';
@@ -72,10 +73,14 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
     const position = SyncManager.getExpectedTime(video);
 
     // --- Volume (this viewer only) ---
-    const applyVolume = ({ volume, muted }: VolumeState) => {
+    const applyVolume = ({ volume, muted }: ListenerVolume) => {
         playerRef.current?.setVolume(volume);
         playerRef.current?.setMuted(muted);
     };
+    const listenerVolume = useListenerVolume();
+    useEffect(() => {
+        applyVolume(listenerVolume);
+    }, [listenerVolume]);
 
     // --- Subtitles (this viewer only) ---
     const [subtitleOptions, setSubtitleOptions] = useState<SubtitleOption[] | null>(null);
@@ -132,7 +137,7 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
 
     // A (re)loaded player starts with the viewer's own volume and subtitles
     const onReady = () => {
-        applyVolume(savedVolume());
+        applyVolume(getListenerVolume());
         playerRef.current?.setSubtitle(shownVtt);
         onSyncReady();
     };
@@ -218,7 +223,7 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
                         stats ? `${stats.peers} peers · ${formatBytes(stats.downloadSpeed)}/s` : null,
                     ].filter(Boolean).join('  ·  ')}
                 </Text>
-                <VolumeControl onChange={applyVolume} />
+                <VolumeControl />
                 <TouchableOpacity onPress={openSubtitles} accessibilityLabel="Subtitles" className="p-2">
                     <Ionicons name={subtitle ? 'chatbox-ellipses' : 'chatbox-ellipses-outline'} size={16} color={subtitle ? '#E11D48' : '#ccc'} />
                 </TouchableOpacity>

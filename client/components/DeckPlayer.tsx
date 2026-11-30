@@ -13,6 +13,7 @@ import { clock } from '../systems/sync/Clock';
 import { gainsAt } from '../systems/mix/curves';
 import { RoomTransition } from '../systems/mix/types';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
+import { listenerLevel, useListenerVolume } from '../systems/audio/listenerVolume';
 
 interface Props {
     video: RoomVideoState;
@@ -104,6 +105,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
 
     const gain = useDeckGain(role, transition);
     const youtubeLevel = useHandoverLevel(engine);
+    const listener = listenerLevel(useListenerVolume());
 
     const pending = role === 'current' && SyncManager.isPending(video);
     const shouldPause = role === 'preload' || role === 'idle' || pending;
@@ -142,7 +144,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
                 videoState={playerVideo}
                 isDJ={isDJ}
                 controlled={controlled}
-                volume={gain * duck * youtubeLevel * 100}
+                volume={gain * duck * youtubeLevel * listener * 100}
                 allowJoinOverlay={isCurrent && !engine}
                 playerRef={playerRef}
                 width={width}
