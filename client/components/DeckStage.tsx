@@ -4,7 +4,7 @@
 // on a timer to advance them. Auto-memoization would cache those values on
 // their props and freeze them.
 
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import DeckPlayer from './DeckPlayer';
 import TapToListen from './TapToListen';
@@ -27,7 +27,14 @@ interface Props {
     roomId: string;
     /** Server hint that track audio can be fetched (false = don't try the audio engine). */
     audioAvailable?: boolean;
+    /** Audio-only room: a short strip with the cover art replaces the video. */
+    hideVideo: boolean;
+    /** Audio-only room: the current player's track length (s), for the transport bar. */
+    onDuration: (videoId: string, duration: number) => void;
 }
+
+/** Height of the player frame when the video is hidden. */
+const AUDIO_ONLY_HEIGHT = 128;
 
 /** Current-track duration / position from the audio engine, when it plays it. */
 const engineTiming = () => roomAudio.timing();
@@ -59,14 +66,14 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  *    mix or gapless switch starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
-export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable }: Props) {
+export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, onDuration }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const [containerWidth, setContainerWidth] = useState(0);
     const onLayout = useCallback((event: any) => setContainerWidth(event.nativeEvent.layout.width), []);
 
     // 16:9, but never taller than half the window so the queue and
     // track input below the player stay on screen
-    const height = Math.min(
+    const height = hideVideo ? AUDIO_ONLY_HEIGHT : Math.min(
         containerWidth > 0 ? containerWidth * 9 / 16 : 220,
         Math.max(220, windowHeight * 0.5)
     );
@@ -75,6 +82,20 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     const deckRefA = useRef<any>(null);
     const deckRefB = useRef<any>(null);
     const deckRefs = useMemo(() => [deckRefA, deckRefB], []);
+
+    // With the player's own progress bar covered, the transport bar needs the length
+    useEffect(() => {
+        if (!hideVideo) return;
+        const id = setInterval(async () => {
+            try {
+                const duration = await deckRefs[currentVideo.deck ?? 0].current?.getDuration?.();
+                if (duration > 0) onDuration(currentVideo.videoId, duration);
+            } catch {
+                // player mid-load; retry next tick
+            }
+        }, 500);
+        return () => clearInterval(id);
+    }, [hideVideo, currentVideo.videoId, currentVideo.deck, deckRefs, onDuration]);
 
     // Re-render when the blend finishes so the outgoing deck gets parked
     useRerenderAt([transition?.endsAt]);
@@ -136,6 +157,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
                     roomId={roomId}
                     playerRef={deckRefs[i]}
                     engine={audio.active[i]}
+                    hideVideo={hideVideo}
                     duck={audio.duck}
                     width={width}
                     height={height}

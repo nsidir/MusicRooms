@@ -24,6 +24,12 @@ export interface SyncOptions {
      * No pause / resume / seek / ended / video_error is emitted.
      */
     followerOnly?: boolean;
+    /**
+     * The player's controls are covered (audio-only rooms): the DJ's current
+     * deck follows the room like a listener's, but still reports the track
+     * ending or failing.
+     */
+    covered?: boolean;
 }
 
 // After a scheduled (mixed-in) start the DJ's deck follows the room clock for
@@ -43,6 +49,8 @@ const RATE_STEP = 0.05;
  * - Preload / idle decks: left alone, nothing is broadcast.
  * - `followerOnly` (the audio engine plays this track): the DJ's current deck
  *   follows like a listener's and broadcasts nothing.
+ * - `covered` (nobody can touch the player): the DJ's current deck follows
+ *   too, and only broadcasts ended / video_error.
  *
  * Note: both YouTube player libs fire onReady once per player *instance*, not
  * per video — changing videoId reuses the instance. So `isReady` is never
@@ -55,7 +63,7 @@ export const useSyncPlayer = (
     roomId: string,
     options: SyncOptions = {}
 ) => {
-    const { role = 'current', scheduled = false, followerOnly = false } = options;
+    const { role = 'current', scheduled = false, followerOnly = false, covered = false } = options;
     const internalRef = useRef<any>(null);
     const playerRef = options.playerRef ?? internalRef;
     const [isReady, setIsReady] = useState(false);
@@ -67,12 +75,14 @@ export const useSyncPlayer = (
     const roleRef = useRef(role);
     const scheduledRef = useRef(scheduled);
     const followerOnlyRef = useRef(followerOnly);
+    const coveredRef = useRef(covered);
     useEffect(() => {
         stateRef.current = videoState;
         isDJRef.current = isDJ;
         roleRef.current = role;
         scheduledRef.current = scheduled;
         followerOnlyRef.current = followerOnly;
+        coveredRef.current = covered;
     });
 
     // Playback rate last asked of the player (tempo ramps; see followRate)
@@ -88,7 +98,7 @@ export const useSyncPlayer = (
         if (!state) return false;
         if (roleRef.current === 'outgoing') return true;
         if (roleRef.current !== 'current') return false;
-        if (!isDJRef.current || followerOnlyRef.current) return true;
+        if (!isDJRef.current || followerOnlyRef.current || coveredRef.current) return true;
         return scheduledRef.current && clock.now() < state.startedAt + SCHEDULED_GUARD_MS;
     }, []);
 
@@ -107,7 +117,7 @@ export const useSyncPlayer = (
 
         const expected = SyncManager.getExpectedTime(videoState);
         playerRef.current.seekTo(expected, true);
-    }, [videoState?.videoId, videoState?.position, videoState?.startedAt, isReady, isDJ, role, scheduled, followerOnly]);
+    }, [videoState?.videoId, videoState?.position, videoState?.startedAt, isReady, isDJ, role, scheduled, followerOnly, covered]);
 
     // Once per second: followers correct drift, the leading DJ deck detects
     // scrubbing and broadcasts the new position.
@@ -150,7 +160,7 @@ export const useSyncPlayer = (
         }, 1000);
 
         return () => clearInterval(interval);
-    }, [videoState?.videoId, isReady, isDJ, role, roomId, followerOnly]);
+    }, [videoState?.videoId, isReady, isDJ, role, roomId, followerOnly, covered]);
 
     // Fires once per player instance (initial mount and role-change remounts).
     // Align to the room immediately — this is what puts a freshly-promoted DJ

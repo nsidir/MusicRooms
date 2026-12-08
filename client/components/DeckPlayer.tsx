@@ -30,6 +30,8 @@ interface Props {
      * that follows the room and never drives it.
      */
     engine: boolean;
+    /** Audio-only room: the video is covered and the transport bar drives playback. */
+    hideVideo: boolean;
     /** Room playback level (ducked while a transition preview plays). */
     duck: number;
     width: number;
@@ -92,7 +94,7 @@ const useHandoverLevel = (engine: boolean): number => {
 };
 
 /** One of the two player decks. Stacked by DeckStage; only the current deck is interactive. */
-export default function DeckPlayer({ video, role, transition, scheduled, isDJ, roomId, playerRef, engine, duck, width, height }: Props) {
+export default function DeckPlayer({ video, role, transition, scheduled, isDJ, roomId, playerRef, engine, hideVideo, duck, width, height }: Props) {
     // Wake up when a scheduled start arrives, and when the DJ takes back control of it
     useRerenderAt([video.startedAt, scheduled ? video.startedAt + 1500 : null]);
 
@@ -100,7 +102,8 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
         role,
         scheduled,
         playerRef,
-        followerOnly: engine
+        followerOnly: engine,
+        covered: hideVideo
     });
 
     const gain = useDeckGain(role, transition);
@@ -119,7 +122,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
     // The DJ drives their current deck by hand — except while a mixed-in
     // track is still spinning up, which we start for them.
     // In engine mode the player is a follower like a listener's.
-    const controlled = engine || !isDJ || role !== 'current' || pending
+    const controlled = engine || hideVideo || !isDJ || role !== 'current' || pending
         || (scheduled && clock.now() < video.startedAt + 1500);
 
     const isCurrent = role === 'current';
@@ -146,6 +149,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
                 controlled={controlled}
                 volume={gain * duck * youtubeLevel * listener * 100}
                 allowJoinOverlay={isCurrent && !engine}
+                hideVideo={hideVideo}
                 playerRef={playerRef}
                 width={width}
                 height={height}

@@ -84,6 +84,18 @@ export default function RoomOptionsForm({ value, onChange }: Props) {
                 </View>
             </Section>
 
+            {value.content === 'music' && (
+                <Section
+                    title="Hide video"
+                    hint={value.hideVideo ? 'Audio only: the cover art is shown instead of the video.' : 'Off: the video is shown.'}
+                >
+                    <View className="flex-row items-center">
+                        <Switch value={value.hideVideo} onValueChange={(v) => set({ hideVideo: v })} />
+                        <Text className="text-gray-300 text-sm ml-2">{value.hideVideo ? 'On' : 'Off'}</Text>
+                    </View>
+                </Section>
+            )}
+
             {value.content !== 'movies' && (
                 <Section title="Genre" hint="A label shown on the room, used to filter the room list.">
                     <View className="flex-row flex-wrap">

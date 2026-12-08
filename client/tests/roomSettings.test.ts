@@ -28,6 +28,13 @@ test('several DJs only with personal lists, and no lists in a films room', () =>
     assert.deepEqual([films.personalLists, films.djCount], [false, 1]);
 });
 
+test('only a music room can hide the video', () => {
+    assert.equal(normalizeSettings({ content: 'music', hideVideo: true }).hideVideo, true);
+    for (const content of ['all', 'youtube', 'movies'] as const) {
+        assert.equal(normalizeSettings({ content, hideVideo: true }).hideVideo, false);
+    }
+});
+
 test('a partial theme keeps the rest of the default theme', () => {
     assert.deepEqual(normalizeSettings({ theme: { palette: 'ocean' } as any }).theme, { palette: 'ocean', backgroundUrl: null });
 });

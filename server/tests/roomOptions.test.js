@@ -24,6 +24,7 @@ test('default settings reproduce the original room', () => {
         theme: { palette: 'default', backgroundUrl: null },
         content: 'all',
         genre: 'any',
+        hideVideo: false,
         personalLists: false,
         djCount: 1,
         seatMode: 'request'
@@ -52,6 +53,17 @@ test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to pers
     assert.equal(updated.genre, 'jazz');
     assert.equal(updated.theme.palette, 'ocean');
     assert.equal(updated.personalLists, true);
+});
+
+test('only a music room can hide the video', () => {
+    const music = sanitizeSettings({ content: 'music', hideVideo: true });
+    assert.equal(music.hideVideo, true);
+    assert.equal(sanitizeSettings({ genre: 'jazz' }, music).hideVideo, true);
+    assert.equal(sanitizeSettings({ content: 'youtube' }, music).hideVideo, false);
+    for (const content of ['all', 'youtube', 'movies']) {
+        assert.equal(sanitizeSettings({ content, hideVideo: true }).hideVideo, false);
+    }
+    assert.equal(sanitizeSettings({ content: 'music', hideVideo: 'yes' }).hideVideo, false);
 });
 
 test('invite codes: unambiguous characters, typed in any form', () => {

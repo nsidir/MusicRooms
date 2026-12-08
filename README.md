@@ -15,6 +15,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
   - **Public or private:** private rooms are left out of the list and joined with a 6-character invite code or link.
   - **Look:** 8 colour palettes, plus a background image (uploaded or an https URL).
   - **Content:** *Everything*, *Music* (no Cinema), *YouTube* (any video; no DJ mix or Cinema) or *Movies* (Cinema only).
+  - **Hide video** (*Music* rooms): the video is covered by the cover art and title, so the room only hears the audio. The DJ drives play, pause, seek and skip from the bar under it.
   - **Genre:** a label on the room.
   - **Personal lists:** everyone builds their own list (nobody else sees it, saveable to your account and reusable in any room). The DJs, **1 to 5 at a time**, take turns playing one song each from their own list; a DJ with an empty list is skipped, and only the DJ whose song is playing has the controls.
   - **Getting the seat:** *Request* (ask the DJ, the original way), *Steal* or *Both*. With stealing, anyone without a seat can hit *Steal* during a song; others have 5 s to join in, the server draws a winner (earlier presses have better odds), and the winner takes over the seat whose turn is next when the next song starts. The DJ who lost it can't steal it back for 2 songs.

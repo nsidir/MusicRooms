@@ -19,6 +19,8 @@ export interface RoomSettings {
     theme: RoomTheme;
     content: ContentType;
     genre: string;
+    /** Music rooms: the video is covered, so there is only audio. */
+    hideVideo: boolean;
     personalLists: boolean;
     djCount: number;
     seatMode: SeatMode;
@@ -31,6 +33,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
     theme: { palette: 'default', backgroundUrl: null },
     content: 'all',
     genre: 'any',
+    hideVideo: false,
     personalLists: false,
     djCount: 1,
     seatMode: 'request',
@@ -114,6 +117,7 @@ export const normalizeSettings = (s: Partial<RoomSettings> | undefined): RoomSet
     const lists = merged.personalLists && merged.content !== 'movies';
     return {
         ...merged,
+        hideVideo: merged.hideVideo && merged.content === 'music',
         personalLists: lists,
         djCount: lists ? Math.min(MAX_DJS, Math.max(1, Math.round(merged.djCount) || 1)) : 1,
     };

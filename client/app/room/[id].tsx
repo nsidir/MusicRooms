@@ -155,6 +155,10 @@ export default function Room() {
     const [joinDenied, setJoinDenied] = useState<'code_required' | 'bad_code' | null>(null);
     const [optionsOpen, setOptionsOpen] = useState(false);
     const [isGuest, setIsGuest] = useState(true);
+    // Audio-only rooms: the current track's length, as its player reports it
+    const [playerDuration, setPlayerDuration] = useState<{ videoId: string; duration: number } | null>(null);
+    const onDuration = useCallback((videoId: string, duration: number) => setPlayerDuration(prev =>
+        prev?.videoId === videoId && prev.duration === duration ? prev : { videoId, duration }), []);
 
     const settings = normalizeSettings(roomState.settings);
     const palette = paletteById(settings.theme.palette);
@@ -745,6 +749,8 @@ export default function Room() {
                             isDJ={isDJ}
                             roomId={roomId}
                             audioAvailable={roomState.audioAvailable}
+                            hideVideo={settings.hideVideo}
+                            onDuration={onDuration}
                         />
                     </PlayerBoundary>
                 ) : (
@@ -763,7 +769,13 @@ export default function Room() {
                     </View>
                 )}
                 {roomState.currentVideo && !cinemaVideo && (
-                    <TransportBar currentVideo={roomState.currentVideo} isDJ={isDJ} roomId={roomId} />
+                    <TransportBar
+                        currentVideo={roomState.currentVideo}
+                        isDJ={isDJ}
+                        roomId={roomId}
+                        hideVideo={settings.hideVideo}
+                        playerDuration={playerDuration}
+                    />
                 )}
             </View>
 

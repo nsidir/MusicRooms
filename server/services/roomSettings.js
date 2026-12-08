@@ -10,6 +10,7 @@ const crypto = require('crypto');
  *   theme: { palette, backgroundUrl },  // see PALETTES; backgroundUrl: uploaded (/api/uploads/…) or https
  *   content: 'all' | 'music' | 'youtube' | 'movies',
  *   genre: one of GENRES ('any' = no label),
+ *   hideVideo: boolean,                 // music rooms: cover the video, listeners only hear it
  *   personalLists: boolean,             // everyone builds their own list; DJs play theirs in rotation
  *   djCount: 1..MAX_DJS,                // seats in the rotation (personal lists only)
  *   seatMode: 'request' | 'steal' | 'both'
@@ -30,6 +31,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     theme: Object.freeze({ palette: 'default', backgroundUrl: null }),
     content: 'all',
     genre: 'any',
+    hideVideo: false,
     personalLists: false,
     djCount: 1,
     seatMode: 'request'
@@ -62,6 +64,7 @@ const sanitizeSettings = (input, prev = DEFAULT_SETTINGS) => {
 
     const personalLists = typeof src.personalLists === 'boolean' ? src.personalLists : !!base.personalLists;
     const content = pick(src.content, CONTENT_TYPES, pick(base.content, CONTENT_TYPES, 'all'));
+    const hideVideo = typeof src.hideVideo === 'boolean' ? src.hideVideo : !!base.hideVideo;
     const djCount = Number.isInteger(src.djCount) ? src.djCount : base.djCount;
 
     return {
@@ -74,6 +77,8 @@ const sanitizeSettings = (input, prev = DEFAULT_SETTINGS) => {
         },
         content,
         genre: pick(src.genre, GENRES, pick(base.genre, GENRES, 'any')),
+        // Only music rooms can go without the picture
+        hideVideo: hideVideo && content === 'music',
         // Personal lists are for songs: a movies-only room has none
         personalLists: personalLists && content !== 'movies',
         // Several DJs only take turns playing their own lists

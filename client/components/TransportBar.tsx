@@ -16,6 +16,10 @@ interface Props {
     currentVideo: RoomVideoState;
     isDJ: boolean;
     roomId: string;
+    /** Audio-only room: there are no player controls, so this bar is the transport. */
+    hideVideo: boolean;
+    /** Audio-only room: the current track's length as its player reports it. */
+    playerDuration: { videoId: string; duration: number } | null;
 }
 
 const ACCENT = '#E11D48';
@@ -31,18 +35,19 @@ const formatTime = (s: number | null): string => {
 
 /**
  * Room transport, shown while the audio engine plays the current track (DJ
- * Mix on): progress for everyone; play / pause / seek / skip for the DJ.
+ * Mix on) or the video is hidden: progress for everyone; play / pause / seek / skip for the DJ.
  *
  * In engine mode the YouTube player's own controls no longer drive the room,
  * so the DJ drives it from here (emitting the same events useSyncPlayer does).
- * Otherwise (DJ Mix off, or this track fell back to YouTube audio) it only
+ * Otherwise (video shown, with DJ Mix off or YouTube audio fallback) it only
  * shows the listener's volume and the DJ uses the player's controls as before.
  * The volume is everyone's own and is always there.
  */
-export default function TransportBar({ currentVideo, isDJ, roomId }: Props) {
+export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, playerDuration }: Props) {
     const audio = useRoomAudioSnapshot();
     const engine = audio.active[currentVideo.deck ?? 0];
-    const canControl = isDJ && engine;
+    const transport = engine || hideVideo;
+    const canControl = isDJ && transport;
 
     // Re-render a few times a second while playing
     const [, tick] = useReducer((x: number) => x + 1, 0);
@@ -54,7 +59,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId }: Props) {
 
     const duration = (engine ? roomAudio.duration(currentVideo.videoId) : null)
         ?? currentVideo.analysis?.duration
-        ?? null;
+        ?? (playerDuration?.videoId === currentVideo.videoId ? playerDuration.duration : null);
     const position = SyncManager.getExpectedTime(currentVideo);
 
     // Scrubbing: show the dragged position until the room state changes
@@ -109,9 +114,8 @@ export default function TransportBar({ currentVideo, isDJ, roomId }: Props) {
     const shown = scrub ?? position;
     const fraction = duration ? Math.min(1, Math.max(0, shown / duration)) : 0;
 
-    // Progress / transport only in engine mode: otherwise the YouTube
-    // player's controls drive the room
-    if (!engine) {
+    // With the video shown and no engine, the YouTube player's controls drive the room
+    if (!transport) {
         return (
             <View className="flex-row items-center justify-end mt-2 px-1">
                 <VolumeControl />
