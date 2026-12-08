@@ -173,6 +173,7 @@ This builds and starts the whole stack — Redis, Postgres, the track-analysis s
 make logs          # follow logs        (docker compose logs -f)
 make down          # stop everything    (docker compose down)
 make ps            # container status   (docker compose ps)
+make db-studio     # browse the database in Drizzle Studio (https://local.drizzle.studio)
 ```
 
 #### Other devices on your LAN
