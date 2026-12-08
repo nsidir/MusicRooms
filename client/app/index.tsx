@@ -334,24 +334,29 @@ export default function HomeScreen() {
                     </View>
 
                     {activeRooms.length > 0 && (
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-3 flex-grow-0">
+                        <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            className="mb-3 grow-0 shrink-0"
+                            contentContainerStyle={{ alignItems: 'center' }}
+                        >
                             {(['any', ...CONTENT_OPTIONS.map(c => c.id)] as (ContentType | 'any')[]).map(id => (
                                 <TouchableOpacity
                                     key={`c-${id}`}
                                     onPress={() => setContentFilter(id)}
-                                    className={`px-3 py-1 rounded-full mr-2 border ${contentFilter === id ? 'bg-primary border-primary' : 'border-gray-700'}`}
+                                    className={`px-3 py-1 rounded-full mr-2 border items-center justify-center ${contentFilter === id ? 'bg-primary border-primary' : 'border-gray-700'}`}
                                 >
                                     <Text className={`text-xs font-bold ${contentFilter === id ? 'text-white' : 'text-gray-400'}`}>
                                         {id === 'any' ? 'All rooms' : CONTENT_OPTIONS.find(c => c.id === id)?.label}
                                     </Text>
                                 </TouchableOpacity>
                             ))}
-                            {listedGenres.length > 0 && <View className="w-px bg-gray-700 mx-1" />}
+                            {listedGenres.length > 0 && <View className="w-px self-stretch bg-gray-700 mx-1" />}
                             {listedGenres.map(g => (
                                 <TouchableOpacity
                                     key={`g-${g.id}`}
                                     onPress={() => setGenreFilter(genreFilter === g.id ? 'any' : g.id)}
-                                    className={`px-3 py-1 rounded-full ml-1 mr-1 border ${genreFilter === g.id ? 'bg-primary border-primary' : 'border-gray-700'}`}
+                                    className={`px-3 py-1 rounded-full ml-1 mr-1 border items-center justify-center ${genreFilter === g.id ? 'bg-primary border-primary' : 'border-gray-700'}`}
                                 >
                                     <Text className={`text-xs font-bold ${genreFilter === g.id ? 'text-white' : 'text-gray-400'}`}>{g.label}</Text>
                                 </TouchableOpacity>

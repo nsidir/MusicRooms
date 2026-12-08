@@ -72,7 +72,7 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
 
     const iconButton = (name: any, label: string, active: boolean, onPress: () => void) => (
         <TouchableOpacity onPress={onPress} accessibilityLabel={label}
-            className={`w-9 h-9 rounded-full items-center justify-center ml-1 ${active ? 'bg-primary/30' : ''}`}>
+            className={`w-9 h-9 shrink-0 rounded-full items-center justify-center ml-1 ${active ? 'bg-primary/30' : ''}`}>
             <Ionicons name={name} size={22} color={active ? '#FFFFFF' : '#B5BAC1'} />
         </TouchableOpacity>
     );
@@ -91,6 +91,8 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
                     <TextInput
                         ref={input}
                         className={`flex-1 text-white p-2 ${isWeb ? 'outline-none' : ''}`}
+                        // A web <input> has an intrinsic width it won't shrink below without this
+                        style={{ minWidth: 0 }}
                         placeholder="Say something..."
                         placeholderTextColor="#666"
                         value={text}
@@ -102,13 +104,13 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
                         blurOnSubmit={false}
                     />
                     {uploading
-                        ? <ActivityIndicator size="small" color="#B5BAC1" style={{ width: 36, marginLeft: 4 }} />
+                        ? <ActivityIndicator size="small" color="#B5BAC1" style={{ width: 36, marginLeft: 4, flexShrink: 0 }} />
                         : iconButton('image-outline', 'Send an image', false, sendImage)}
                     {iconButton('images-outline', 'GIFs', panel === 'gif', () => toggle('gif'))}
                     {iconButton('happy-outline', 'Emoji', panel === 'emoji', () => toggle('emoji'))}
                 </View>
                 <TouchableOpacity
-                    className="bg-gray-700 w-10 h-10 rounded-full items-center justify-center ml-2"
+                    className="bg-gray-700 w-10 h-10 shrink-0 rounded-full items-center justify-center ml-2"
                     onPress={send}
                     accessibilityLabel="Send"
                 >
