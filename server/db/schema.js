@@ -10,6 +10,9 @@ const users = pgTable('users', {
   isGuest: boolean('is_guest').default(false).notNull(),
   avatarUrl: text('avatar_url'),
   bio: text('bio'),
+  bannerUrl: text('banner_url'),
+  // Profile colours: one of the room palette ids (services/roomSettings PALETTES)
+  profilePalette: varchar('profile_palette', { length: 50 }).default('default').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
@@ -120,6 +123,8 @@ const savedLists = pgTable('saved_lists', {
     .references(() => users.id, { onDelete: 'cascade' }),
   name: varchar('name', { length: 100 }).notNull(),
   items: jsonb('items').default([]).notNull(), // [{ videoId, title }]
+  // Public lists show on the owner's profile to everyone; private ones only to the owner
+  isPublic: boolean('is_public').default(false).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [

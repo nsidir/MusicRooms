@@ -23,4 +23,7 @@ const sanitizeListItems = (items) => {
 
 const sanitizeListName = (name) => (typeof name === 'string' ? name.trim().slice(0, 100) : '');
 
-module.exports = { MAX_LIST_ITEMS, MAX_SAVED_LISTS, isVideoId, sanitizeListItems, sanitizeListName };
+/** The saved lists of a profile as `viewerId` may see them: everything for the owner, else only public ones. */
+const visibleLists = (lists, ownerId, viewerId) => (viewerId === ownerId ? lists : lists.filter(list => list.isPublic));
+
+module.exports = { MAX_LIST_ITEMS, MAX_SAVED_LISTS, isVideoId, sanitizeListItems, sanitizeListName, visibleLists };

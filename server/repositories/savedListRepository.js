@@ -20,12 +20,13 @@ const findList = async (id, userId) => {
 
 const countLists = async (userId) => (await findListsByUser(userId)).length;
 
-const createList = async (userId, { name, items }) => {
+const createList = async (userId, { name, items, isPublic = false }) => {
   const [created] = await db.insert(savedLists).values({
     id: crypto.randomUUID(),
     userId,
     name,
     items,
+    isPublic,
     updatedAt: new Date(),
   }).returning();
   return created;

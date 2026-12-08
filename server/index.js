@@ -75,6 +75,16 @@ app.get('/api/users/:id/rooms', optionalAuth, social.listOwnedRooms);
 app.post('/api/users/:id/follow', followLimiter, requireAuth, social.follow);
 app.delete('/api/users/:id/follow', followLimiter, requireAuth, social.unfollow);
 
+const profileLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 20, // per IP per minute
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many profile changes, slow down a little' }
+});
+
+app.put('/api/me/profile', profileLimiter, requireAuth, social.updateMyProfile);
+
 app.post('/api/signup', authLimiter, authController.signup);
 app.post('/api/login', authLimiter, authController.login);
 app.get('/api/me', authController.me);
@@ -209,6 +219,7 @@ app.get('/api/lists', listLimiter, requireAuth, lists.listLists);
 app.post('/api/lists', listLimiter, requireAuth, express.json({ limit: '64kb' }), lists.createList);
 app.put('/api/lists/:id', listLimiter, requireAuth, express.json({ limit: '64kb' }), lists.updateList);
 app.delete('/api/lists/:id', listLimiter, requireAuth, lists.deleteList);
+app.get('/api/users/:id/lists', listLimiter, optionalAuth, lists.listUserLists);
 
 // Private rooms: invite code → room (rate limited: codes must not be guessable by brute force)
 const { findRoomByCode } = require('./services/roomService');

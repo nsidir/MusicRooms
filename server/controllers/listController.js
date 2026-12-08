@@ -1,15 +1,22 @@
 const savedListRepository = require('../repositories/savedListRepository');
-const { MAX_SAVED_LISTS, sanitizeListItems, sanitizeListName } = require('../services/listService');
+const { MAX_SAVED_LISTS, sanitizeListItems, sanitizeListName, visibleLists } = require('../services/listService');
 
 /*
  * Saved song lists (registered accounts only; guests expire after a week):
- *   GET    /api/lists        → { lists: [{ id, name, items, updatedAt }] }
- *   POST   /api/lists        { name, items } → { list }
- *   PUT    /api/lists/:id    { name?, items? } → { list }
+ *   GET    /api/lists        → { lists: [{ id, name, items, isPublic, updatedAt }] }
+ *   POST   /api/lists        { name, items, isPublic? } → { list }
+ *   PUT    /api/lists/:id    { name?, items?, isPublic? } → { list }
  *   DELETE /api/lists/:id
+ *   GET    /api/users/:id/lists → { lists } (the owner sees all; anyone else only public ones)
  */
 
-const summarize = (list) => ({ id: list.id, name: list.name, items: list.items || [], updatedAt: list.updatedAt });
+const summarize = (list) => ({
+    id: list.id,
+    name: list.name,
+    items: list.items || [],
+    isPublic: !!list.isPublic,
+    updatedAt: list.updatedAt,
+});
 
 const registeredOnly = (req, res) => {
     if (!req.viewer.isGuest) return false;
@@ -38,7 +45,8 @@ const createList = async (req, res) => {
         if (await savedListRepository.countLists(req.viewer.userId) >= MAX_SAVED_LISTS) {
             return res.status(400).json({ error: `You can save up to ${MAX_SAVED_LISTS} lists` });
         }
-        const list = await savedListRepository.createList(req.viewer.userId, { name, items });
+        const isPublic = req.body?.isPublic === true;
+        const list = await savedListRepository.createList(req.viewer.userId, { name, items, isPublic });
         res.status(201).json({ list: summarize(list) });
     } catch (error) {
         console.error('Error saving list:', error);
@@ -57,6 +65,7 @@ const updateList = async (req, res) => {
         data.items = sanitizeListItems(req.body.items);
         if (!data.items.length) return res.status(400).json({ error: 'The list is empty' });
     }
+    if (typeof req.body?.isPublic === 'boolean') data.isPublic = req.body.isPublic;
     try {
         const list = await savedListRepository.updateList(req.params.id, req.viewer.userId, data);
         if (!list) return res.status(404).json({ error: 'List not found' });
@@ -79,4 +88,14 @@ const deleteList = async (req, res) => {
     }
 };
 
-module.exports = { listLists, createList, updateList, deleteList };
+const listUserLists = async (req, res) => {
+    try {
+        const lists = await savedListRepository.findListsByUser(req.params.id);
+        res.json({ lists: visibleLists(lists, req.params.id, req.viewer?.userId).map(summarize) });
+    } catch (error) {
+        console.error('Error listing profile lists:', error);
+        res.status(500).json({ error: 'Internal server error' });
+    }
+};
+
+module.exports = { listLists, createList, updateList, deleteList, listUserLists };
