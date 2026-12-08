@@ -27,6 +27,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker, a GIF picker powered by [KLIPY](https://klipy.com) and image uploads. Recent messages (with reactions) are kept for late joiners.
 - **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Films and episodes can be queued alongside songs. Each viewer sets their own volume and subtitles (from the torrent or OpenSubtitles). Opt-in (`CINEMA_ENABLED=true`).
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
+- **Profiles & playlists** — registered users customize their profile (bio, avatar, banner image, colour palette) and build playlists from their profile, outside any room: the same saved lists a room's *My list* saves and loads. Each playlist is private (only you see it) or public (shown to anyone visiting your profile).
 - **Ownership** — the room's creator is its owner: they can change the room's options and invite code, and close the room for everyone.
 
 ---
@@ -299,6 +300,12 @@ HTTP endpoints added with room options:
 - `GET | POST /api/lists`, `PUT | DELETE /api/lists/:id`: saved song lists (registered accounts).
 
 After pulling this change, run `make db-push` once: it adds the rooms' `settings` and `invite_code` columns and the `saved_lists` table.
+
+Profiles and playlists:
+- `PUT /api/me/profile`: `{ bio?, avatarUrl?, bannerUrl?, palette? }` (registered accounts; `null` clears a field). Profiles now also return `bannerUrl` and `palette`.
+- `GET /api/users/:id/lists`: a user's saved lists, all of them for the owner and only public ones for anyone else. `POST /api/lists` and `PUT /api/lists/:id` accept `isPublic` (default `false`).
+
+Run `make db-push` once more for `users.banner_url`, `users.profile_palette` and `saved_lists.is_public`.
 
 #### GIFs (KLIPY)
 

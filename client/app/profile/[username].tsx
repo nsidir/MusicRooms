@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ActivityIndicator, Image, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { vars } from "nativewind";
 import FollowButton from "../../components/FollowButton";
+import EditProfileModal from "../../components/profile/EditProfileModal";
+import { thumbnailUrl } from "../../components/mix/ui";
 import { avatarFor, getStoredUserId, social } from "../../services/social";
+import { fetchUserLists, type SavedList } from "../../services/lists";
+import { imageSource } from "../../services/uploads";
+import { paletteById, paletteVars } from "../../systems/room/settings";
 import type { OwnedRoom, Profile, UserSummary } from "../interfaces/user";
 
-type Tab = "rooms" | "followers" | "following";
+type Tab = "rooms" | "playlists" | "followers" | "following";
 
 export default function ProfilePage() {
   const { username } = useLocalSearchParams<{ username?: string }>();
@@ -17,6 +23,8 @@ export default function ProfilePage() {
   const [rooms, setRooms] = useState<OwnedRoom[]>([]);
   const [followers, setFollowers] = useState<UserSummary[]>([]);
   const [following, setFollowing] = useState<UserSummary[]>([]);
+  const [playlists, setPlaylists] = useState<SavedList[]>([]);
+  const [editing, setEditing] = useState(false);
   const [tab, setTab] = useState<Tab>("rooms");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -36,10 +44,11 @@ export default function ProfilePage() {
       setTab("rooms");
       try {
         const [p, me] = await Promise.all([social.getProfileByUsername(username), getStoredUserId()]);
-        const [r, frs, fng] = await Promise.all([
+        const [r, frs, fng, pls] = await Promise.all([
           social.getOwnedRooms(p.userId),
           social.getFollowers(p.userId),
           social.getFollowing(p.userId),
+          fetchUserLists(p.userId),
         ]);
         if (cancelled) return;
         setProfile(p);
@@ -47,6 +56,7 @@ export default function ProfilePage() {
         setRooms(r);
         setFollowers(frs);
         setFollowing(fng);
+        setPlaylists(pls);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Something went wrong");
       } finally {
@@ -67,6 +77,14 @@ export default function ProfilePage() {
     social.getFollowers(updated.userId).then(setFollowers).catch(() => {});
   }, []);
 
+  // Back from the playlist editor: show its changes
+  const profileId = profile?.userId;
+  useFocusEffect(
+    useCallback(() => {
+      if (profileId) fetchUserLists(profileId).then(setPlaylists).catch(() => {});
+    }, [profileId]),
+  );
+
   const goBack = () => (router.canGoBack() ? router.back() : router.replace("/"));
 
   const openProfile = (name: string) =>
@@ -74,6 +92,9 @@ export default function ProfilePage() {
 
   const openRoom = (roomId: string) =>
     router.push({ pathname: "/room/[id]", params: { id: roomId } });
+
+  const openPlaylist = (id: string) =>
+    router.push({ pathname: "/playlist/[id]", params: { id } });
 
   const header = (
     <TouchableOpacity accessibilityRole="button" onPress={goBack} className="self-start flex-row items-center mb-4">
@@ -108,6 +129,10 @@ export default function ProfilePage() {
   }
 
   const isSelf = viewerId === profile.userId;
+  // Guests' accounts expire, so they get no playlists or customization
+  const canCustomize = isSelf && !profile.isGuest;
+  const palette = paletteById(profile.palette);
+  const banner = imageSource(profile.bannerUrl);
   const memberSince = new Date(profile.createdAt).toLocaleDateString(undefined, {
     month: "long",
     year: "numeric",
@@ -116,11 +141,21 @@ export default function ProfilePage() {
   return (
     <>
       <Stack.Screen options={{ title: profile.username }} />
-      <ScrollView className="bg-dark" contentContainerClassName="flex-grow p-6 w-full max-w-xl self-center">
+      <ScrollView
+        style={[{ backgroundColor: palette.dark }, vars(paletteVars(palette))]}
+        contentContainerClassName="flex-grow p-6 w-full max-w-xl self-center"
+      >
         {header}
 
+        {banner && (
+          <Image source={{ uri: banner }} className="w-full h-36 rounded-2xl" resizeMode="cover" />
+        )}
+
         <View className="items-center">
-          <Image source={{ uri: avatarFor(profile) }} className="w-28 h-28 rounded-full mb-4" />
+          <Image
+            source={{ uri: avatarFor(profile) }}
+            className={`w-28 h-28 rounded-full mb-4 border-4 border-primary ${banner ? "-mt-14" : ""}`}
+          />
           <Text className="text-white text-2xl font-bold">{profile.username}</Text>
           <Text className="text-secondary mt-1">
             @{profile.username} · Joined {memberSince}
@@ -131,10 +166,20 @@ export default function ProfilePage() {
           <Text className="text-gray-300 text-center mt-3.5">
             {profile.bio || "This user hasn't written a bio yet."}
           </Text>
+          {canCustomize && (
+            <TouchableOpacity
+              onPress={() => setEditing(true)}
+              className="flex-row items-center mt-4 px-4 py-2 rounded-full border border-primary"
+            >
+              <Ionicons name="color-palette-outline" size={16} color={palette.primary} />
+              <Text className="text-primary font-bold ml-2">Edit profile</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         <View className="flex-row justify-around my-6 py-4 border-t border-b border-gray-700">
           <Stat value={rooms.length} label="Rooms" active={tab === "rooms"} onPress={() => setTab("rooms")} />
+          <Stat value={playlists.length} label="Playlists" active={tab === "playlists"} onPress={() => setTab("playlists")} />
           <Stat value={profile.followerCount} label="Followers" active={tab === "followers"} onPress={() => setTab("followers")} />
           <Stat value={profile.followingCount} label="Following" active={tab === "following"} onPress={() => setTab("following")} />
         </View>
@@ -153,6 +198,36 @@ export default function ProfilePage() {
           </Section>
         )}
 
+        {tab === "playlists" && (
+          <View className="w-full">
+            {canCustomize && (
+              <TouchableOpacity
+                onPress={() => openPlaylist("new")}
+                className="bg-primary flex-row items-center justify-center py-3 rounded-xl mb-4"
+              >
+                <Ionicons name="add" size={18} color="white" />
+                <Text className="text-white font-bold ml-1">New playlist</Text>
+              </TouchableOpacity>
+            )}
+            <Section
+              title="Playlists"
+              empty={isSelf
+                ? profile.isGuest ? "Sign up to create playlists." : "No playlists yet."
+                : `${profile.username} has no public playlists.`}
+              count={playlists.length}
+            >
+              {playlists.map((list) => (
+                <PlaylistRow
+                  key={list.id}
+                  list={list}
+                  showVisibility={isSelf}
+                  onEdit={canCustomize ? () => openPlaylist(list.id) : undefined}
+                />
+              ))}
+            </Section>
+          </View>
+        )}
+
         {tab === "followers" && (
           <Section title="Followers" empty="No followers yet." count={followers.length}>
             {followers.map((u) => (
@@ -169,6 +244,16 @@ export default function ProfilePage() {
           </Section>
         )}
       </ScrollView>
+      {editing && (
+        <EditProfileModal
+          profile={profile}
+          onClose={() => setEditing(false)}
+          onSaved={(updated) => {
+            setProfile(updated);
+            setEditing(false);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -209,6 +294,46 @@ function RoomRow({ room, onPress }: { room: OwnedRoom; onPress: () => void }) {
         <Text className="text-gray-400 text-xs">{live ? `${room.listeners} listening` : "Idle"}</Text>
       </View>
     </TouchableOpacity>
+  );
+}
+
+function PlaylistRow({ list, showVisibility, onEdit }: { list: SavedList; showVisibility: boolean; onEdit?: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View className="bg-surface mb-3 rounded-xl border border-gray-700">
+      <TouchableOpacity onPress={() => setOpen(!open)} className="p-4 flex-row items-center">
+        <Image
+          source={{ uri: thumbnailUrl(list.items[0]?.videoId || "") }}
+          style={{ width: 44, height: 44, borderRadius: 6, backgroundColor: "#222" }}
+        />
+        <View className="flex-1 mx-3">
+          <Text className="text-white font-bold text-base" numberOfLines={1}>{list.name}</Text>
+          <View className="flex-row items-center mt-0.5">
+            {showVisibility && (
+              <Ionicons name={list.isPublic ? "globe-outline" : "lock-closed-outline"} size={12} color="#888" style={{ marginRight: 4 }} />
+            )}
+            <Text className="text-secondary text-xs">
+              {showVisibility ? `${list.isPublic ? "Public" : "Private"} · ` : ""}{list.items.length} songs
+            </Text>
+          </View>
+        </View>
+        {onEdit && (
+          <TouchableOpacity onPress={onEdit} accessibilityLabel="Edit playlist" className="p-2">
+            <Ionicons name="create-outline" size={18} color="#ccc" />
+          </TouchableOpacity>
+        )}
+        <Ionicons name={open ? "chevron-up" : "chevron-down"} size={18} color="#666" />
+      </TouchableOpacity>
+      {open && (
+        <View className="px-4 pb-3">
+          {list.items.map((song, i) => (
+            <Text key={`${song.videoId}-${i}`} className="text-gray-300 text-sm py-1" numberOfLines={1}>
+              {i + 1}. {song.title}
+            </Text>
+          ))}
+        </View>
+      )}
+    </View>
   );
 }
 

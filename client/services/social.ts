@@ -1,11 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_URL } from './api';
+import { imageSource } from './uploads';
 import type {
     GetProfileResponse,
     ListOwnedRoomsResponse,
     ListUsersResponse,
     OwnedRoom,
     Profile,
+    UpdateProfileRequest,
     UserSummary,
 } from '../app/interfaces/user';
 
@@ -18,8 +20,11 @@ const authHeaders = async (): Promise<Record<string, string>> => {
     return userId && token ? { 'X-User-Id': userId, Authorization: `Bearer ${token}` } : {};
 };
 
-const request = async <T>(method: string, endpoint: string): Promise<T> => {
-    const res = await fetch(`${API_URL}${endpoint}`, { method, headers: await authHeaders() });
+const request = async <T>(method: string, endpoint: string, body?: unknown): Promise<T> => {
+    const headers = await authHeaders();
+    const res = await fetch(`${API_URL}${endpoint}`, body === undefined
+        ? { method, headers }
+        : { method, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Request failed');
     return data as T;
@@ -28,7 +33,7 @@ const request = async <T>(method: string, endpoint: string): Promise<T> => {
 export const getStoredUserId = () => AsyncStorage.getItem('userId');
 
 export const avatarFor = (user: { username: string; avatarUrl?: string | null }) =>
-    user.avatarUrl || `https://i.pravatar.cc/160?u=${encodeURIComponent(user.username)}`;
+    imageSource(user.avatarUrl) || `https://i.pravatar.cc/160?u=${encodeURIComponent(user.username)}`;
 
 export const social = {
     getProfileByUsername: async (username: string): Promise<Profile> =>
@@ -52,4 +57,8 @@ export const social = {
 
     unfollow: async (userId: string): Promise<Profile> =>
         (await request<GetProfileResponse>('DELETE', `/api/users/${encodeURIComponent(userId)}/follow`)).user,
+
+    /** The signed-in user's bio, images and colours; returns the refreshed profile. */
+    updateProfile: async (changes: UpdateProfileRequest): Promise<Profile> =>
+        (await request<GetProfileResponse>('PUT', '/api/me/profile', changes)).user,
 };
