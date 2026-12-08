@@ -30,11 +30,7 @@ export default function ProfilePage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!username) {
-      setError("No username provided");
-      setLoading(false);
-      return;
-    }
+    if (!username) return;
 
     let cancelled = false;
 
@@ -103,7 +99,7 @@ export default function ProfilePage() {
     </TouchableOpacity>
   );
 
-  if (loading) {
+  if (loading && username) {
     return (
       <>
         <Stack.Screen options={{ title: "Profile" }} />
@@ -114,14 +110,14 @@ export default function ProfilePage() {
     );
   }
 
-  if (error || !profile) {
+  if (!username || error || !profile) {
     return (
       <>
         <Stack.Screen options={{ title: "Profile" }} />
         <View className="flex-1 bg-dark p-6">
           {header}
           <View className="flex-1 items-center justify-center">
-            <Text className="text-red-400 text-center">{error || "Profile not found"}</Text>
+            <Text className="text-red-400 text-center">{!username ? "No username provided" : error || "Profile not found"}</Text>
           </View>
         </View>
       </>

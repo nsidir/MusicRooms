@@ -18,24 +18,26 @@ interface Props {
 // Small card shown when tapping a username in room chat: quick follow + link to the full profile
 export default function UserPopup({ target, onClose }: Props) {
     const router = useRouter();
-    const [profile, setProfile] = useState<Profile | null>(null);
     const [viewerId, setViewerId] = useState<string | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    // Tagged with the user it was loaded for, so a new target shows nothing stale
+    const [loaded, setLoaded] = useState<{ userId: string; profile: Profile | null; error: string | null } | null>(null);
+    const current = loaded && loaded.userId === target?.userId ? loaded : null;
+    const profile = current?.profile ?? null;
+    const error = current?.error ?? null;
+    const setProfile = (p: Profile) => setLoaded(prev => prev && { ...prev, profile: p });
 
     useEffect(() => {
         if (!target) return;
         let cancelled = false;
-        setProfile(null);
-        setError(null);
 
         (async () => {
             try {
                 const [p, me] = await Promise.all([social.getProfileById(target.userId), getStoredUserId()]);
                 if (cancelled) return;
-                setProfile(p);
+                setLoaded({ userId: target.userId, profile: p, error: null });
                 setViewerId(me);
             } catch (e) {
-                if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load profile');
+                if (!cancelled) setLoaded({ userId: target.userId, profile: null, error: e instanceof Error ? e.message : 'Could not load profile' });
             }
         })();
 
