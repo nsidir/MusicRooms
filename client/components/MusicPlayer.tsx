@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, View } from 'react-native';
 import YoutubePlayer from 'react-native-youtube-iframe';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import AudioCover from './AudioCover';
+import { YOUTUBE_COMMANDS_SCRIPT } from '../systems/sync/youtubeCommands';
 
 interface Props {
     videoState: RoomVideoState;
@@ -67,7 +68,9 @@ export default function MusicPlayer({
                 onReady={onReady}
                 onError={onPlayerError}
                 webViewProps={{
-                    androidLayerType: 'hardware'
+                    androidLayerType: 'hardware',
+                    // Without it, play / pause / volume from the props never reach the player
+                    injectedJavaScript: YOUTUBE_COMMANDS_SCRIPT,
                 }}
             />
             {hideVideo && <AudioCover video={videoState} />}
