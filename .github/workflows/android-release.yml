@@ -1,18 +1,18 @@
-# Builds the Android APK on every push to main and publishes it as a GitHub release.
+# Builds the Android APK on every push to an open pull request and publishes it as a
+# prerelease, so the change can be installed on a phone before the PR is merged.
 # The APK is built on the runner (eas build --local), so it uses no EAS build quota;
 # EXPO_TOKEN (a repository secret) lets EAS hand over the app's signing keystore, so
 # every release is signed with the same key and installs as an update.
 name: Android release
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
 
-# One build at a time, in push order: each release must be newer than the last
+# A newer push to the same PR replaces a build still in progress
 concurrency:
-  group: android-release
-  cancel-in-progress: false
+  group: android-release-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -25,7 +25,10 @@ jobs:
       run:
         working-directory: client
     steps:
+      # The PR's own commit (not GitHub's trial merge with main): the APK is what was pushed
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -62,10 +65,13 @@ jobs:
 
       - name: Publish release
         run: |
-          gh release create "android-${{ github.run_number }}" musicrooms.apk \
-            --target "${{ github.sha }}" \
-            --title "Android build ${{ github.run_number }}" \
-            --generate-notes \
-            --latest
+          gh release create "android-pr${PR_NUMBER}-${{ github.run_number }}" musicrooms.apk \
+            --target "$HEAD_SHA" \
+            --title "Android build ${{ github.run_number }} (PR #${PR_NUMBER})" \
+            --notes "APK built from #${PR_NUMBER} (${PR_TITLE}) at ${HEAD_SHA}." \
+            --prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
