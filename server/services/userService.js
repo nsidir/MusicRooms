@@ -261,42 +261,6 @@ const getSocketIdByUser = async (userId) => {
     return await redis.get(`user_socket:${userId}`);
 };
 
-// GET /api/users/:id — public profile lookup
-const getUserByIdHandler = async (req, res) => {
-    try {
-        const user = await getUser(req.params.id);
-        if (!user) return res.status(404).json({ error: 'User not found' });
-
-        const { passwordHash, token, ...safeUser } = user;
-        res.json({ user: safeUser });
-    } catch (error) {
-        console.error('Error fetching user:', error);
-        res.status(500).json({ error: 'Internal server error' });
-    }
-};
-
-// GET /api/users/username/:username — lookup by username
-const getUserByUsernameHandler = async (req, res) => {
-    try {
-        const dbUser = await userRepository.findUserByUsername(req.params.username);
-        if (!dbUser) return res.status(404).json({ error: 'User not found' });
-
-        res.json({
-            user: {
-                userId: dbUser.id,
-                username: dbUser.username,
-                isGuest: dbUser.isGuest,
-                avatarUrl: dbUser.avatarUrl,
-                bio: dbUser.bio,
-                createdAt: new Date(dbUser.createdAt).getTime(),
-            }
-        });
-    } catch (error) {
-        console.error('Error fetching user by username:', error);
-        res.status(500).json({ error: 'Internal server error' });
-    }
-};
-
 module.exports = {
     registerUser,
     createGuest,
@@ -307,6 +271,4 @@ module.exports = {
     getSocketIdByUser,
     invalidateUserCache,
     getAllUsers,
-    getUserByIdHandler,
-    getUserByUsernameHandler,
 };

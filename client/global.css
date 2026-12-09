@@ -1,3 +1,10 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Theme colours as RGB channels: #FF3366, #121212, #1E1E1E (rooms override them) */
+:root {
+  --color-primary: 255 51 102;
+  --color-dark: 18 18 18;
+  --color-surface: 30 30 30;
+}

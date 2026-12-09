@@ -1,5 +1,5 @@
-import { Socket } from 'socket.io-client';
 import { socket } from '../../services/socket';
+import type { ContentType, RoomSettings, RoomTheme } from '../room/settings';
 
 export interface RoomInfo {
     roomId: string;
@@ -7,6 +7,10 @@ export interface RoomInfo {
     style?: string;
     users?: string[];
     usernames?: Record<string, string>;
+    nowPlaying?: string | null;
+    content?: ContentType;
+    genre?: string;
+    theme?: RoomTheme;
     updatedAt?: number;
 }
 
@@ -38,10 +42,10 @@ class RoomRegistryManager {
         if (!socket.connected) socket.connect();
     }
 
-    public createRoom(roomId: string, name: string, style: string = 'default') {
+    public createRoom(roomId: string, name: string, settings?: RoomSettings) {
         if (!socket.connected) socket.connect();
         // Server event is 'register_room' (mapped to handleCreateRoom)
-        socket.emit('register_room', { roomId, name, style });
+        socket.emit('register_room', { roomId, name, style: 'default', settings });
     }
 
     // Helper for explicit join if needed, though room navigation usually handles connection

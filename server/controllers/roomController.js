@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const {
     getRoom,
     getAllRooms,
@@ -5,7 +6,6 @@ const {
     deleteRoom,
     joinRoom,
     syncRoomState,
-    setDj,
     playVideo,
     pauseVideo,
     resumeVideo,
@@ -13,8 +13,45 @@ const {
     addToQueue,
     addPlaylistToQueue,
     removeFromQueue,
-    playNext
+    moveInQueue,
+    clearQueue,
+    playNext,
+    updateMixSettings,
+    setTransitions,
+    setTrackMeta,
+    startTransition,
+    setTempo,
+    applyAnalysis,
+    pendingAnalysis,
+    playCinema,
+    stopCinema,
+    addCinemaToQueue,
+    fetchPlaylist,
+    publicRoomState,
+    updateSettings,
+    regenerateInviteCode,
+    listAdd,
+    listAddMany,
+    listRemove,
+    listMove,
+    listClear,
+    getMyList,
+    takeSeat,
+    handOverSeat,
+    leaveSeat,
+    stealBid,
+    resolveSteal
 } = require('../services/roomService');
+const { allowsTracks, allowsCinema, allowsMix, allowsRequest } = require('../services/roomSettings');
+const { STEAL_WINDOW_MS } = require('../services/rotation');
+const savedListRepository = require('../repositories/savedListRepository');
+const cinemaCatalog = require('../services/cinema/catalogService');
+const torrentEngine = require('../services/cinema/torrentEngine');
+const { magnetFromStream } = require('../services/cinema/stremio');
+const { rememberMagnet } = require('./cinemaController');
+const analysisService = require('../services/analysisService');
+const chatService = require('../services/chatService');
+const gifService = require('../services/gifService');
 
 // Reconcile the persisted room with the sockets actually connected to it.
 // `excludeSocketId` lets us drop a socket that is mid-disconnect (still listed
@@ -28,24 +65,74 @@ const sanitizeRoom = async (io, roomId, excludeSocketId = null) => {
     return await syncRoomState(roomId, activeUsers);
 };
 
-const broadcastRoomList = async (io) => {
-    const rooms = await getAllRooms();
-    io.emit('room_list_update', rooms);
+// The room list changes on every join / leave / disconnect, and each refresh
+// reads Postgres + Redis and goes to every connected client. Coalesce bursts
+// (a room filling up, a reconnect storm) into one refresh per window.
+const ROOM_LIST_DEBOUNCE_MS = 250;
+let roomListTimer = null;
+
+const broadcastRoomList = (io) => {
+    if (roomListTimer) return;
+    roomListTimer = setTimeout(async () => {
+        roomListTimer = null;
+        try {
+            io.emit('room_list_update', await getAllRooms());
+        } catch (err) {
+            console.error('[Controller] room list broadcast failed:', err);
+        }
+    }, ROOM_LIST_DEBOUNCE_MS);
 };
 
-const systemMessage = (io, roomId, text) => {
-    io.to(roomId).emit('message', { system: true, text, timestamp: Date.now() });
+// Every room_state broadcast says whether the server can deliver track audio
+// (GET /api/audio/:videoId), i.e. whether clients may use the Web Audio engine.
+// Added at emit time only; the room stored in Redis is unchanged.
+// Personal lists are never in the broadcast: each owner gets theirs as
+// 'my_list' whenever it changed (see rotation.markListChanged).
+const emitRoomState = (io, roomId, room) => {
+    io.to(roomId).emit('room_state', room && {
+        ...publicRoomState(room),
+        audioAvailable: analysisService.isEnabled(),
+        cinemaAvailable: cinemaCatalog.isEnabled() && allowsCinema(room.settings)
+    });
+    for (const userId of room?.listChanged || []) {
+        io.to(userId).emit('my_list', { roomId, items: (room.lists && room.lists[userId]) || [] });
+    }
+};
+
+const sendMyList = async (io, roomId, userId) =>
+    io.to(userId).emit('my_list', { roomId, items: await getMyList(roomId, userId) });
+
+const systemMessage =(io, roomId, text) => {
+    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, timestamp: Date.now() });
+};
+
+// Kick off audio analysis (BPM, key, silence bounds, waveform) for the
+// current track and the next few queued ones. Runs in the background; each
+// result is attached to the room and broadcast as it lands.
+const analyzeUpcoming = async (io, roomId) => {
+    if (!analysisService.isEnabled()) return;
+    const room = await getRoom(roomId);
+    for (const videoId of pendingAnalysis(room)) {
+        analysisService.analyzeVideo(videoId)
+            .then(async (result) => {
+                if (!result) return;
+                const updated = await applyAnalysis(roomId, videoId, analysisService.summarize(result));
+                if (updated) emitRoomState(io, roomId, updated);
+            })
+            .catch(err => console.error('[Analysis] apply failed:', err));
+    }
 };
 
 // --- Registry ---
 
-const handleCreateRoom = async (io, socket, { roomId, name, style }) => {
-    await createRoom(roomId, socket.userId, name, style);
+const handleCreateRoom = async (io, socket, { roomId, name, style, settings } = {}) => {
+    if (typeof roomId !== 'string' || !/^[\w-]{1,64}$/.test(roomId)) return;
+    await createRoom(roomId, socket.userId, typeof name === 'string' ? name.trim().slice(0, 60) : '', style, settings);
     console.log(`[Controller] Created room: ${roomId} (Owner: ${socket.userId})`);
 
     socket.join(roomId);
     await sanitizeRoom(io, roomId);
-    await broadcastRoomList(io);
+    broadcastRoomList(io);
 };
 
 const handleGetRooms = async (io, socket) => {
@@ -60,11 +147,12 @@ const handleDeleteRoom = async (io, socket, { roomId }) => {
         console.log(`[Controller] Room ${roomId} deleted by ${socket.userId}`);
 
         io.to(roomId).emit('room_closed');
+        chatService.clearHistory(roomId).catch(() => {});
 
         const sockets = await io.in(roomId).fetchSockets();
         sockets.forEach(s => s.leave(roomId));
 
-        await broadcastRoomList(io);
+        broadcastRoomList(io);
     } else {
         socket.emit('error_message', { message: 'Failed to delete room. You may not be the owner.' });
     }
@@ -72,19 +160,30 @@ const handleDeleteRoom = async (io, socket, { roomId }) => {
 
 // --- Room membership ---
 
-const handleJoinRoom = async (io, socket, { roomId }) => {
-    socket.join(roomId);
-
+const handleJoinRoom = async (io, socket, { roomId, code } = {}) => {
+    if (typeof roomId !== 'string' || !roomId) return;
     const username = socket.user?.username || 'User';
 
-    await joinRoom(roomId, socket.userId, username);
+    // Private rooms: no code (or a wrong one) and the socket never enters
+    const joined = await joinRoom(roomId, socket.userId, username, code);
+    if (joined?.denied) {
+        socket.emit('join_denied', { roomId, reason: code ? 'bad_code' : 'code_required' });
+        return;
+    }
+
+    socket.join(roomId);
     const room = await sanitizeRoom(io, roomId);
 
     console.log(`[Controller] ${username} (${socket.userId}) joined room ${roomId}`);
 
+    // Recent chat (with reactions) for the joiner, before the "joined" notice
+    socket.emit('chat_history', { roomId, messages: await chatService.getHistory(roomId) });
+
     systemMessage(io, roomId, `${username} joined the room`);
-    io.to(roomId).emit('room_state', room);
-    await broadcastRoomList(io);
+    emitRoomState(io, roomId, room);
+    if (room?.settings?.personalLists) sendMyList(io, roomId, socket.userId);
+    broadcastRoomList(io);
+    analyzeUpcoming(io, roomId);
 };
 
 const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
@@ -93,8 +192,8 @@ const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
 
     const username = socket.user?.username || 'A user';
     systemMessage(io, roomId, `${username} left the room`);
-    io.to(roomId).emit('room_state', room);
-    await broadcastRoomList(io);
+    emitRoomState(io, roomId, room);
+    broadcastRoomList(io);
 };
 
 const handleLeaveRoom = async (io, socket, { roomId }) => {
@@ -116,35 +215,180 @@ const handleRequestDj = async (io, socket, { roomId }) => {
     const room = await sanitizeRoom(io, roomId);
     if (!room) return;
 
+    // A free seat (no DJ, or a free rotation seat) is taken right away
+    const seat = await takeSeat(roomId, socket.userId);
+    if (seat?.granted) {
+        emitRoomState(io, roomId, seat.room);
+        systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now ${seat.room.settings.personalLists ? 'one of the DJs' : 'the DJ'}`);
+        startIfIdle(io, roomId);
+        return;
+    }
+
+    if (!allowsRequest(room.settings)) {
+        socket.emit('error_message', { message: 'In this room DJ seats are stolen, not requested: hit Steal while a song plays.' });
+        return;
+    }
     if (room.djId && room.djId !== socket.userId) {
         // Seat taken: ask the current DJ
         io.to(room.djId).emit('dj_request', {
             requesterId: socket.userId,
             requesterName: socket.user?.username || 'A user'
         });
-    } else if (!room.djId) {
-        // Seat empty: auto-approve
-        const newRoom = await setDj(roomId, socket.userId);
-        io.to(roomId).emit('room_state', newRoom);
-        systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now the DJ`);
     }
 };
 
 const handleApproveDj = async (io, socket, { roomId, targetUserId, targetSocketId }) => {
-    const room = await getRoom(roomId);
-    if (!room) return;
-
-    // Only the current DJ can hand over the seat
-    if (room.djId && room.djId !== socket.userId) return;
-
     const targetId = targetUserId || targetSocketId; // legacy field name support
-    if (!room.users.includes(targetId)) return;
 
-    const newRoom = await setDj(roomId, targetId);
+    // Only a DJ can hand over (their own) seat
+    const newRoom = await handOverSeat(roomId, socket.userId, targetId);
+    if (!newRoom) return;
     const targetName = newRoom.usernames?.[targetId] || 'A user';
 
-    io.to(roomId).emit('room_state', newRoom);
-    systemMessage(io, roomId, `${targetName} is now the DJ`);
+    emitRoomState(io, roomId, newRoom);
+    systemMessage(io, roomId, `${targetName} is now ${newRoom.settings.personalLists ? 'one of the DJs' : 'the DJ'}`);
+    startIfIdle(io, roomId);
+};
+
+/** Personal lists: give up a rotation seat (not the last one). */
+const handleLeaveDjSeat = async (io, socket, { roomId } = {}) => {
+    const room = await leaveSeat(roomId, socket.userId);
+    if (!room) return;
+    emitRoomState(io, roomId, room);
+    systemMessage(io, roomId, `${socket.user?.username || 'A user'} left the DJ rotation`);
+};
+
+// --- Stealing the seat ---
+
+const stealTimers = new Map(); // roomId -> pending round resolution
+
+const handleStealDj = async (io, socket, { roomId } = {}) => {
+    const result = await stealBid(roomId, socket.userId);
+    if (!result) return;
+    if (!result.ok) {
+        socket.emit('error_message', { message: result.reason });
+        return;
+    }
+    emitRoomState(io, roomId, result.room);
+
+    if (!result.first) return;
+    systemMessage(io, roomId, `🏴‍☠️ ${socket.user?.username || 'Someone'} is stealing a DJ seat! ${STEAL_WINDOW_MS / 1000} s to jump in`);
+    const uid = result.room.currentVideo.uid;
+    clearTimeout(stealTimers.get(roomId));
+    stealTimers.set(roomId, setTimeout(async () => {
+        stealTimers.delete(roomId);
+        try {
+            const outcome = await resolveSteal(roomId, uid);
+            if (!outcome) return;
+            const name = (id) => outcome.room.usernames?.[id] || 'Someone';
+            const others = outcome.bidders > 1 ? ` (beat ${outcome.bidders - 1} other${outcome.bidders > 2 ? 's' : ''})` : '';
+            systemMessage(io, roomId, outcome.victim
+                ? `🏴‍☠️ ${name(outcome.winner)} stole ${name(outcome.victim)}'s DJ seat${others}: they take over with the next song`
+                : `🏴‍☠️ ${name(outcome.winner)} grabbed a free DJ seat${others}`);
+            emitRoomState(io, roomId, outcome.room);
+        } catch (err) {
+            console.error('[Controller] steal resolution failed:', err);
+        }
+    }, STEAL_WINDOW_MS));
+};
+
+// --- Room options (owner) ---
+
+const handleUpdateRoomSettings = async (io, socket, { roomId, name, settings } = {}) => {
+    const result = await updateSettings(roomId, socket.userId, { name, settings });
+    if (!result) return;
+    if (result.error) {
+        socket.emit('error_message', { message: result.error });
+        return;
+    }
+    emitRoomState(io, roomId, result.room);
+    systemMessage(io, roomId, 'The owner updated the room options');
+    broadcastRoomList(io);
+    if (result.room.settings.personalLists) sendMyList(io, roomId, socket.userId);
+    startIfIdle(io, roomId);
+};
+
+const handleRegenerateInviteCode = async (io, socket, { roomId } = {}) => {
+    const result = await regenerateInviteCode(roomId, socket.userId);
+    if (!result) return;
+    if (result.error) {
+        socket.emit('error_message', { message: result.error });
+        return;
+    }
+    emitRoomState(io, roomId, result.room);
+};
+
+// --- Personal lists ---
+
+const NOT_IN_LISTS_ROOM = 'This room has no personal lists.';
+
+/**
+ * Personal lists: start the rotation when the room is idle and someone's list
+ * has songs. (Shared-queue rooms wait for the DJ, as they always did.)
+ */
+const startIfIdle = async (io, roomId) => {
+    const room = await getRoom(roomId);
+    if (room?.settings?.personalLists && !room.currentVideo && room.queue.length && !cinemaLoading.has(roomId)) {
+        await advance(io, roomId);
+    }
+};
+
+const afterListChange = async (io, roomId, room) => {
+    emitRoomState(io, roomId, room);
+    analyzeUpcoming(io, roomId);
+    await startIfIdle(io, roomId);
+};
+
+const handleListAdd = async (io, socket, { roomId, videoId } = {}) => {
+    if (typeof videoId !== 'string' || !/^[\w-]{11}$/.test(videoId)) return;
+    const result = await listAdd(roomId, socket.userId, videoId);
+    if (result?.error === 'not_embeddable') return socket.emit('error_message', { message: NOT_EMBEDDABLE_MESSAGE });
+    if (!result) return socket.emit('error_message', { message: NOT_IN_LISTS_ROOM });
+    if (!result.room) return socket.emit('error_message', { message: 'Your list is full.' });
+    await afterListChange(io, roomId, result.room);
+};
+
+const handleListAddPlaylist = async (io, socket, { roomId, playlistId } = {}) => {
+    if (!playlistId || typeof playlistId !== 'string') return;
+    const songs = await fetchPlaylist(playlistId);
+    if (!songs?.length) {
+        socket.emit('error_message', { message: 'Could not load that playlist. It may be private or empty.' });
+        return;
+    }
+    const result = await listAddMany(roomId, socket.userId, songs);
+    if (!result) return socket.emit('error_message', { message: NOT_IN_LISTS_ROOM });
+    if (!result.room) return socket.emit('error_message', { message: 'Your list is full.' });
+    await afterListChange(io, roomId, result.room);
+};
+
+/** Append a list saved to the user's account. */
+const handleListImport = async (io, socket, { roomId, listId } = {}) => {
+    if (typeof listId !== 'string' || socket.user?.isGuest) return;
+    const saved = await savedListRepository.findList(listId, socket.userId).catch(() => null);
+    if (!saved) return socket.emit('error_message', { message: 'That saved list was not found.' });
+    const result = await listAddMany(roomId, socket.userId, saved.items || []);
+    if (!result) return socket.emit('error_message', { message: NOT_IN_LISTS_ROOM });
+    if (!result.room) return socket.emit('error_message', { message: 'Your list is full.' });
+    await afterListChange(io, roomId, result.room);
+};
+
+const handleListRemove = async (io, socket, { roomId, uid } = {}) => {
+    const room = await listRemove(roomId, socket.userId, uid);
+    if (room) await afterListChange(io, roomId, room);
+};
+
+const handleListMove = async (io, socket, { roomId, uid, toIndex } = {}) => {
+    const room = await listMove(roomId, socket.userId, uid, toIndex);
+    if (room) await afterListChange(io, roomId, room);
+};
+
+const handleListClear = async (io, socket, { roomId } = {}) => {
+    const room = await listClear(roomId, socket.userId);
+    if (room) await afterListChange(io, roomId, room);
+};
+
+const handleListGet = async (io, socket, { roomId } = {}) => {
+    if (inRoom(socket, roomId)) await sendMyList(io, roomId, socket.userId);
 };
 
 const handleDenyDj = async (io, socket, { roomId, targetUserId, targetSocketId }) => {
@@ -166,8 +410,11 @@ const requireDj = async (roomId, userId) => {
 const NOT_EMBEDDABLE_MESSAGE =
     'That video can\'t be played here — its owner blocked playback outside YouTube (or it\'s age-restricted). Try a different upload of the track.';
 
+const TRACKS_OFF = 'This room only shows films: use Cinema.';
+
 const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
     if (!await requireDj(roomId, socket.userId)) return;
+    if (!allowsTracks((await getRoom(roomId))?.settings)) return socket.emit('error_message', { message: TRACKS_OFF });
 
     const result = await playVideo(roomId, videoId);
     if (!result) return;
@@ -176,45 +423,46 @@ const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
         return;
     }
 
-    io.to(roomId).emit('room_state', result.room);
+    emitRoomState(io, roomId, result.room);
     systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`);
+    analyzeUpcoming(io, roomId);
 };
 
 const handlePauseVideo = async (io, socket, { roomId, position }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await pauseVideo(roomId, position);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) emitRoomState(io, roomId, room);
 };
 
 const handleResumeVideo = async (io, socket, { roomId, position }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await resumeVideo(roomId, position);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) emitRoomState(io, roomId, room);
 };
 
 const handleSeekVideo = async (io, socket, { roomId, position }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await seekVideo(roomId, position);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) emitRoomState(io, roomId, room);
 };
 
-const handleVideoEnded = async (io, socket, { roomId }) => {
+const handleVideoEnded = async (io, socket, { roomId, videoId }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
-    const room = await playNext(roomId);
-    if (room) {
-        io.to(roomId).emit('room_state', room);
-        if (room.currentVideo) {
-            systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
-        }
-    }
+    // A stale "ended" (e.g. from the outgoing deck of a mix) must not skip the
+    // track that is now playing. Older clients send no videoId.
+    const current = (await getRoom(roomId))?.currentVideo;
+    if (videoId && current && current.videoId !== videoId) return;
+
+    if (current?.kind === 'cinema') systemMessage(io, roomId, `🎬 Finished: ${current.title}`);
+    await advance(io, roomId, socket);
 };
 
 const handlePlayNext = async (io, socket, { roomId }) => {
-    // Skip: same as video_ended but explicit
+    // Skip: same as video_ended but explicit (no stale-videoId check)
     await handleVideoEnded(io, socket, { roomId });
 };
 
@@ -227,14 +475,8 @@ const handleVideoError = async (io, socket, { roomId, videoId }) => {
     if (!room || !room.currentVideo || room.currentVideo.videoId !== videoId) return;
 
     const skippedTitle = room.currentVideo.title || videoId;
-    const next = await playNext(roomId);
-    if (!next) return;
-
-    io.to(roomId).emit('room_state', next);
     systemMessage(io, roomId, `Skipped "${skippedTitle}" — YouTube won't play it in embedded players.`);
-    if (next.currentVideo) {
-        systemMessage(io, roomId, `Now playing: ${next.currentVideo.title}`);
-    }
+    await advance(io, roomId, socket);
 };
 
 // --- Queue (anyone can add, DJ can remove) ---
@@ -242,6 +484,9 @@ const handleVideoError = async (io, socket, { roomId, videoId }) => {
 const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
     const existing = await getRoom(roomId);
     if (!existing || !existing.users.includes(socket.userId)) return;
+    if (!allowsTracks(existing.settings)) return socket.emit('error_message', { message: TRACKS_OFF });
+    // Personal lists: songs go to the sender's own list
+    if (existing.settings.personalLists) return handleListAdd(io, socket, { roomId, videoId });
 
     // If nothing is playing and the DJ queues a song, just play it
     if (!existing.currentVideo && existing.djId === socket.userId) {
@@ -255,15 +500,18 @@ const handleAddToQueue = async (io, socket, { roomId, videoId }) => {
         return;
     }
 
-    io.to(roomId).emit('room_state', result.room);
+    emitRoomState(io, roomId, result.room);
     const added = result.room.queue[result.room.queue.length - 1];
     systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued: ${added.title}`);
+    analyzeUpcoming(io, roomId);
 };
 
 const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
     const existing = await getRoom(roomId);
     if (!existing || !existing.users.includes(socket.userId)) return;
     if (!playlistId || typeof playlistId !== 'string') return;
+    if (!allowsTracks(existing.settings)) return socket.emit('error_message', { message: TRACKS_OFF });
+    if (existing.settings.personalLists) return handleListAddPlaylist(io, socket, { roomId, playlistId });
 
     const result = await addPlaylistToQueue(roomId, playlistId);
     if (!result || !result.room) {
@@ -273,34 +521,335 @@ const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
 
     let room = result.room;
     // If nothing is playing and the DJ queued the playlist, start the first track
-    if (!room.currentVideo && room.djId === socket.userId) {
-        room = await playNext(roomId) || room;
+    // (not while a film loads: the screen is empty then, but the next item couldn't start)
+    if (!room.currentVideo && room.djId === socket.userId && !cinemaLoading.has(roomId)) {
+        const next = await playNext(roomId);
+        // A film queued earlier comes first: load it instead
+        if (next?.nextCinema) {
+            emitRoomState(io, roomId, next);
+            startCinema(io, roomId, next.nextCinema.request);
+            return;
+        }
+        room = next || room;
     }
 
-    io.to(roomId).emit('room_state', room);
+    emitRoomState(io, roomId, room);
     systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued ${result.added} tracks from a playlist`);
     if (room.currentVideo && !result.room.currentVideo) {
         systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
     }
+    analyzeUpcoming(io, roomId);
 };
 
 const handleRemoveFromQueue = async (io, socket, { roomId, index }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
     const room = await removeFromQueue(roomId, index);
-    if (room) io.to(roomId).emit('room_state', room);
+    if (room) {
+        emitRoomState(io, roomId, room);
+        analyzeUpcoming(io, roomId);
+    }
+};
+
+const handleMoveInQueue = async (io, socket, { roomId, uid, toIndex } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await moveInQueue(roomId, uid, toIndex);
+    if (room) {
+        emitRoomState(io, roomId, room);
+        analyzeUpcoming(io, roomId);
+    }
+};
+
+const handleClearQueue = async (io, socket, { roomId } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await clearQueue(roomId);
+    if (room) {
+        emitRoomState(io, roomId, room);
+        systemMessage(io, roomId, `${socket.user?.username || 'The DJ'} cleared the queue`);
+        analyzeUpcoming(io, roomId);
+    }
+};
+
+// --- DJ mix (DJ only) ---
+
+// DJ mix applies to songs only: YouTube-video and film rooms have none
+const requireMixDj = async (roomId, userId) => {
+    const room = await getRoom(roomId);
+    return !!room && room.djId === userId && allowsMix(room.settings);
+};
+
+const handleUpdateMixSettings = async (io, socket, { roomId, settings }) => {
+    if (!await requireMixDj(roomId, socket.userId)) return;
+
+    const room = await updateMixSettings(roomId, settings);
+    if (room) emitRoomState(io, roomId, room);
+};
+
+const handleSetTransitions = async (io, socket, { roomId, transitions }) => {
+    if (!await requireMixDj(roomId, socket.userId)) return;
+
+    const room = await setTransitions(roomId, transitions);
+    if (room) emitRoomState(io, roomId, room);
+};
+
+const handleSetTrackMeta = async (io, socket, { roomId, uid, bpm, key }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await setTrackMeta(roomId, uid, { bpm, key });
+    if (room) emitRoomState(io, roomId, room);
+};
+
+// The DJ's client decides *when* to mix (it knows the track duration); the
+// server validates, schedules it on the shared clock and broadcasts.
+const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt, transition }) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await startTransition(roomId, { fromVideoId, startAt, transition });
+    if (!room) return;
+
+    emitRoomState(io, roomId, room);
+    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`);
+    analyzeUpcoming(io, roomId);
+};
+
+const handleSetTempo = async (io, socket, { roomId, uid, at, length, rate } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await setTempo(roomId, { uid, at, length, rate });
+    if (room) emitRoomState(io, roomId, room);
+};
+
+// --- Cinema mode (DJ only) ---
+
+// Rooms with a torrent being resolved right now (one at a time per room)
+const cinemaLoading = new Set();
+
+const cleanText = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const cleanInt = (v, min, max) => (Number.isInteger(v) && v >= min && v <= max ? v : null);
+const cleanImage = (v) => {
+    if (typeof v !== 'string' || v.length > 500) return null;
+    try {
+        return new URL(v).protocol === 'https:' ? v : null;
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * Validates a cinema_play request:
+ * { roomId, title, type, imdbId, season?, episode?, poster?, background?,
+ *   stream: { infoHash, fileIdx?, sources?, filename?, quality? } }
+ */
+const sanitizeCinemaRequest = (data = {}) => {
+    const stream = data.stream || {};
+    if (typeof stream.infoHash !== 'string' || !/^[0-9a-f]{40}$/i.test(stream.infoHash)) return null;
+    const type = data.type === 'series' ? 'series' : 'movie';
+    const season = type === 'series' ? cleanInt(data.season, 0, 9999) : null;
+    const episode = type === 'series' ? cleanInt(data.episode, 0, 9999) : null;
+    const title = cleanText(data.title, 200) || 'Untitled';
+    return {
+        title: type === 'series' && season !== null && episode !== null
+            ? `${title} · S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`
+            : title,
+        type,
+        imdbId: typeof data.imdbId === 'string' && /^tt\d{5,10}$/.test(data.imdbId) ? data.imdbId : null,
+        season,
+        episode,
+        poster: cleanImage(data.poster),
+        background: cleanImage(data.background),
+        stream: {
+            infoHash: stream.infoHash.toLowerCase(),
+            fileIdx: cleanInt(stream.fileIdx, 0, 100000),
+            sources: Array.isArray(stream.sources)
+                ? stream.sources.filter(s => typeof s === 'string' && s.startsWith('tracker:') && s.length < 300).slice(0, 30)
+                : [],
+            filename: cleanText(stream.filename, 300),
+            quality: cleanText(stream.quality, 60) || null,
+        }
+    };
+};
+
+/**
+ * Resolve a (sanitised) cinema request's torrent and put it on screen.
+ * Failures are reported to `socket` when given (the DJ who picked it) and in
+ * the chat. Returns false when the film couldn't be loaded (the caller may
+ * move on to the next item); true when it is on screen, or was dropped
+ * because something else started playing while the torrent loaded.
+ */
+const startCinema = async (io, roomId, req, socket = null) => {
+    if (cinemaLoading.has(roomId)) {
+        socket?.emit('error_message', { message: 'Still loading the previous torrent, hang on…' });
+        return false;
+    }
+    cinemaLoading.add(roomId);
+    try {
+        return await loadCinema(io, roomId, req, socket);
+    } finally {
+        cinemaLoading.delete(roomId);
+    }
+};
+
+const loadCinema = async (io, roomId, req, socket) => {
+    // What is on screen now; if it changes while the torrent loads, the film is stale
+    const expectedUid = (await getRoom(roomId))?.currentVideo?.uid ?? null;
+
+    const magnet = magnetFromStream({
+        infoHash: req.stream.infoHash,
+        sources: req.stream.sources,
+        behaviorHints: req.stream.filename ? { filename: req.stream.filename } : undefined,
+    });
+
+    io.to(roomId).emit('cinema_loading', { title: req.title, poster: req.poster });
+    systemMessage(io, roomId, `🎬 Loading ${req.title}…`);
+
+    let file;
+    try {
+        file = await torrentEngine.prepare(magnet, {
+            fileIdx: req.stream.fileIdx ?? undefined,
+            season: req.season || 0,
+            episode: req.episode || 0,
+        });
+    } catch (err) {
+        console.error('[Cinema] prepare failed:', err.message);
+        io.to(roomId).emit('cinema_loading', null);
+        systemMessage(io, roomId, `🎬 Couldn't load ${req.title}: ${err.message}`);
+        socket?.emit('error_message', { message: `Couldn't load that torrent: ${err.message}. Try another stream (more seeders helps).` });
+        return false;
+    }
+
+    await rememberMagnet(file.infoHash, magnet);
+
+    const room = await playCinema(roomId, {
+        expectedUid,
+        title: req.title,
+        cinema: {
+            infoHash: file.infoHash,
+            fileIdx: file.fileIdx,
+            fileName: file.fileName,
+            size: file.size,
+            mime: file.mime,
+            streamPath: `/api/cinema/stream/${file.infoHash}/${file.fileIdx}/${encodeURIComponent(file.fileName)}`,
+            type: req.type,
+            imdbId: req.imdbId,
+            season: req.season,
+            episode: req.episode,
+            poster: req.poster,
+            background: req.background,
+            quality: req.stream.quality,
+        }
+    });
+    io.to(roomId).emit('cinema_loading', null);
+    if (!room) return false;
+    if (room.superseded) {
+        console.log(`[Cinema] ${roomId}: dropped ${req.title}, something else started playing while it loaded`);
+        return true;
+    }
+
+    emitRoomState(io, roomId, room);
+    systemMessage(io, roomId, `🎬 Now showing: ${req.title} — the DJ starts it when everyone's ready`);
+    return true;
+};
+
+/**
+ * Play whatever is next in the queue: a track right away, a film once its
+ * torrent is resolved. A film that won't load is skipped (a few at most).
+ */
+const advance = async (io, roomId, socket = null) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+        // A film taken off the queue now couldn't start (one load per room) and would be lost
+        if (cinemaLoading.has(roomId)) {
+            socket?.emit('error_message', { message: 'Still loading the previous torrent, hang on…' });
+            return;
+        }
+        const room = await playNext(roomId);
+        if (!room) return;
+        emitRoomState(io, roomId, room);
+
+        if (room.nextCinema) {
+            if (await startCinema(io, roomId, room.nextCinema.request)) return;
+            continue;
+        }
+        if (room.currentVideo) systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        analyzeUpcoming(io, roomId);
+        return;
+    }
+};
+
+const cinemaDisabled = async (socket, roomId) => {
+    if (!cinemaCatalog.isEnabled()) {
+        socket.emit('error_message', { message: 'Cinema mode is not enabled on this server.' });
+        return true;
+    }
+    if (!allowsCinema((await getRoom(roomId))?.settings)) {
+        socket.emit('error_message', { message: 'This room has no Cinema mode.' });
+        return true;
+    }
+    return false;
+};
+
+/** DJ: play a film / episode now. */
+const handleCinemaPlay = async (io, socket, data = {}) => {
+    if (await cinemaDisabled(socket, data.roomId)) return;
+    if (!await requireDj(data.roomId, socket.userId)) return;
+
+    const req = sanitizeCinemaRequest(data);
+    if (req) await startCinema(io, data.roomId, req, socket);
+};
+
+/** Anyone in the room: queue a film / episode (played right away if the DJ queues it into an idle room). */
+const handleCinemaQueue = async (io, socket, data = {}) => {
+    if (await cinemaDisabled(socket, data.roomId)) return;
+    const { roomId } = data;
+    const existing = await getRoom(roomId);
+    if (!existing || !existing.users.includes(socket.userId)) return;
+
+    const req = sanitizeCinemaRequest(data);
+    if (!req) return;
+
+    if (!existing.currentVideo && existing.queue.length === 0 && existing.djId === socket.userId) {
+        await startCinema(io, roomId, req, socket);
+        return;
+    }
+
+    const room = await addCinemaToQueue(roomId, req);
+    if (!room) return;
+    emitRoomState(io, roomId, room);
+    systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued: 🎬 ${req.title}`);
+};
+
+const handleCinemaStop = async (io, socket, { roomId } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+    const room = await stopCinema(roomId);
+    if (!room) return;
+    emitRoomState(io, roomId, room);
+    systemMessage(io, roomId, '🎬 Cinema mode ended');
 };
 
 // --- Chat ---
 
-const handleSendMessage = (io, socket, { roomId, text }) => {
-    if (!text || !text.trim()) return;
-    io.to(roomId).emit('message', {
-        sender: socket.user?.username || 'User',
-        senderId: socket.userId,
-        text: text.trim().slice(0, 500),
-        timestamp: Date.now()
-    });
+// Only members of the room (sockets that joined it) may chat or react there
+const inRoom = (socket, roomId) => typeof roomId === 'string' && (!socket.rooms || socket.rooms.has(roomId));
+
+/** A text, GIF and / or uploaded-image message: { roomId, text?, gif?, gifQuery?, image? }. */
+const handleSendMessage = async (io, socket, { roomId, text, gif, gifQuery, image } = {}) => {
+    if (!inRoom(socket, roomId)) return;
+    const message = await chatService.addMessage(
+        roomId,
+        { userId: socket.userId, username: socket.user?.username },
+        { text, gif, image }
+    );
+    if (!message) return;
+    io.to(roomId).emit('message', message);
+    if (message.gif) gifService.registerShare({ slug: message.gif.slug, q: gifQuery, userId: socket.userId });
+};
+
+/** Toggle the sender's emoji reaction on a message: { roomId, messageId, emoji }. */
+const handleReact = async (io, socket, { roomId, messageId, emoji } = {}) => {
+    if (!inRoom(socket, roomId)) return;
+    const result = await chatService.toggleReaction(roomId, messageId, emoji, socket.userId);
+    if (result) io.to(roomId).emit('message_reactions', result);
 };
 
 module.exports = {
@@ -323,5 +872,28 @@ module.exports = {
     handleAddToQueue,
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
-    handleSendMessage
+    handleMoveInQueue,
+    handleClearQueue,
+    handleUpdateMixSettings,
+    handleSetTransitions,
+    handleSetTrackMeta,
+    handleStartTransition,
+    handleSetTempo,
+    handleSendMessage,
+    handleReact,
+    handleCinemaPlay,
+    handleCinemaQueue,
+    handleCinemaStop,
+    handleLeaveDjSeat,
+    handleStealDj,
+    handleUpdateRoomSettings,
+    handleRegenerateInviteCode,
+    handleListAdd,
+    handleListAddPlaylist,
+    handleListImport,
+    handleListRemove,
+    handleListMove,
+    handleListClear,
+    handleListGet,
+    sanitizeCinemaRequest
 };

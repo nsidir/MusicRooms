@@ -11,6 +11,30 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
+      # Optional audio analysis for DJ mixing; drop this and the service below to run without
+      ANALYSIS_SERVICE_URL: http://analysis:8002
+      # Uploaded images (room backgrounds, chat images)
+      UPLOAD_DIR: /data/uploads
+    volumes:
+      - uploads:/data/uploads
     ports:
       - "3000:3000"
+    depends_on:
+      - analysis
     restart: unless-stopped
+
+  analysis:
+    build:
+      context: ./analysis
+    environment:
+      AUDIO_CACHE_MAX_MB: 2048   # LRU-evicted audio cache, served at /api/audio/:videoId
+      # Optional: a Netscape cookies.txt for YouTube if it starts asking servers to sign in
+      # YTDLP_COOKIES: /cookies/cookies.txt
+    volumes:
+      - analysis_audio:/data/audio
+      # - ./analysis/cookies.txt:/cookies/cookies.txt:ro
+    restart: unless-stopped
+
+volumes:
+  analysis_audio:
+  uploads:

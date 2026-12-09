@@ -1,14 +1,16 @@
 const { db } = require('../db');
 const { rooms, roomMembers } = require('../db/schema');
-const { eq, and } = require('drizzle-orm');
+const { eq, and, desc } = require('drizzle-orm');
 
-const createRoom = async ({ id, name, description = null, style = 'default', isPrivate = false, ownerId = null }) => {
+const createRoom = async ({ id, name, description = null, style = 'default', isPrivate = false, settings = {}, inviteCode = null, ownerId = null }) => {
   const [created] = await db.insert(rooms).values({
     id,
     name,
     description,
     style,
     isPrivate,
+    settings,
+    inviteCode,
     ownerId,
     updatedAt: new Date(),
   }).onConflictDoNothing().returning();
@@ -23,6 +25,17 @@ const findRoomById = async (id) => {
   if (!id) return null;
   const [room] = await db.select().from(rooms).where(eq(rooms.id, id)).limit(1);
   return room || null;
+};
+
+const findRoomByInviteCode = async (code) => {
+  if (!code) return null;
+  const [room] = await db.select().from(rooms).where(eq(rooms.inviteCode, code)).limit(1);
+  return room || null;
+};
+
+const findRoomsByOwner = async (ownerId) => {
+  if (!ownerId) return [];
+  return await db.select().from(rooms).where(eq(rooms.ownerId, ownerId)).orderBy(desc(rooms.createdAt));
 };
 
 const findAllRooms = async () => {
@@ -98,7 +111,9 @@ const findRoomMember = async (roomId, userId) => {
 module.exports = {
   createRoom,
   findRoomById,
+  findRoomByInviteCode,
   findAllRooms,
+  findRoomsByOwner,
   updateRoom,
   deleteRoom,
   addRoomMember,

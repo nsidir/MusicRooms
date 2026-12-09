@@ -25,3 +25,6 @@ services:
       # Cloudflare Pages origin(s), comma-separated, e.g. https://musicrooms.pages.dev
       - key: CORS_ORIGIN
         sync: false
+      # Optional: KLIPY app key for the chat's GIF picker (partner.klipy.com)
+      - key: KLIPY_API_KEY
+        sync: false
