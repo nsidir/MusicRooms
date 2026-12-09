@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,6 +16,7 @@ import { MetaBadges } from '../../components/mix/ui';
 import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
 import { DraggableList } from '../../components/mix/DraggableList';
 import { useEdgeScroll } from '../../components/mix/edgeScroll';
+import { useKeyboardPadding } from '../../hooks/use-keyboard-padding';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
@@ -544,8 +545,8 @@ export default function Room() {
     const { width } = useWindowDimensions();
     const isDesktop = width > 600;
     const Container = isWeb ? View : SafeAreaView;
-    const Wrapper = isWeb ? View : KeyboardAvoidingView;
-    const wrapperProps = isWeb ? { style: { flex: 1 } } : { behavior: 'padding' as const, style: { flex: 1 } };
+    // Mobile: the chat input sits right above the keyboard
+    const keyboardPadding = useKeyboardPadding();
 
     const renderDjRequestBanner = () => djRequest && (
         <View className="bg-surface border border-primary/60 rounded-xl p-3 mb-3 flex-row items-center justify-between">
@@ -1054,7 +1055,7 @@ export default function Room() {
                     </View>
                 </View>
 
-                <Wrapper {...(wrapperProps as any)}>
+                <View style={{ flex: 1, paddingBottom: keyboardPadding }}>
                     {isDesktop ? (
                         <View className="flex-1 flex-row gap-4 h-full">
                             {/* Scrollable player column: queue + track input must stay reachable
@@ -1099,7 +1100,7 @@ export default function Room() {
                             </View>
                         </View>
                     )}
-                </Wrapper>
+                </View>
             </View>
             {cinemaOpen && (
                 <CinemaBrowser
