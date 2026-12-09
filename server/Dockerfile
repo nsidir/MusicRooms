@@ -1,4 +1,6 @@
-FROM node:20-alpine
+# Debian (glibc), not Alpine: WebTorrent's native modules segfault on musl,
+# and webtorrent 3 needs Node 22+
+FROM node:22-slim
 
 ENV NODE_ENV=production
 

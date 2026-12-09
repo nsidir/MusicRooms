@@ -1,0 +1,3 @@
+# Cloudflare Pages: serve the pre-rendered dynamic-route shells for deep links
+/room/*     /room/[id]           200
+/profile/*  /profile/[username]  200

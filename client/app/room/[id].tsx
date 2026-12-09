@@ -3,16 +3,45 @@ import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, Keyb
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useSyncPlayer } from '../../systems/sync/useSyncPlayer';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
-import MusicPlayer from '../../components/MusicPlayer';
+import UserPopup, { PopupTarget } from '../../components/UserPopup';
+import DeckStage from '../../components/DeckStage';
+import PlayerBoundary from '../../components/PlayerBoundary';
+import TransportBar from '../../components/TransportBar';
+import MixPanel from '../../components/mix/MixPanel';
+import TransitionEditor from '../../components/mix/TransitionEditor';
+import TrackMetaEditor from '../../components/mix/TrackMetaEditor';
+import { MetaBadges } from '../../components/mix/ui';
+import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
+import { DraggableList } from '../../components/mix/DraggableList';
+import { useEdgeScroll } from '../../components/mix/edgeScroll';
+import TrackMenu from '../../components/mix/TrackMenu';
+import { PRESET_LABELS } from '../../systems/mix/automation';
+import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
+import { autoTransition, describeMode } from '../../systems/mix/resolve';
 import { socket, initializeSocket } from '../../services/socket';
+import ChatMessageItem from '../../components/chat/ChatMessageItem';
+import ChatComposer from '../../components/chat/ChatComposer';
+import ReactionPicker from '../../components/chat/ReactionPicker';
+import type { ChatImage, ChatMessage, Reactions } from '../../systems/chat/types';
+import { applyReactions, reactionPills } from '../../systems/chat/reactions';
+import type { GifResult } from '../../services/gifs';
 import { API_URL } from '../../services/api';
-
-interface QueueItem {
-    videoId: string;
-    title: string;
-}
+import CinemaStage from '../../components/cinema/CinemaStage';
+import CinemaBrowser, { CinemaPlayRequest } from '../../components/cinema/CinemaBrowser';
+import type { CinemaInfo } from '../../services/cinema';
+import { vars } from 'nativewind';
+import RoomOptionsModal from '../../components/room/RoomOptionsModal';
+import MyListPanel from '../../components/room/MyListPanel';
+import DjSeatsBar from '../../components/room/DjSeatsBar';
+import StealButton, { StealRound } from '../../components/room/StealButton';
+import JoinCodePrompt from '../../components/room/JoinCodePrompt';
+import {
+    RoomSettings, allowsMix, allowsRequest, allowsSteal, allowsTracks, genreLabel, normalizeSettings, paletteById, paletteVars,
+} from '../../systems/room/settings';
+import { imageSource } from '../../services/uploads';
+import { roomCodeKey } from '../../services/rooms';
+import type { ListSong } from '../../services/lists';
 
 interface SearchResult {
     videoId: string;
@@ -31,16 +60,23 @@ interface RoomState {
     users: string[];
     usernames: Record<string, string>;
     queue: QueueItem[];
+    transition?: RoomTransition | null;
+    mixSettings?: MixSettings;
+    /** The server can stream track audio to the audio engine (absent = no). */
+    audioAvailable?: boolean;
+    /** The server has Cinema mode (torrent streaming) enabled, and the room allows films. */
+    cinemaAvailable?: boolean;
+    settings?: RoomSettings;
+    /** Private rooms: the code people join with. */
+    inviteCode?: string | null;
+    /** Personal-lists rooms: the DJs taking turns (djId = whose song plays). */
+    djSeats?: string[];
+    steal?: StealRound | null;
+    stealCooldown?: Record<string, number>;
 }
 
-interface ChatMessage {
-    id: string;
-    sender?: string;
-    senderId?: string;
-    system?: boolean;
-    text: string;
-    timestamp: number;
-}
+/** Most messages kept on screen (the server keeps the last 100 with reactions). */
+const MAX_MESSAGES = 200;
 
 // Cross-platform alert (Alert.alert is a no-op on react-native-web)
 const showAlert = (title: string, message: string) => {
@@ -80,7 +116,7 @@ const extractPlaylistId = (input: string): string | null => {
 };
 
 export default function Room() {
-    const { id, username: usernameParam } = useLocalSearchParams();
+    const { id, username: usernameParam, code: codeParam } = useLocalSearchParams();
     const roomId = id as string;
     const router = useRouter();
 
@@ -95,13 +131,48 @@ export default function Room() {
     });
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [djRequest, setDjRequest] = useState<{ requesterId: string; requesterName: string } | null>(null);
+    const [popupUser, setPopupUser] = useState<PopupTarget | null>(null);
 
     const [videoInput, setVideoInput] = useState('');
-    const [chatInput, setChatInput] = useState('');
+    // Message whose reaction picker is open
+    const [reactingTo, setReactingTo] = useState<ChatMessage | null>(null);
     const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
     const [searching, setSearching] = useState(false);
+    // Mix editors: the queue item whose incoming transition is being edited,
+    // and the track (queue item or current) whose BPM / key is being tagged
+    const [editingTransitionUid, setEditingTransitionUid] = useState<string | null>(null);
+    const [editingMetaUid, setEditingMetaUid] = useState<string | null>(null);
+    const [menuUid, setMenuUid] = useState<string | null>(null);
+    // Cinema mode: the picker, and a torrent the server is resolving for the room
+    const [cinemaOpen, setCinemaOpen] = useState(false);
+    const [cinemaLoading, setCinemaLoading] = useState<{ title: string; poster: string | null } | null>(null);
     const flatListRef = useRef<FlatList>(null);
+    // The desktop player column; on mobile the queue scrolls with the chat list
+    const playerScrollRef = useRef<ScrollView>(null);
+    const playerEdgeScroll = useEdgeScroll(playerScrollRef);
+    const chatEdgeScroll = useEdgeScroll(flatListRef);
+    // While the DJ drags a queue row, the page must not scroll under the finger
+    const [queueDragging, setQueueDragging] = useState(false);
     const msgCounter = useRef(0);
+    // Personal-lists rooms: my own list (the server sends it only to me)
+    const [myList, setMyList] = useState<ListSong[]>([]);
+    // Private room refused us: no code yet, or a wrong one
+    const [joinDenied, setJoinDenied] = useState<'code_required' | 'bad_code' | null>(null);
+    const [optionsOpen, setOptionsOpen] = useState(false);
+    const [isGuest, setIsGuest] = useState(true);
+    // Audio-only rooms: the current track's length, as its player reports it
+    const [playerDuration, setPlayerDuration] = useState<{ videoId: string; duration: number } | null>(null);
+    const onDuration = useCallback((videoId: string, duration: number) => setPlayerDuration(prev =>
+        prev?.videoId === videoId && prev.duration === duration ? prev : { videoId, duration }), []);
+
+    const settings = normalizeSettings(roomState.settings);
+    const palette = paletteById(settings.theme.palette);
+    const background = imageSource(settings.theme.backgroundUrl);
+    const lists = settings.personalLists;
+    const tracksOn = allowsTracks(settings);
+    const seats = roomState.djSeats || [];
+    // Who may steal: anyone without a seat (or who isn't the DJ), during a song
+    const holdsSeat = !!userId && (lists ? seats.includes(userId) : roomState.djId === userId);
 
     const isDJ = !!(userId && roomState.djId === userId);
     const isOwner = !!(userId && roomState.ownerId === userId);
@@ -116,38 +187,81 @@ export default function Room() {
         return () => { document.title = 'MusicRooms'; };
     }, [roomState.name, roomId, roomState.currentVideo?.title]);
 
-    // Sync system: keeps the player aligned with the room
-    const { playerRef, onReady, onChangeState, onPlayerError } = useSyncPlayer(
-        roomState.currentVideo,
-        isDJ,
-        roomId
-    );
+    const mixSettings = roomState.mixSettings || DEFAULT_MIX_SETTINGS;
+    // Never leave the loading banner up forever (the server gives up after 60 s)
+    useEffect(() => {
+        if (!cinemaLoading) return;
+        const id = setTimeout(() => setCinemaLoading(null), 90_000);
+        return () => clearTimeout(id);
+    }, [cinemaLoading]);
+
+    const cinemaVideo = roomState.currentVideo?.kind === 'cinema' && roomState.currentVideo.cinema
+        ? roomState.currentVideo as RoomVideoState & { cinema: CinemaInfo }
+        : null;
 
     // --- Socket lifecycle ---
     useEffect(() => {
         let mounted = true;
 
-        const joinRoom = () => socket.emit('join_room', { roomId });
+        // Private rooms: the code from the invite link, or the one remembered from last time
+        const joinRoom = async () => {
+            const fromLink = typeof codeParam === 'string' ? codeParam : null;
+            if (fromLink) await AsyncStorage.setItem(roomCodeKey(roomId), fromLink).catch(() => {});
+            const code = fromLink || await AsyncStorage.getItem(roomCodeKey(roomId)).catch(() => null);
+            socket.emit('join_room', { roomId, code: code || undefined });
+        };
 
         const onConnect = () => {
             if (!mounted) return;
             setConnected(true);
+            // A torrent load in flight died with the old connection (or server)
+            setCinemaLoading(null);
             joinRoom();
         };
         const onDisconnect = () => mounted && setConnected(false);
 
-        const onAuthSuccess = ({ userId: uid }: { userId: string }) => mounted && setUserId(uid);
+        const onAuthSuccess = ({ userId: uid, isGuest: guest }: { userId: string; isGuest?: boolean }) => {
+            if (!mounted) return;
+            setUserId(uid);
+            setIsGuest(!!guest);
+        };
 
         const onRoomState = (state: RoomState) => {
             if (!mounted) return;
+            setJoinDenied(null);
             setRoomState(prev => ({ ...prev, ...state }));
         };
 
-        const onMessage = (msg: Omit<ChatMessage, 'id'>) => {
+        const onMyList = ({ roomId: rid, items }: { roomId: string; items: ListSong[] }) => {
+            if (mounted && rid === roomId) setMyList(items);
+        };
+
+        const onJoinDenied = ({ roomId: rid, reason }: { roomId: string; reason: 'code_required' | 'bad_code' }) => {
+            if (mounted && rid === roomId) setJoinDenied(reason);
+        };
+
+        const onMessage = (msg: ChatMessage) => {
             if (!mounted) return;
             msgCounter.current += 1;
-            setMessages(prev => [...prev.slice(-199), { ...msg, id: `m${msgCounter.current}` }]);
+            const message = { ...msg, id: msg.id || `local-${msgCounter.current}` };
+            setMessages(prev => (prev.some(m => m.id === message.id) ? prev : [...prev.slice(-(MAX_MESSAGES - 1)), message]));
             setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+        };
+
+        // Recent history on (re)join: stored messages, then anything newer already shown
+        const onChatHistory = ({ roomId: rid, messages: history }: { roomId: string; messages: ChatMessage[] }) => {
+            if (!mounted || rid !== roomId || !Array.isArray(history)) return;
+            setMessages(prev => {
+                const ids = new Set(history.map(m => m.id));
+                const last = history.length ? history[history.length - 1].timestamp : 0;
+                const newer = prev.filter(m => !ids.has(m.id) && m.timestamp > last);
+                return [...history, ...newer].slice(-MAX_MESSAGES);
+            });
+            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 100);
+        };
+
+        const onMessageReactions = ({ messageId, reactions }: { messageId: string; reactions: Reactions }) => {
+            if (mounted) setMessages(prev => applyReactions(prev, messageId, reactions));
         };
 
         const onDjRequest = (req: { requesterId: string; requesterName: string }) => {
@@ -157,6 +271,10 @@ export default function Room() {
         const onDjDenied = () => showAlert('Request Denied', 'The DJ denied your request.');
 
         const onErrorMessage = ({ message }: { message: string }) => showAlert('Error', message);
+
+        const onCinemaLoading = (info: { title: string; poster: string | null } | null) => {
+            if (mounted) setCinemaLoading(info);
+        };
 
         const onRoomClosed = () => {
             showAlert('Room Closed', 'The owner has closed this room.');
@@ -168,15 +286,22 @@ export default function Room() {
         socket.on('auth_success', onAuthSuccess);
         socket.on('room_state', onRoomState);
         socket.on('message', onMessage);
+        socket.on('chat_history', onChatHistory);
+        socket.on('message_reactions', onMessageReactions);
         socket.on('dj_request', onDjRequest);
         socket.on('dj_denied', onDjDenied);
         socket.on('error_message', onErrorMessage);
         socket.on('room_closed', onRoomClosed);
+        socket.on('cinema_loading', onCinemaLoading);
+        socket.on('my_list', onMyList);
+        socket.on('join_denied', onJoinDenied);
 
         // Bootstrap: restore identity + connect + join
         (async () => {
             const storedId = await AsyncStorage.getItem('userId');
             if (mounted && storedId) setUserId(storedId);
+            const storedGuest = await AsyncStorage.getItem('isGuest');
+            if (mounted && storedGuest !== null) setIsGuest(storedGuest === '1');
 
             if (socket.connected) {
                 joinRoom();
@@ -193,12 +318,23 @@ export default function Room() {
             socket.off('auth_success', onAuthSuccess);
             socket.off('room_state', onRoomState);
             socket.off('message', onMessage);
+            socket.off('chat_history', onChatHistory);
+            socket.off('message_reactions', onMessageReactions);
             socket.off('dj_request', onDjRequest);
             socket.off('dj_denied', onDjDenied);
             socket.off('error_message', onErrorMessage);
             socket.off('room_closed', onRoomClosed);
+            socket.off('cinema_loading', onCinemaLoading);
+            socket.off('my_list', onMyList);
+            socket.off('join_denied', onJoinDenied);
         };
     }, [roomId]);
+
+    const submitInviteCode = async (code: string) => {
+        await AsyncStorage.setItem(roomCodeKey(roomId), code).catch(() => {});
+        setJoinDenied(null);
+        socket.emit('join_room', { roomId, code });
+    };
 
     // --- Actions ---
     // Any non-link text in the track input is treated as a YouTube Music search
@@ -225,8 +361,9 @@ export default function Room() {
         setSearching(false);
     };
 
+    // Personal-lists rooms: songs go to my own list
     const handleQueueResult = (result: SearchResult) => {
-        socket.emit('add_to_queue', { roomId, videoId: result.videoId });
+        socket.emit(lists ? 'list_add' : 'add_to_queue', { roomId, videoId: result.videoId });
     };
 
     const handlePlayResult = (result: SearchResult) => {
@@ -253,12 +390,12 @@ export default function Room() {
     const handleAddToQueue = () => {
         const vId = extractVideoId(videoInput);
         if (vId) {
-            socket.emit('add_to_queue', { roomId, videoId: vId });
+            socket.emit(lists ? 'list_add' : 'add_to_queue', { roomId, videoId: vId });
             return setVideoInput('');
         }
         const pId = extractPlaylistId(videoInput);
         if (pId) {
-            socket.emit('add_playlist_to_queue', { roomId, playlistId: pId });
+            socket.emit(lists ? 'list_add_playlist' : 'add_playlist_to_queue', { roomId, playlistId: pId });
             return setVideoInput('');
         }
         handleSearch();
@@ -267,6 +404,78 @@ export default function Room() {
     const handleSkip = () => socket.emit('play_next', { roomId });
 
     const handleRemoveFromQueue = (index: number) => socket.emit('remove_from_queue', { roomId, index });
+    const handleMoveInQueue = (uid: string, toIndex: number) => socket.emit('move_in_queue', { roomId, uid, toIndex });
+    const handleClearQueue = () => {
+        const clear = () => socket.emit('clear_queue', { roomId });
+        if (Platform.OS === 'web') {
+            if (window.confirm('Clear the queue? Every track up next will be removed.')) clear();
+        } else {
+            Alert.alert('Clear queue', 'Every track up next will be removed. Are you sure?', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Clear', style: 'destructive', onPress: clear },
+            ]);
+        }
+    };
+
+    // --- DJ mix ---
+    const handleMixSettings = (patch: Partial<MixSettings>) =>
+        socket.emit('update_mix_settings', { roomId, settings: { ...mixSettings, ...patch } });
+
+    const setTransitions = (transitions: Record<string, TransitionSpec | null>) =>
+        socket.emit('set_transitions', { roomId, transitions });
+
+    // The track that plays before queue item `index` (the current one for index 0)
+    const trackBefore = (index: number): (TrackMeta & { title: string; videoId?: string }) | null => {
+        if (index > 0) return roomState.queue[index - 1];
+        const cur = roomState.currentVideo;
+        return cur ? { title: cur.title || cur.videoId, videoId: cur.videoId, bpm: cur.bpm, key: cur.key, analysis: cur.analysis } : null;
+    };
+
+    // A handoff into queue item `index` can be mixed only between two songs
+    const isMixable = (index: number): boolean => {
+        const item = roomState.queue[index];
+        const before = index > 0 ? roomState.queue[index - 1] : roomState.currentVideo;
+        return !!item && item.kind !== 'cinema' && before?.kind !== 'cinema';
+    };
+
+    // "Auto" for a whole queue: a suggested transition into every track
+    const handleAutoMixQueue = () => {
+        const transitions: Record<string, TransitionSpec> = {};
+        roomState.queue.forEach((item, i) => {
+            if (!isMixable(i)) return;
+            transitions[item.uid] = autoTransition(trackBefore(i) || {}, item);
+        });
+        setTransitions(transitions);
+        if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
+    };
+
+    const handleClearCustom = () => {
+        const transitions: Record<string, null> = {};
+        roomState.queue.forEach(item => { if (item.transition) transitions[item.uid] = null; });
+        setTransitions(transitions);
+    };
+
+    const handleSaveMeta = (meta: { bpm: number | null; key: string | null }) => {
+        if (editingMetaUid) socket.emit('set_track_meta', { roomId, uid: editingMetaUid, ...meta });
+        setEditingMetaUid(null);
+    };
+
+    const customCount = roomState.queue.filter(item => item.transition).length;
+    const editingTransitionIndex = roomState.queue.findIndex(item => item.uid === editingTransitionUid);
+    const editingTransitionItem = editingTransitionIndex >= 0 ? roomState.queue[editingTransitionIndex] : null;
+    const editingMetaTrack: (TrackMeta & { title: string }) | null = (() => {
+        if (!editingMetaUid) return null;
+        const cur = roomState.currentVideo;
+        if (cur?.uid === editingMetaUid) return { title: cur.title || cur.videoId, bpm: cur.bpm, key: cur.key };
+        return roomState.queue.find(item => item.uid === editingMetaUid) || null;
+    })();
+
+    const handleCinemaPlay = (req: CinemaPlayRequest) => {
+        socket.emit('cinema_play', { roomId, ...req });
+        setCinemaOpen(false);
+    };
+
+    const handleCinemaQueue = (req: CinemaPlayRequest) => socket.emit('cinema_queue', { roomId, ...req });
 
     const handleRequestDj = () => {
         socket.emit('request_dj', { roomId });
@@ -284,11 +493,33 @@ export default function Room() {
         setDjRequest(null);
     };
 
-    const handleSendMessage = () => {
-        if (!chatInput.trim()) return;
-        socket.emit('message', { roomId, text: chatInput });
-        setChatInput('');
+    const handleSendMessage = (text: string) => {
+        if (!text.trim()) return;
+        socket.emit('message', { roomId, text });
     };
+
+    const handleSendGif = (gif: GifResult, query: string) => {
+        const { slug, title, url, width, height, preview } = gif;
+        socket.emit('message', { roomId, gif: { slug, title, url, width, height, preview }, gifQuery: query });
+    };
+
+    const handleSendImage = (image: ChatImage) => socket.emit('message', { roomId, image });
+
+    const handleSaveSettings = (name: string, next: RoomSettings) => {
+        socket.emit('update_room_settings', { roomId, name, settings: next });
+        setOptionsOpen(false);
+    };
+
+    // Opens this room with its code (the web client and the API share an origin in production)
+    const inviteLink = (code: string) =>
+        `${Platform.OS === 'web' ? window.location.origin : API_URL}/room/${encodeURIComponent(roomId)}?code=${code}`;
+
+    const handleReact = useCallback((messageId: string, emoji: string) => {
+        socket.emit('react', { roomId, messageId, emoji });
+    }, [roomId]);
+
+    const openReactionPicker = useCallback((message: ChatMessage) => setReactingTo(message), []);
+    const openSenderPopup = useCallback((uid: string, username: string) => setPopupUser({ userId: uid, username }), []);
 
     const handleLeave = () => {
         router.replace('/');
@@ -334,36 +565,122 @@ export default function Room() {
         </View>
     );
 
+    // The handoff into a queued track ("✦ Auto ›"). The DJ taps it to open the editor.
+    const renderTransitionRow = (item: QueueItem, index: number) => {
+        if (!isMixable(index)) return null;
+        const custom = mixSettings.mixEnabled && item.transition ? item.transition : null;
+        const mixing = mixSettings.mode !== 'off' || !!custom;
+        if (!isDJ && !mixing) return null;
+        if (index === 0 && !roomState.currentVideo) return null;
+
+        const label = custom
+            ? PRESET_LABELS[custom.preset]
+            : mixSettings.mode === 'off' ? 'Add transition' : describeMode(mixSettings);
+
+        return (
+            <HandoffPill
+                label={label}
+                custom={!!custom}
+                auto={custom?.preset === 'auto' || (!custom && mixSettings.mode === 'automix')}
+                onPress={isDJ && item.uid ? () => setEditingTransitionUid(item.uid) : undefined}
+            />
+        );
+    };
+
     const renderQueue = () => (
         <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3">
             <View className="flex-row justify-between items-center mb-2">
                 <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
-                {isDJ && (roomState.currentVideo || roomState.queue.length > 0) && (
-                    <TouchableOpacity onPress={handleSkip} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
-                        <Ionicons name="play-skip-forward" size={12} color="#ccc" />
-                        <Text className="text-gray-300 text-xs ml-1 font-bold">
-                            {roomState.currentVideo ? 'Skip' : 'Play next'}
-                        </Text>
-                    </TouchableOpacity>
-                )}
+                <View className="flex-row items-center gap-2">
+                    {isDJ && roomState.queue.some(item => !item.rotation) && (
+                        <TouchableOpacity onPress={handleClearQueue} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
+                            <Ionicons name="trash-outline" size={12} color="#ccc" />
+                            <Text className="text-gray-300 text-xs ml-1 font-bold">Clear</Text>
+                        </TouchableOpacity>
+                    )}
+                    {isDJ && (roomState.currentVideo || roomState.queue.length > 0) && (
+                        <TouchableOpacity onPress={handleSkip} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
+                            <Ionicons name="play-skip-forward" size={12} color="#ccc" />
+                            <Text className="text-gray-300 text-xs ml-1 font-bold">
+                                {roomState.currentVideo ? 'Skip' : 'Play next'}
+                            </Text>
+                        </TouchableOpacity>
+                    )}
+                </View>
             </View>
+            {cinemaVideo && (
+                <CinemaRow
+                    title={cinemaVideo.title || 'Film'}
+                    subtitle="Now showing"
+                    poster={cinemaVideo.cinema.poster}
+                    quality={cinemaVideo.cinema.quality}
+                />
+            )}
+            {roomState.currentVideo && !cinemaVideo && (
+                <TrackRow
+                    videoId={roomState.currentVideo.videoId}
+                    title={roomState.currentVideo.title || roomState.currentVideo.videoId}
+                    subtitle="Now playing"
+                    meta={roomState.currentVideo}
+                    nowPlaying
+                    onMenu={isDJ && roomState.currentVideo.uid ? () => setMenuUid(roomState.currentVideo!.uid!) : undefined}
+                />
+            )}
             {roomState.queue.length === 0 ? (
-                <Text className="text-gray-600 text-xs italic">Queue is empty — paste a link below to add a track.</Text>
+                <Text className="text-gray-600 text-xs italic mt-1">
+                    {!tracksOn
+                        ? 'Queue is empty: open Cinema to pick a film.'
+                        : lists
+                            ? 'Nothing up next: the DJs add songs to their own lists below.'
+                            : 'Queue is empty — search or paste a link below to add a track.'}
+                </Text>
             ) : (
-                roomState.queue.map((item, index) => (
-                    <View key={`${item.videoId}-${index}`} className="flex-row items-center py-1.5 border-b border-gray-800/50">
-                        <Text className="text-gray-500 text-xs w-5">{index + 1}.</Text>
-                        <Text className="text-white text-sm flex-1" numberOfLines={1}>{item.title}</Text>
-                        {isDJ && (
-                            <TouchableOpacity onPress={() => handleRemoveFromQueue(index)} className="p-1">
-                                <Ionicons name="close" size={14} color="#666" />
-                            </TouchableOpacity>
-                        )}
-                    </View>
-                ))
+                <DraggableList
+                    items={roomState.queue}
+                    keyOf={(item, index) => item.uid || `${item.videoId}-${index}`}
+                    // With personal lists the queue is films plus the song on deck: each DJ orders their own list
+                    enabled={isDJ && !lists && roomState.queue.every(item => !!item.uid)}
+                    onMove={(item, _from, to) => handleMoveInQueue(item.uid!, to)}
+                    onDragActive={setQueueDragging}
+                    scroller={isDesktop ? playerEdgeScroll.scroller : chatEdgeScroll.scroller}
+                    renderItem={(item, index, handle) => (
+                        <View>
+                            {renderTransitionRow(item, index)}
+                            {item.kind === 'cinema' ? (
+                                <CinemaRow
+                                    title={item.title}
+                                    subtitle={`#${index + 1} in queue`}
+                                    poster={item.poster}
+                                    quality={item.quality}
+                                    onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                                    dragHandle={handle}
+                                />
+                            ) : (
+                                <TrackRow
+                                    videoId={item.videoId}
+                                    title={item.title}
+                                    subtitle={item.rotation
+                                        ? `From ${item.djId === userId ? 'your' : `${roomState.usernames[item.djId || ''] || 'a DJ'}'s`} list`
+                                        : `#${index + 1} in queue`}
+                                    meta={item}
+                                    onMenu={isDJ && item.uid ? () => setMenuUid(item.uid) : undefined}
+                                    dragHandle={handle}
+                                />
+                            )}
+                        </View>
+                    )}
+                />
             )}
         </View>
     );
+
+    const renderSeatControls = () => {
+        const song = roomState.currentVideo;
+        const stealable = allowsSteal(settings) && !holdsSeat && !!song && song.kind !== 'cinema';
+        return stealable ? (
+            <StealButton roomId={roomId} userId={userId} songUid={song!.uid} steal={roomState.steal} cooldown={roomState.stealCooldown} />
+        ) : null;
+    };
 
     const renderPlayerSection = () => (
         <View className={isDesktop ? "w-full" : "w-full mb-4"}>
@@ -379,7 +696,16 @@ export default function Room() {
                             : <Text>DJ: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
                     </Text>
                 </View>
-                {!isDJ && connected && (
+                {roomState.cinemaAvailable && (
+                    <TouchableOpacity
+                        onPress={() => setCinemaOpen(true)}
+                        className={`flex-row items-center bg-gray-800 px-3 py-1 rounded-full border border-gray-600 ${isDJ ? '' : 'mr-2'}`}
+                    >
+                        <Ionicons name="film-outline" size={12} color="#E11D48" />
+                        <Text className="text-xs text-gray-200 ml-1 font-bold">Cinema</Text>
+                    </TouchableOpacity>
+                )}
+                {!isDJ && connected && !lists && (allowsRequest(settings) || !roomState.djId) && (
                     <TouchableOpacity
                         onPress={handleRequestDj}
                         className="bg-gray-800 px-3 py-1 rounded-full border border-gray-600"
@@ -387,44 +713,122 @@ export default function Room() {
                         <Text className="text-xs text-gray-300">Request DJ</Text>
                     </TouchableOpacity>
                 )}
+                {connected && renderSeatControls()}
             </View>
+
+            {lists && (
+                <DjSeatsBar
+                    roomId={roomId}
+                    userId={userId}
+                    seats={seats}
+                    djCount={settings.djCount}
+                    djId={roomState.djId}
+                    usernames={roomState.usernames}
+                    canRequest={allowsRequest(settings)}
+                />
+            )}
 
             {/* Now playing title */}
             {roomState.currentVideo && (
-                <Text className="text-white font-bold mb-2 px-1" numberOfLines={1}>
-                    <Ionicons name="musical-note" size={14} color="#E11D48" />{' '}
-                    {roomState.currentVideo.title || roomState.currentVideo.videoId}
-                </Text>
+                <View className="flex-row items-center mb-2 px-1">
+                    <Text className="text-white font-bold flex-1" numberOfLines={1}>
+                        <Ionicons name={cinemaVideo ? 'film' : 'musical-note'} size={14} color="#E11D48" />{' '}
+                        {roomState.currentVideo.title || roomState.currentVideo.videoId}
+                    </Text>
+                    {!cinemaVideo && (
+                        <MetaBadges
+                            meta={roomState.currentVideo}
+                            onPress={isDJ && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
+                        />
+                    )}
+                </View>
+            )}
+
+            {cinemaLoading && (
+                <View className="flex-row items-center bg-surface border border-gray-800 rounded-xl p-3 mb-3">
+                    {cinemaLoading.poster ? (
+                        <Image source={{ uri: cinemaLoading.poster }} style={{ width: 32, height: 48, borderRadius: 4 }} />
+                    ) : (
+                        <Ionicons name="film" size={24} color="#E11D48" />
+                    )}
+                    <View className="flex-1 ml-3">
+                        <Text className="text-white text-sm font-bold" numberOfLines={1}>{cinemaLoading.title}</Text>
+                        <Text className="text-gray-400 text-xs">Finding peers and fetching torrent metadata…</Text>
+                    </View>
+                    <ActivityIndicator color="#E11D48" />
+                </View>
             )}
 
             <View className="mb-3">
-                {roomState.currentVideo ? (
-                    <MusicPlayer
-                        videoState={roomState.currentVideo}
-                        isDJ={isDJ}
-                        roomId={roomId}
-                        playerRef={playerRef}
-                        onReady={onReady}
-                        onChangeState={onChangeState}
-                        onPlayerError={onPlayerError}
-                    />
+                {cinemaVideo ? (
+                    <PlayerBoundary>
+                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} />
+                    </PlayerBoundary>
+                ) : roomState.currentVideo ? (
+                    <PlayerBoundary>
+                        <DeckStage
+                            currentVideo={roomState.currentVideo}
+                            transition={roomState.transition || null}
+                            queue={mixableQueue(roomState.queue)}
+                            mixSettings={mixSettings}
+                            isDJ={isDJ}
+                            roomId={roomId}
+                            audioAvailable={roomState.audioAvailable}
+                            hideVideo={settings.hideVideo}
+                            onDuration={onDuration}
+                        />
+                    </PlayerBoundary>
                 ) : (
                     <View className="w-full aspect-video bg-surface rounded-2xl justify-center items-center border border-gray-800">
-                        <Ionicons name="musical-notes" size={48} color="#333" />
-                        <Text className="text-gray-500 mt-2 font-medium">No music playing</Text>
-                        {isDJ ? (
+                        <Ionicons name={tracksOn ? 'musical-notes' : 'film-outline'} size={48} color="#333" />
+                        <Text className="text-gray-500 mt-2 font-medium">{tracksOn ? 'No music playing' : 'No film showing'}</Text>
+                        {!tracksOn ? (
+                            <Text className="text-gray-600 text-xs mt-1">{isDJ ? 'Open Cinema to pick a film' : 'Waiting for the DJ…'}</Text>
+                        ) : lists ? (
+                            <Text className="text-gray-600 text-xs mt-1">Add songs to your list: the DJs play theirs in turn</Text>
+                        ) : isDJ ? (
                             <Text className="text-primary mt-1 text-sm">Paste a YouTube link below to start!</Text>
                         ) : (
                             <Text className="text-gray-600 text-xs mt-1">Waiting for the DJ…</Text>
                         )}
                     </View>
                 )}
+                {roomState.currentVideo && !cinemaVideo && (
+                    <TransportBar
+                        currentVideo={roomState.currentVideo}
+                        isDJ={isDJ}
+                        roomId={roomId}
+                        hideVideo={settings.hideVideo}
+                        playerDuration={playerDuration}
+                    />
+                )}
             </View>
+
+            {!cinemaVideo && allowsMix(settings) && <MixPanel
+                settings={mixSettings}
+                isDJ={isDJ}
+                queueLength={roomState.queue.length}
+                customCount={customCount}
+                onChange={handleMixSettings}
+                onAutoMixQueue={handleAutoMixQueue}
+                onClearCustom={handleClearCustom}
+            />}
 
             {renderQueue()}
 
+            {lists && (
+                <MyListPanel
+                    roomId={roomId}
+                    items={myList}
+                    canSave={!isGuest}
+                    onDragActive={setQueueDragging}
+                    scroller={isDesktop ? playerEdgeScroll.scroller : chatEdgeScroll.scroller}
+                    onError={(message) => showAlert('Lists', message)}
+                />
+            )}
+
             {/* Track input: search by name or paste a link; DJ can play instantly, everyone can queue */}
-            <View className="mb-4">
+            {tracksOn && <View className="mb-4">
                 <View className="flex-row">
                     <TextInput
                         className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
@@ -447,7 +851,7 @@ export default function Room() {
                         className={`bg-gray-700 px-4 justify-center rounded-r-xl ${isDJ ? '' : 'bg-primary'}`}
                         onPress={handleAddToQueue}
                     >
-                        <Text className="text-white font-bold">Queue</Text>
+                        <Text className="text-white font-bold">{lists ? 'Add' : 'Queue'}</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -509,63 +913,129 @@ export default function Room() {
                         )}
                     </View>
                 )}
-            </View>
+            </View>}
         </View>
     );
 
-    const renderChatMessage = ({ item }: { item: ChatMessage }) => {
-        if (item.system) {
-            return (
-                <View className="my-1 items-center">
-                    <Text className="text-gray-500 text-xs italic">{item.text}</Text>
-                </View>
-            );
-        }
-        const isMine = !!(userId && item.senderId === userId);
-        return (
-            <View className={`mb-2 p-2 rounded-lg max-w-[80%] ${isMine ? 'self-end bg-primary/20' : 'self-start bg-dark'}`}>
-                {!isMine && <Text className="text-primary text-xs font-bold mb-1">{item.sender}</Text>}
-                <Text className="text-white">{item.text}</Text>
-            </View>
-        );
-    };
+    const renderChatMessage = ({ item }: { item: ChatMessage }) => (
+        <ChatMessageItem
+            message={item}
+            userId={userId}
+            onReact={handleReact}
+            onOpenPicker={openReactionPicker}
+            onSenderPress={openSenderPopup}
+        />
+    );
 
     const renderChatInput = () => (
-        <View className="flex-row p-2 bg-dark/30 border-t border-gray-700">
-            <TextInput
-                className={`flex-1 bg-dark text-white p-2 rounded-xl border border-gray-700 mr-2 ${isWeb ? 'outline-none' : ''}`}
-                placeholder="Say something..."
-                placeholderTextColor="#666"
-                value={chatInput}
-                onChangeText={setChatInput}
-                onSubmitEditing={handleSendMessage}
-                blurOnSubmit={false}
-            />
-            <TouchableOpacity
-                className="bg-gray-700 w-10 h-10 rounded-full items-center justify-center"
-                onPress={handleSendMessage}
-            >
-                <Ionicons name="send" size={18} color="white" />
-            </TouchableOpacity>
-        </View>
+        <ChatComposer
+            onSendText={handleSendMessage}
+            onSendGif={handleSendGif}
+            onSendImage={handleSendImage}
+            onError={(message) => showAlert('Image', message)}
+        />
     );
 
     return (
-        <Container className="flex-1 bg-dark">
+        // The room's palette: Tailwind's primary / dark / surface read these variables
+        <View style={[{ flex: 1, backgroundColor: palette.dark }, vars(paletteVars(palette))]}>
+        {background && (
+            <Image
+                source={{ uri: background }}
+                style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.3 }}
+                resizeMode="cover"
+                accessibilityIgnoresInvertColors
+            />
+        )}
+        <Container className="flex-1">
+            {editingTransitionItem && (
+                <TransitionEditor
+                    key={editingTransitionItem.uid}
+                    visible
+                    from={trackBefore(editingTransitionIndex) || { title: 'Current track' }}
+                    to={editingTransitionItem}
+                    defaultLabel={describeMode(mixSettings)}
+                    audioAvailable={!!roomState.audioAvailable}
+                    onSave={(spec) => {
+                        setTransitions({ [editingTransitionItem.uid]: spec });
+                        if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
+                        setEditingTransitionUid(null);
+                    }}
+                    onRemove={() => {
+                        setTransitions({ [editingTransitionItem.uid]: null });
+                        setEditingTransitionUid(null);
+                    }}
+                    onClose={() => setEditingTransitionUid(null)}
+                />
+            )}
+            {menuUid && (() => {
+                const index = roomState.queue.findIndex(item => item.uid === menuUid);
+                const track = index >= 0 ? roomState.queue[index] : roomState.currentVideo;
+                if (!track) return null;
+                const last = roomState.queue.length - 1;
+                const moveActions = index >= 0 ? [
+                    ...(index > 0 ? [{ label: 'Move to top', icon: 'arrow-up-outline' as const, onPress: () => handleMoveInQueue(menuUid, 0) }] : []),
+                    ...(index < last ? [{ label: 'Move to bottom', icon: 'arrow-down-outline' as const, onPress: () => handleMoveInQueue(menuUid, last) }] : []),
+                ] : [];
+                return (
+                    <TrackMenu
+                        title={track.title || track.videoId}
+                        onClose={() => setMenuUid(null)}
+                        actions={index >= 0 && roomState.queue[index].kind === 'cinema' ? [
+                            ...moveActions,
+                            { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
+                        ] : [
+                            { label: 'BPM & key', icon: 'speedometer-outline', onPress: () => setEditingMetaUid(menuUid) },
+                            ...(index >= 0 ? [
+                                { label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) },
+                                ...moveActions,
+                                { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
+                            ] : [])
+                        ]}
+                    />
+                );
+            })()}
+            {editingMetaTrack && editingMetaUid && (
+                <TrackMetaEditor
+                    key={editingMetaUid}
+                    visible
+                    title={editingMetaTrack.title}
+                    meta={editingMetaTrack}
+                    onSave={handleSaveMeta}
+                    onClose={() => setEditingMetaUid(null)}
+                />
+            )}
             <View className="flex-1 p-4" style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
 
                 {/* Header */}
                 <View className="flex-row justify-between items-center mb-4">
                     <View className="flex-1 mr-2">
-                        <Text className="text-white text-xl font-bold" numberOfLines={1}>{roomState.name || roomId}</Text>
+                        <Text className="text-white text-xl font-bold" numberOfLines={1}>
+                            {settings.visibility === 'private' && <Ionicons name="lock-closed" size={16} color="#9CA3AF" />}
+                            {settings.visibility === 'private' ? ' ' : ''}{roomState.name || roomId}
+                        </Text>
                         <View className="flex-row items-center">
                             <View className={`w-2 h-2 rounded-full mr-2 ${connected ? 'bg-green-500' : 'bg-red-500'}`} />
                             <Text className="text-gray-400 text-xs">
                                 {connected ? `${roomState.users.length} listening` : 'Reconnecting…'}
                             </Text>
+                            {settings.genre !== 'any' && settings.content !== 'movies' && (
+                                <View className="bg-primary/20 rounded-full px-2 ml-2">
+                                    <Text className="text-primary text-[10px] font-bold">{genreLabel(settings.genre)}</Text>
+                                </View>
+                            )}
                         </View>
                     </View>
                     <View className="flex-row gap-2">
+                        {isOwner && (
+                            <TouchableOpacity
+                                className="bg-surface px-3 py-2 rounded-full border border-gray-700"
+                                onPress={() => setOptionsOpen(true)}
+                                accessibilityLabel="Room options"
+                            >
+                                <Ionicons name="settings-outline" size={14} color="white" />
+                            </TouchableOpacity>
+                        )}
                         {isOwner && (
                             <TouchableOpacity
                                 className="bg-rose-600 px-4 py-2 rounded-full border border-rose-400"
@@ -589,7 +1059,10 @@ export default function Room() {
                             {/* Scrollable player column: queue + track input must stay reachable
                                 even when the video pushes them past the viewport */}
                             <ScrollView
+                                ref={playerScrollRef}
+                                {...playerEdgeScroll.listeners}
                                 className="flex-[2]"
+                                scrollEnabled={!queueDragging}
                                 showsVerticalScrollIndicator={false}
                                 contentContainerStyle={{ maxWidth: 880, width: '100%', paddingBottom: 16 }}
                             >
@@ -615,7 +1088,9 @@ export default function Room() {
                                     ref={flatListRef}
                                     data={messages}
                                     keyExtractor={item => item.id}
+                                    {...chatEdgeScroll.listeners}
                                     className="flex-1 p-2"
+                                    scrollEnabled={!queueDragging}
                                     ListHeaderComponent={<View className="mb-4">{renderPlayerSection()}</View>}
                                     renderItem={renderChatMessage}
                                 />
@@ -625,6 +1100,47 @@ export default function Room() {
                     )}
                 </Wrapper>
             </View>
+            {cinemaOpen && (
+                <CinemaBrowser
+                    visible
+                    isDJ={isDJ}
+                    onClose={() => setCinemaOpen(false)}
+                    onPlay={handleCinemaPlay}
+                    onQueue={handleCinemaQueue}
+                />
+            )}
+            <UserPopup target={popupUser} onClose={() => setPopupUser(null)} />
+            <ReactionPicker
+                visible={!!reactingTo}
+                mine={reactionPills(messages.find(m => m.id === reactingTo?.id)?.reactions, userId).filter(p => p.mine).map(p => p.emoji)}
+                onPick={(emoji) => reactingTo && handleReact(reactingTo.id, emoji)}
+                onClose={() => setReactingTo(null)}
+            />
+            {optionsOpen && isOwner && (
+                <RoomOptionsModal
+                    visible
+                    title="Room options"
+                    submitLabel="Save"
+                    initialName={roomState.name || roomId}
+                    initialSettings={settings}
+                    invite={roomState.inviteCode ? {
+                        code: roomState.inviteCode,
+                        link: inviteLink(roomState.inviteCode),
+                        onRegenerate: () => socket.emit('regenerate_invite_code', { roomId }),
+                    } : null}
+                    onSubmit={handleSaveSettings}
+                    onClose={() => setOptionsOpen(false)}
+                />
+            )}
+            {joinDenied && (
+                <JoinCodePrompt
+                    visible
+                    wrongCode={joinDenied === 'bad_code'}
+                    onSubmit={submitInviteCode}
+                    onLeave={handleLeave}
+                />
+            )}
         </Container>
+        </View>
     );
 }

@@ -18,9 +18,15 @@ services:
       - db_data:/var/lib/postgresql/data
     restart: unless-stopped
 
-  search:
+  # Optional: audio analysis for DJ mixing (BPM, key, silence, waveforms).
+  # Remove it (and ANALYSIS_SERVICE_URL below) to run without.
+  analysis:
     build:
-      context: ./search
+      context: ./analysis
+    environment:
+      AUDIO_CACHE_MAX_MB: 2048   # LRU-evicted audio cache, served at /api/audio/:videoId
+    volumes:
+      - analysis_audio:/data/audio
     restart: unless-stopped
 
   server:
@@ -39,9 +45,21 @@ services:
 
       REDIS_URL: redis://redis:6379
 
-      SEARCH_SERVICE_URL: http://search:8001
-
       DATABASE_URL: postgresql://postgres:password@db:5432/musicrooms-db
+
+      ANALYSIS_SERVICE_URL: http://analysis:8002
+
+      # GIF picker in the chat (KLIPY). Put KLIPY_API_KEY in ./.env; unset = no GIFs
+      KLIPY_API_KEY: ${KLIPY_API_KEY:-}
+
+      # Cinema mode (torrent streaming via Stremio addons). Opt-in: put
+      # CINEMA_ENABLED=true in ./.env. TMDB_API_KEY is optional (better search).
+      CINEMA_ENABLED: ${CINEMA_ENABLED:-false}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      CINEMA_CACHE_DIR: /data/cinema
+
+      # Uploaded images (room backgrounds, chat images)
+      UPLOAD_DIR: /data/uploads
 
     volumes:
       # Mount source code for live development
@@ -50,13 +68,20 @@ services:
       # Keep node_modules inside Docker
       - server_node_modules:/usr/src/app/node_modules
 
-    # Automatically install dependencies if the volume is empty
-    command: sh -c "if [ ! -d node_modules/drizzle-orm ]; then npm install; fi && npm start"
+      # Cinema mode torrent data (pieces are deleted when a torrent goes idle)
+      - cinema_cache:/data/cinema
+
+      # Uploaded images
+      - uploads:/data/uploads
+
+    # Sync the node_modules volume with package.json on every start, so newly
+    # added dependencies get installed (a no-op when already up to date)
+    command: sh -c "npm install --no-audit --no-fund && npm start"
 
     depends_on:
       - redis
-      - search
       - db
+      - analysis
     restart: unless-stopped
 
   web:
@@ -68,7 +93,38 @@ services:
       - server
     restart: unless-stopped
 
+  # Announces the web client on the LAN as http://musicrooms.local:4021 (mDNS).
+  # YouTube won't play embeds on a page opened by a bare IP (error 150), so
+  # phones / other laptops must use a hostname. Needs UDP 5353 open in the host
+  # firewall; the open URL is printed in `docker compose logs mdns`.
+  mdns:
+    build:
+      context: ./mdns
+    network_mode: host
+    environment:
+      MDNS_HOSTNAME: musicrooms
+      WEB_PORT: 4021
+      # LAN_IP: 192.168.1.50   # pin it if the auto-detected interface is wrong
+    restart: unless-stopped
+
+  # Optional: public HTTPS access through a Cloudflare Tunnel (no port
+  # forwarding, works with a dynamic IP / CGNAT). Opt-in via the "tunnel"
+  # profile: `make tunnel`. Put CLOUDFLARE_TUNNEL_TOKEN in ./.env, and in the
+  # tunnel's public hostname set the service to http://web:80.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.0
+    profiles: [tunnel]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - web
+    restart: unless-stopped
+
 volumes:
   redis_data:
   db_data:
   server_node_modules:
+  analysis_audio:
+  cinema_cache:
+  uploads:
