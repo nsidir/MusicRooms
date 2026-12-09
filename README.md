@@ -207,6 +207,8 @@ npm run ios        # iOS simulator/device
 
 > **Connecting from a phone:** on web the client auto-derives the server address from the page URL. For native builds, set `NATIVE_SERVER_IP` in `client/services/socket.ts` to your machine's LAN IP.
 
+**Android releases.** Every push to `main` builds an APK with the EAS `preview` profile (pointed at the public server) and publishes it as a GitHub release named `android-<run number>` ([`.github/workflows/android-release.yml`](.github/workflows/android-release.yml)). The build runs on GitHub's runner with `eas build --local`, so it uses no EAS build quota. It needs an Expo access token in the `EXPO_TOKEN` repository secret and the app's Android keystore stored on EAS (`cd client && npx eas credentials -p android` once). It can also be started by hand from the Actions tab.
+
 ### Try it
 
 Open two browser tabs → create a room in one, join it from the other → search for a song (or paste any YouTube link) → pause, seek, and skip as the DJ and watch the other tab follow.
