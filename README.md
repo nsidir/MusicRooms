@@ -280,6 +280,7 @@ MusicRooms/
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
 | `remove_from_queue` | `{ roomId, index }` | DJ | Curate the queue |
 | `move_in_queue` | `{ roomId, uid, toIndex }` | DJ | Move a queued item (clamped to the queue) |
+| `clear_queue` | `{ roomId }` | DJ | Remove every queued item (not the song on deck from a DJ's list) |
 | `update_mix_settings` | `{ roomId, settings: { mode, crossfadeSeconds, mixEnabled } }` | DJ | Room-wide transition mode |
 | `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
 | `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |

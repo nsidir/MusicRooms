@@ -25,6 +25,22 @@ test('moveInQueue moves an item by uid and clamps the target', async () => {
     assert.equal(await rs.moveInQueue('move-room', before[0], '1'), null);
 });
 
+test('clearQueue empties the queue but keeps the song on deck from a DJ list', async () => {
+    await rs.createRoom('clear-room', 'dj', 'Room', 'default');
+    for (let i = 0; i < 3; i++) await rs.addToQueue('clear-room', videoId());
+    let room = await rs.clearQueue('clear-room');
+    assert.deepEqual(room.queue, []);
+    assert.equal(await rs.clearQueue('clear-room'), null, 'nothing to clear');
+
+    await rs.addToQueue('clear-room', videoId());
+    room = await rs.getRoom('clear-room');
+    room.queue.unshift({ uid: 'deck', videoId: videoId(), title: 'On deck', rotation: true });
+    await rs.saveRoom('clear-room', room);
+    room = await rs.clearQueue('clear-room');
+    assert.deepEqual(room.queue.map(i => i.uid), ['deck']);
+    assert.equal(await rs.clearQueue('missing-room'), null);
+});
+
 // --- Subtitles ---
 
 test('pickSubtitles matches the video, skips other episodes, ranks by name', () => {

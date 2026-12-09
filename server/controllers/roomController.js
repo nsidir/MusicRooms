@@ -14,6 +14,7 @@ const {
     addPlaylistToQueue,
     removeFromQueue,
     moveInQueue,
+    clearQueue,
     playNext,
     updateMixSettings,
     setTransitions,
@@ -560,6 +561,17 @@ const handleMoveInQueue = async (io, socket, { roomId, uid, toIndex } = {}) => {
     }
 };
 
+const handleClearQueue = async (io, socket, { roomId } = {}) => {
+    if (!await requireDj(roomId, socket.userId)) return;
+
+    const room = await clearQueue(roomId);
+    if (room) {
+        emitRoomState(io, roomId, room);
+        systemMessage(io, roomId, `${socket.user?.username || 'The DJ'} cleared the queue`);
+        analyzeUpcoming(io, roomId);
+    }
+};
+
 // --- DJ mix (DJ only) ---
 
 // DJ mix applies to songs only: YouTube-video and film rooms have none
@@ -861,6 +873,7 @@ module.exports = {
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
     handleMoveInQueue,
+    handleClearQueue,
     handleUpdateMixSettings,
     handleSetTransitions,
     handleSetTrackMeta,

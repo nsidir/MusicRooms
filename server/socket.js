@@ -19,6 +19,7 @@ const {
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
     handleMoveInQueue,
+    handleClearQueue,
     handleUpdateMixSettings,
     handleSetTransitions,
     handleSetTrackMeta,
@@ -168,6 +169,7 @@ const setupSocket = (io) => {
         socket.on('add_playlist_to_queue', (data) => handleAddPlaylistToQueue(io, socket, data));
         socket.on('remove_from_queue', (data) => handleRemoveFromQueue(io, socket, data));
         socket.on('move_in_queue', (data) => handleMoveInQueue(io, socket, data));
+        socket.on('clear_queue', (data) => handleClearQueue(io, socket, data));
 
         // --- DJ mix (validated server-side: DJ only) ---
         socket.on('update_mix_settings', (data) => handleUpdateMixSettings(io, socket, data));

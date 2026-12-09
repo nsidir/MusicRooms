@@ -665,6 +665,18 @@ const moveInQueueUnlocked = async (roomId, uid, toIndex) => {
     return room;
 };
 
+/** Remove every queued item except the song on deck from a DJ's own list; null when nothing changes. */
+const clearQueueUnlocked = async (roomId) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+    const kept = room.queue.filter(item => item.rotation);
+    if (kept.length === room.queue.length) return null;
+
+    room.queue = kept;
+    await saveRoom(roomId, room);
+    return room;
+};
+
 const playNextUnlocked = async (roomId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
@@ -1130,6 +1142,7 @@ const resumeVideo = locked(resumeVideoUnlocked);
 const seekVideo = locked(seekVideoUnlocked);
 const removeFromQueue = locked(removeFromQueueUnlocked);
 const moveInQueue = locked(moveInQueueUnlocked);
+const clearQueue = locked(clearQueueUnlocked);
 const playNext = locked(playNextUnlocked);
 const updateMixSettings = locked(updateMixSettingsUnlocked);
 const setTransitions = locked(setTransitionsUnlocked);
@@ -1198,6 +1211,7 @@ module.exports = {
     addPlaylistToQueue,
     removeFromQueue,
     moveInQueue,
+    clearQueue,
     playNext,
     updateMixSettings,
     setTransitions,

@@ -405,6 +405,17 @@ export default function Room() {
 
     const handleRemoveFromQueue = (index: number) => socket.emit('remove_from_queue', { roomId, index });
     const handleMoveInQueue = (uid: string, toIndex: number) => socket.emit('move_in_queue', { roomId, uid, toIndex });
+    const handleClearQueue = () => {
+        const clear = () => socket.emit('clear_queue', { roomId });
+        if (Platform.OS === 'web') {
+            if (window.confirm('Clear the queue? Every track up next will be removed.')) clear();
+        } else {
+            Alert.alert('Clear queue', 'Every track up next will be removed. Are you sure?', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Clear', style: 'destructive', onPress: clear },
+            ]);
+        }
+    };
 
     // --- DJ mix ---
     const handleMixSettings = (patch: Partial<MixSettings>) =>
@@ -580,14 +591,22 @@ export default function Room() {
         <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3">
             <View className="flex-row justify-between items-center mb-2">
                 <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
-                {isDJ && (roomState.currentVideo || roomState.queue.length > 0) && (
-                    <TouchableOpacity onPress={handleSkip} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
-                        <Ionicons name="play-skip-forward" size={12} color="#ccc" />
-                        <Text className="text-gray-300 text-xs ml-1 font-bold">
-                            {roomState.currentVideo ? 'Skip' : 'Play next'}
-                        </Text>
-                    </TouchableOpacity>
-                )}
+                <View className="flex-row items-center gap-2">
+                    {isDJ && roomState.queue.some(item => !item.rotation) && (
+                        <TouchableOpacity onPress={handleClearQueue} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
+                            <Ionicons name="trash-outline" size={12} color="#ccc" />
+                            <Text className="text-gray-300 text-xs ml-1 font-bold">Clear</Text>
+                        </TouchableOpacity>
+                    )}
+                    {isDJ && (roomState.currentVideo || roomState.queue.length > 0) && (
+                        <TouchableOpacity onPress={handleSkip} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
+                            <Ionicons name="play-skip-forward" size={12} color="#ccc" />
+                            <Text className="text-gray-300 text-xs ml-1 font-bold">
+                                {roomState.currentVideo ? 'Skip' : 'Play next'}
+                            </Text>
+                        </TouchableOpacity>
+                    )}
+                </View>
             </View>
             {cinemaVideo && (
                 <CinemaRow
