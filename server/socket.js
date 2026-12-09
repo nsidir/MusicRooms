@@ -19,6 +19,7 @@ const {
     handleAddPlaylistToQueue,
     handleRemoveFromQueue,
     handleMoveInQueue,
+    handleClearQueue,
     handleUpdateMixSettings,
     handleSetTransitions,
     handleSetTrackMeta,
@@ -28,7 +29,18 @@ const {
     handleReact,
     handleCinemaPlay,
     handleCinemaQueue,
-    handleCinemaStop
+    handleCinemaStop,
+    handleLeaveDjSeat,
+    handleStealDj,
+    handleUpdateRoomSettings,
+    handleRegenerateInviteCode,
+    handleListAdd,
+    handleListAddPlaylist,
+    handleListImport,
+    handleListRemove,
+    handleListMove,
+    handleListClear,
+    handleListGet
 } = require('./controllers/roomController');
 
 const { createGuest, getUser, updateUserSocket } = require('./services/userService');
@@ -97,7 +109,8 @@ const setupSocket = (io) => {
         socket.emit('auth_success', {
             userId: user.userId,
             token: user.token,
-            username: user.username
+            username: user.username,
+            isGuest: !!user.isGuest
         });
 
         // 6. Join Personal User Room (for directed messaging to userId)
@@ -126,6 +139,21 @@ const setupSocket = (io) => {
         socket.on('request_dj', (data) => handleRequestDj(io, socket, data));
         socket.on('approve_dj', (data) => handleApproveDj(io, socket, data));
         socket.on('deny_dj', (data) => handleDenyDj(io, socket, data));
+        socket.on('leave_dj_seat', (data) => handleLeaveDjSeat(io, socket, data));
+        socket.on('steal_dj', (data) => handleStealDj(io, socket, data));
+
+        // --- Room options (owner only, validated server-side) ---
+        socket.on('update_room_settings', (data) => handleUpdateRoomSettings(io, socket, data));
+        socket.on('regenerate_invite_code', (data) => handleRegenerateInviteCode(io, socket, data));
+
+        // --- Personal lists (each user's own; only they receive it, as 'my_list') ---
+        socket.on('list_add', (data) => handleListAdd(io, socket, data));
+        socket.on('list_add_playlist', (data) => handleListAddPlaylist(io, socket, data));
+        socket.on('list_import', (data) => handleListImport(io, socket, data));
+        socket.on('list_remove', (data) => handleListRemove(io, socket, data));
+        socket.on('list_move', (data) => handleListMove(io, socket, data));
+        socket.on('list_clear', (data) => handleListClear(io, socket, data));
+        socket.on('list_get', (data) => handleListGet(io, socket, data));
 
         // --- Playback (validated server-side: DJ only) ---
         socket.on('play_video', (data) => handlePlayVideo(io, socket, data));
@@ -141,6 +169,7 @@ const setupSocket = (io) => {
         socket.on('add_playlist_to_queue', (data) => handleAddPlaylistToQueue(io, socket, data));
         socket.on('remove_from_queue', (data) => handleRemoveFromQueue(io, socket, data));
         socket.on('move_in_queue', (data) => handleMoveInQueue(io, socket, data));
+        socket.on('clear_queue', (data) => handleClearQueue(io, socket, data));
 
         // --- DJ mix (validated server-side: DJ only) ---
         socket.on('update_mix_settings', (data) => handleUpdateMixSettings(io, socket, data));

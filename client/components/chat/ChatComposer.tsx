@@ -1,13 +1,18 @@
-import React, { useRef, useState } from 'react';
-import { Keyboard, Platform, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Keyboard, Platform, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import EmojiPicker from './EmojiPicker';
 import GifPicker from './GifPicker';
 import type { GifResult } from '../../services/gifs';
+import type { ChatImage } from '../../systems/chat/types';
+import { imageFromBlob, pickImage, PickedImage, uploadImage } from '../../services/uploads';
+import { clipboardImage } from '../../systems/chat/paste';
 
 interface Props {
     onSendText: (text: string) => void;
     onSendGif: (gif: GifResult, query: string) => void;
+    onSendImage: (image: ChatImage) => void;
+    onError: (message: string) => void;
 }
 
 type Panel = 'emoji' | 'gif' | null;
@@ -17,9 +22,10 @@ type Panel = 'emoji' | 'gif' | null;
  * open as panels above the input. Emoji are inserted at the cursor; picking a
  * GIF sends it straight away.
  */
-export default function ChatComposer({ onSendText, onSendGif }: Props) {
+export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError }: Props) {
     const [text, setText] = useState('');
     const [panel, setPanel] = useState<Panel>(null);
+    const [uploading, setUploading] = useState(false);
     const selection = useRef({ start: 0, end: 0 });
     const input = useRef<TextInput>(null);
     const isWeb = Platform.OS === 'web';
@@ -43,6 +49,37 @@ export default function ChatComposer({ onSendText, onSendGif }: Props) {
         selection.current = { start: caret, end: caret };
     };
 
+    // Upload an image and send it straight away (like a GIF); null = nothing picked
+    const sendImage = async (get: () => Promise<PickedImage | null>) => {
+        setPanel(null);
+        try {
+            const picked = await get();
+            if (!picked) return;
+            setUploading(true);
+            const url = await uploadImage(picked);
+            onSendImage({ url, width: picked.width, height: picked.height });
+        } catch (e: any) {
+            onError(e?.message || 'Could not send that image');
+        } finally {
+            setUploading(false);
+        }
+    };
+
+    // Web: an image pasted into the input is sent like a picked one
+    // (re-attached each render, so it always sends with the latest props)
+    useEffect(() => {
+        const node = input.current as unknown as HTMLElement | null;
+        if (!isWeb || !node?.addEventListener) return;
+        const onPaste = (e: ClipboardEvent) => {
+            const blob = clipboardImage(e.clipboardData);
+            if (!blob) return;
+            e.preventDefault();
+            sendImage(() => imageFromBlob(blob));
+        };
+        node.addEventListener('paste', onPaste);
+        return () => node.removeEventListener('paste', onPaste);
+    });
+
     const toggle = (p: Exclude<Panel, null>) => {
         // On mobile the keyboard would cover the panel
         if (!isWeb) Keyboard.dismiss();
@@ -51,7 +88,7 @@ export default function ChatComposer({ onSendText, onSendGif }: Props) {
 
     const iconButton = (name: any, label: string, active: boolean, onPress: () => void) => (
         <TouchableOpacity onPress={onPress} accessibilityLabel={label}
-            className={`w-9 h-9 rounded-full items-center justify-center ml-1 ${active ? 'bg-primary/30' : ''}`}>
+            className={`w-9 h-9 shrink-0 rounded-full items-center justify-center ml-1 ${active ? 'bg-primary/30' : ''}`}>
             <Ionicons name={name} size={22} color={active ? '#FFFFFF' : '#B5BAC1'} />
         </TouchableOpacity>
     );
@@ -70,6 +107,8 @@ export default function ChatComposer({ onSendText, onSendGif }: Props) {
                     <TextInput
                         ref={input}
                         className={`flex-1 text-white p-2 ${isWeb ? 'outline-none' : ''}`}
+                        // A web <input> has an intrinsic width it won't shrink below without this
+                        style={{ minWidth: 0 }}
                         placeholder="Say something..."
                         placeholderTextColor="#666"
                         value={text}
@@ -80,11 +119,14 @@ export default function ChatComposer({ onSendText, onSendGif }: Props) {
                         onFocus={() => { if (!isWeb) setPanel(null); }}
                         blurOnSubmit={false}
                     />
+                    {uploading
+                        ? <ActivityIndicator size="small" color="#B5BAC1" style={{ width: 36, marginLeft: 4, flexShrink: 0 }} />
+                        : iconButton('image-outline', 'Send an image', false, () => sendImage(pickImage))}
                     {iconButton('images-outline', 'GIFs', panel === 'gif', () => toggle('gif'))}
                     {iconButton('happy-outline', 'Emoji', panel === 'emoji', () => toggle('emoji'))}
                 </View>
                 <TouchableOpacity
-                    className="bg-gray-700 w-10 h-10 rounded-full items-center justify-center ml-2"
+                    className="bg-gray-700 w-10 h-10 shrink-0 rounded-full items-center justify-center ml-2"
                     onPress={send}
                     accessibilityLabel="Send"
                 >

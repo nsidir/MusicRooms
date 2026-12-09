@@ -1,4 +1,4 @@
-.PHONY: up down restart build logs ps db-push tunnel
+.PHONY: up down restart build logs ps db-push db-studio tunnel
 
 # Build and start the whole local stack (Redis, Postgres, server, web) in the background
 up:
@@ -27,3 +27,9 @@ ps:
 # Run after the first `make up`, and again whenever the schema changes.
 db-push:
 	docker compose exec server npm run db:push
+
+# Browse the local database's tables and rows in Drizzle Studio (https://local.drizzle.studio).
+# Runs on the host against the db container's published port; needs `make up` first.
+# DATABASE_URL is set here so a server/.env pointing at another database is never used.
+db-studio:
+	cd server && DATABASE_URL=postgresql://postgres:password@localhost:5432/musicrooms-db npx drizzle-kit studio

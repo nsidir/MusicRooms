@@ -4,6 +4,10 @@ export interface User {
     isGuest: boolean;
     avatarUrl: string | null;
     bio: string | null;
+    /** Profile header image: an upload (/api/uploads/…) or https URL. */
+    bannerUrl: string | null;
+    /** Profile colours: a room palette id (systems/room/settings PALETTES). */
+    palette: string;
     createdAt: number; // epoch ms
 }
 
@@ -15,9 +19,12 @@ export interface GetAllUsersResponse {
     users: User[];
 }
 
+/** null or '' clears bio and images. */
 export interface UpdateProfileRequest {
-    bio?: string;
-    avatarUrl?: string;
+    bio?: string | null;
+    avatarUrl?: string | null;
+    bannerUrl?: string | null;
+    palette?: string;
 }
 
 export interface UpdateProfileResponse {

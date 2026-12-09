@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dropIndex, makeRoomOffset, moveItem, RowLayout } from '../systems/mix/reorder';
+import { dropIndex, edgeScrollSpeed, makeRoomOffset, moveItem, RowLayout, stackRows } from '../systems/mix/reorder';
 
 // Four rows; the second is taller (a transition pill above it)
 const rows: RowLayout[] = [
@@ -54,4 +54,26 @@ test('moveItem: moves without mutating', () => {
     assert.deepEqual(moveItem(items, 0, 2), ['b', 'c', 'a', 'd']);
     assert.deepEqual(moveItem(items, 3, 0), ['d', 'a', 'b', 'c']);
     assert.deepEqual(items, ['a', 'b', 'c', 'd']);
+});
+
+test('stackRows: rows sit one under another in the given order', () => {
+    assert.deepEqual(stackRows([60, 100, 60]), [
+        { y: 0, height: 60 },
+        { y: 60, height: 100 },
+        { y: 160, height: 60 },
+    ]);
+    assert.deepEqual(stackRows([]), []);
+});
+
+test('edgeScrollSpeed: still in the middle, faster the deeper into an edge', () => {
+    // viewport 100..500, 60 px edge zones
+    assert.equal(edgeScrollSpeed(300, 100, 500), 0);
+    assert.equal(edgeScrollSpeed(160, 100, 500), 0);
+    assert.equal(edgeScrollSpeed(440, 100, 500), 0);
+    assert.ok(edgeScrollSpeed(130, 100, 500) < 0);
+    assert.ok(edgeScrollSpeed(470, 100, 500) > 0);
+    assert.ok(edgeScrollSpeed(480, 100, 500) > edgeScrollSpeed(460, 100, 500));
+    // capped past the edge
+    assert.equal(edgeScrollSpeed(900, 100, 500), edgeScrollSpeed(500, 100, 500));
+    assert.equal(edgeScrollSpeed(0, 100, 500), -edgeScrollSpeed(500, 100, 500));
 });

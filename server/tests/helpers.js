@@ -11,13 +11,27 @@ const stubModule = (rel, exports) => {
     require.cache[file] = { id: file, filename: file, loaded: true, exports };
 };
 
+// Rooms written through the stub, so invite-code lookups and updates can be checked
+const storedRooms = new Map();
 stubModule('repositories/roomRepository', {
     findRoomById: async () => null,
     findAllRooms: async () => [],
     findRoomsByOwner: async () => [],
-    createRoom: async (room) => room,
+    createRoom: async (room) => {
+        storedRooms.set(room.id, { ...room });
+        return room;
+    },
+    updateRoom: async (id, data) => {
+        const room = { ...(storedRooms.get(id) || { id }), ...data };
+        storedRooms.set(id, room);
+        return room;
+    },
+    findRoomByInviteCode: async (code) => [...storedRooms.values()].find(r => r.inviteCode === code) || null,
     addRoomMember: async () => {},
     deleteRoom: async () => {}
+});
+stubModule('repositories/savedListRepository', {
+    findList: async () => null
 });
 stubModule('repositories/historyRepository', { recordWatchHistory: async () => {} });
 
@@ -52,4 +66,4 @@ let counter = 0;
 /** 11-character YouTube-style id, unique per call. */
 const videoId = () => `vid${String(++counter).padStart(8, '0')}`;
 
-module.exports = { root, fakeIo, fakeSocket, videoId };
+module.exports = { root, fakeIo, fakeSocket, videoId, storedRooms };

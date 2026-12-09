@@ -2,6 +2,7 @@ import React from 'react';
 import { ActivityIndicator, Platform, View } from 'react-native';
 import YoutubePlayer from 'react-native-youtube-iframe';
 import { RoomVideoState } from '../systems/sync/SyncManager';
+import AudioCover from './AudioCover';
 
 interface Props {
     videoState: RoomVideoState;
@@ -11,6 +12,8 @@ interface Props {
     /** 0..100 — mix gain for this deck. */
     volume: number;
     allowJoinOverlay: boolean;
+    /** Cover the picture (audio-only rooms). */
+    hideVideo: boolean;
     playerRef: any;
     width: number;
     height: number;
@@ -21,7 +24,7 @@ interface Props {
 
 /** One YouTube player, sized by its parent (see DeckStage). */
 export default function MusicPlayer({
-    videoState, isDJ, controlled, volume, allowJoinOverlay, playerRef, width, height,
+    videoState, isDJ, controlled, volume, allowJoinOverlay, hideVideo, playerRef, width, height,
     onReady, onChangeState, onPlayerError
 }: Props) {
     if (Platform.OS === 'web') {
@@ -33,6 +36,7 @@ export default function MusicPlayer({
                     controlled={controlled}
                     volume={volume}
                     allowJoinOverlay={allowJoinOverlay}
+                    hideVideo={hideVideo}
                     onReady={onReady}
                     onChangeState={onChangeState}
                     onPlayerError={onPlayerError}
@@ -66,6 +70,7 @@ export default function MusicPlayer({
                     androidLayerType: 'hardware'
                 }}
             />
+            {hideVideo && <AudioCover video={videoState} />}
         </View>
     );
 }

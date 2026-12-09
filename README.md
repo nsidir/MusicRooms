@@ -10,16 +10,25 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 
 ## ✨ Features
 
-- **Rooms** — create public rooms, browse the live room list with listener counts, join with one tap.
+- **Rooms** — create rooms, browse the live room list with listener counts (filter by content and genre), join with one tap.
+- **Room options** — chosen when creating a room (the ⚙ button next to *Create*) and changeable later by the owner. The defaults give the original room, so the quick *+* button still creates one:
+  - **Public or private:** private rooms are left out of the list and joined with a 6-character invite code or link.
+  - **Look:** 8 colour palettes, plus a background image (uploaded or an https URL).
+  - **Content:** *Everything*, *Music* (no Cinema), *YouTube* (any video; no DJ mix or Cinema) or *Movies* (Cinema only).
+  - **Hide video** (*Music* rooms): the video is covered by the cover art and title, so the room only hears the audio. The DJ drives play, pause, seek and skip from the bar under it.
+  - **Genre:** a label on the room.
+  - **Personal lists:** everyone builds their own list (nobody else sees it, saveable to your account and reusable in any room). The DJs, **1 to 5 at a time**, take turns playing one song each from their own list; a DJ with an empty list is skipped, and only the DJ whose song is playing has the controls.
+  - **Getting the seat:** *Request* (ask the DJ, the original way), *Steal* or *Both*. With stealing, anyone without a seat can hit *Steal* during a song; others have 5 s to join in, the server draws a winner (earlier presses have better odds), and the winner takes over the seat whose turn is next when the next song starts. The DJ who lost it can't steal it back for 2 songs.
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip, remove and reorder (drag a row by its ≡ grip to any position, or *Move to top / bottom* from its menu). When a track ends, the next one auto-plays for everyone. Everyone also has their own volume slider under the player, which only changes what they hear (a level on top of the mix, shared with Cinema mode).
 - **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
-- **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker and a GIF picker powered by [KLIPY](https://klipy.com). Recent messages (with reactions) are kept for late joiners.
+- **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker, a GIF picker powered by [KLIPY](https://klipy.com) and image uploads. Recent messages (with reactions) are kept for late joiners.
 - **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Films and episodes can be queued alongside songs. Each viewer sets their own volume and subtitles (from the torrent or OpenSubtitles). Opt-in (`CINEMA_ENABLED=true`).
 - **Accounts & guests** — sign up with a password or jump in as a guest with just a nickname. Sessions persist across restarts.
-- **Ownership** — the room's creator is its owner and can close the room for everyone.
+- **Profiles & playlists** — registered users customize their profile (bio, avatar, banner image, colour palette) and build playlists from their profile, outside any room: the same saved lists a room's *My list* saves and loads. Each playlist is private (only you see it) or public (shown to anyone visiting your profile).
+- **Ownership** — the room's creator is its owner: they can change the room's options and invite code, and close the room for everyone.
 
 ---
 
@@ -164,6 +173,7 @@ This builds and starts the whole stack — Redis, Postgres, the track-analysis s
 make logs          # follow logs        (docker compose logs -f)
 make down          # stop everything    (docker compose down)
 make ps            # container status   (docker compose ps)
+make db-studio     # browse the database in Drizzle Studio (https://local.drizzle.studio)
 ```
 
 #### Other devices on your LAN
@@ -253,21 +263,29 @@ MusicRooms/
 
 | Event (client → server) | Payload | Who | Effect |
 |---|---|---|---|
-| `register_room` | `{ roomId, name, style }` | anyone | Create a room (creator becomes owner/DJ) |
-| `join_room` / `leave_room` | `{ roomId }` | anyone | Enter / exit a room |
-| `request_dj` | `{ roomId }` | listener | Ask the current DJ for the seat |
-| `approve_dj` / `deny_dj` | `{ roomId, targetUserId }` | DJ | Resolve a seat request |
+| `register_room` | `{ roomId, name, style, settings? }` | anyone | Create a room (creator becomes owner/DJ); `settings` as in `server/services/roomSettings.js`, omitted = the original room |
+| `join_room` / `leave_room` | `{ roomId, code? }` | anyone | Enter / exit a room; private rooms need their invite `code` (else `join_denied`) |
+| `update_room_settings` | `{ roomId, name?, settings }` | owner | Change the room's name / options |
+| `regenerate_invite_code` | `{ roomId }` | owner | New invite code (the old one stops working) |
+| `request_dj` | `{ roomId }` | listener | Take a free seat, or ask the current DJ (rooms that allow requests) |
+| `approve_dj` / `deny_dj` | `{ roomId, targetUserId }` | DJ | Resolve a seat request (approving gives away your seat) |
+| `leave_dj_seat` | `{ roomId }` | DJ | Personal lists: leave the rotation (not as the last DJ) |
+| `steal_dj` | `{ roomId }` | listener | Rooms with stealing: try to steal a seat during the current song |
+| `list_add` / `list_add_playlist` | `{ roomId, videoId }` / `{ roomId, playlistId }` | room member | Personal lists: add to your own list |
+| `list_import` | `{ roomId, listId }` | registered user | Append one of your saved lists |
+| `list_remove` / `list_move` / `list_clear` / `list_get` | `{ roomId, uid?, toIndex? }` | room member | Edit / fetch your own list |
 | `play_video` | `{ roomId, videoId }` | DJ | Start a track for the room |
 | `pause_video` / `resume_video` / `seek_video` | `{ roomId, position }` | DJ | Control the shared playhead |
 | `video_ended` / `play_next` | `{ roomId }` | DJ | Advance to the next queued track |
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
 | `remove_from_queue` | `{ roomId, index }` | DJ | Curate the queue |
 | `move_in_queue` | `{ roomId, uid, toIndex }` | DJ | Move a queued item (clamped to the queue) |
+| `clear_queue` | `{ roomId }` | DJ | Remove every queued item (not the song on deck from a DJ's list) |
 | `update_mix_settings` | `{ roomId, settings: { mode, crossfadeSeconds, mixEnabled } }` | DJ | Room-wide transition mode |
 | `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
 | `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |
 | `start_transition` | `{ roomId, fromVideoId, startAt, transition }` | DJ | Schedule a blend into the next queued track |
-| `message` | `{ roomId, text?, gif?, gifQuery? }` | room member | Room chat; `gif` is a KLIPY result from the picker (only `static.klipy.com` media is accepted) |
+| `message` | `{ roomId, text?, gif?, gifQuery?, image? }` | room member | Room chat; `gif` is a KLIPY result from the picker (only `static.klipy.com` media is accepted); `image` is `{ url, width, height }` from `POST /api/uploads` |
 | `react` | `{ roomId, messageId, emoji }` | room member | Toggle your emoji reaction on a message |
 | `set_tempo` | `{ roomId, uid, at, length, rate }` | DJ | Tempo ramp on the current track ahead of a beat-matched mix |
 | `cinema_play` | `{ roomId, title, type, imdbId, season?, episode?, poster?, background?, stream: { infoHash, fileIdx?, sources?, filename?, quality? } }` | DJ | Resolve a torrent and put it on screen for the room (paused) |
@@ -276,7 +294,20 @@ MusicRooms/
 | `sync_time` | `{}` + ack | anyone | Clock calibration |
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
 
-Server broadcasts: `room_state` (full room snapshot, incl. `cinemaAvailable`), `cinema_loading` (`{ title, poster }` while a torrent is resolved, then `null`), `room_list_update`, `message` (with an `id` and `reactions`), `message_reactions` (`{ messageId, reactions }`), `chat_history` (to a joiner: the last 100 messages), `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
+Server broadcasts: `room_state` (full room snapshot, incl. `cinemaAvailable`, `settings`, `inviteCode`, `djSeats`, `steal`; never anyone's personal list), `my_list` (`{ roomId, items }`, only to the list's owner), `join_denied` (`{ roomId, reason: 'code_required' | 'bad_code' }`), `cinema_loading` (`{ title, poster }` while a torrent is resolved, then `null`), `room_list_update`, `message` (with an `id` and `reactions`), `message_reactions` (`{ messageId, reactions }`), `chat_history` (to a joiner: the last 100 messages), `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
+
+HTTP endpoints added with room options:
+- `POST /api/uploads`: raw image bytes, signed in. PNG, JPEG, GIF or WebP up to 5 MB, recognised by content. Returns `{ url }`, served at `GET /api/uploads/:name`, stored under `UPLOAD_DIR` (a named volume in Docker Compose).
+- `GET /api/rooms/code/:code`: resolves an invite code to `{ roomId, name }` (rate limited).
+- `GET | POST /api/lists`, `PUT | DELETE /api/lists/:id`: saved song lists (registered accounts).
+
+After pulling this change, run `make db-push` once: it adds the rooms' `settings` and `invite_code` columns and the `saved_lists` table.
+
+Profiles and playlists:
+- `PUT /api/me/profile`: `{ bio?, avatarUrl?, bannerUrl?, palette? }` (registered accounts; `null` clears a field). Profiles now also return `bannerUrl` and `palette`.
+- `GET /api/users/:id/lists`: a user's saved lists, all of them for the owner and only public ones for anyone else. `POST /api/lists` and `PUT /api/lists/:id` accept `isPublic` (default `false`).
+
+Run `make db-push` once more for `users.banner_url`, `users.profile_palette` and `saved_lists.is_public`.
 
 #### GIFs (KLIPY)
 

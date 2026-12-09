@@ -10,6 +10,9 @@ const users = pgTable('users', {
   isGuest: boolean('is_guest').default(false).notNull(),
   avatarUrl: text('avatar_url'),
   bio: text('bio'),
+  bannerUrl: text('banner_url'),
+  // Profile colours: one of the room palette ids (services/roomSettings PALETTES)
+  profilePalette: varchar('profile_palette', { length: 50 }).default('default').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => [
@@ -68,6 +71,10 @@ const rooms = pgTable('rooms', {
   description: text('description'),
   style: varchar('style', { length: 50 }).default('default').notNull(),
   isPrivate: boolean('is_private').default(false).notNull(),
+  // Room options (see services/roomSettings); {} = the original defaults
+  settings: jsonb('settings').default({}).notNull(),
+  // Private rooms: the code people join with
+  inviteCode: varchar('invite_code', { length: 12 }).unique(),
   ownerId: varchar('owner_id', { length: 255 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -108,6 +115,22 @@ const watchHistory = pgTable('watch_history', {
   index('watch_history_played_at_idx').on(table.playedAt),
 ]);
 
+// Saved Lists Table: a user's song lists, reusable as their personal list in any room
+const savedLists = pgTable('saved_lists', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  userId: varchar('user_id', { length: 255 })
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 100 }).notNull(),
+  items: jsonb('items').default([]).notNull(), // [{ videoId, title }]
+  // Public lists show on the owner's profile to everyone; private ones only to the owner
+  isPublic: boolean('is_public').default(false).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => [
+  index('saved_lists_user_id_idx').on(table.userId),
+]);
+
 // Relationships
 const usersRelations = relations(users, ({ one, many }) => ({
   preferences: one(userPreferences, {
@@ -118,6 +141,7 @@ const usersRelations = relations(users, ({ one, many }) => ({
   receivedFriendRequests: many(friendships, { relationName: 'receivedFriendRequests' }),
   roomMemberships: many(roomMembers),
   watchHistory: many(watchHistory),
+  savedLists: many(savedLists),
   followers: many(follows, { relationName: 'followers' }),
   following: many(follows, { relationName: 'following' }),
 }));
@@ -182,6 +206,13 @@ const watchHistoryRelations = relations(watchHistory, ({ one }) => ({
   }),
 }));
 
+const savedListsRelations = relations(savedLists, ({ one }) => ({
+  user: one(users, {
+    fields: [savedLists.userId],
+    references: [users.id],
+  }),
+}));
+
 module.exports = {
   users,
   userPreferences,
@@ -190,6 +221,7 @@ module.exports = {
   rooms,
   roomMembers,
   watchHistory,
+  savedLists,
   usersRelations,
   userPreferencesRelations,
   friendshipsRelations,
@@ -197,4 +229,5 @@ module.exports = {
   roomsRelations,
   roomMembersRelations,
   watchHistoryRelations,
+  savedListsRelations,
 };

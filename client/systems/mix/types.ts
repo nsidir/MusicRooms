@@ -123,6 +123,9 @@ export interface QueueItem extends TrackMeta {
     kind?: 'cinema';
     poster?: string | null;
     quality?: string | null;
+    /** Personal-lists rooms: the next DJ's next song, on deck (from `djId`'s own list). */
+    rotation?: boolean;
+    djId?: string;
 }
 
 /** The queue up to the first film: what the DJ mixer may preload and blend into. */

@@ -3,6 +3,7 @@ import YouTube, { YouTubeProps } from 'react-youtube';
 import { View } from 'react-native';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import TapToListen from './TapToListen';
+import AudioCover from './AudioCover';
 
 interface Props {
     videoState: RoomVideoState;
@@ -13,6 +14,8 @@ interface Props {
     volume: number;
     /** Offer "Tap to listen" when autoplay is blocked (visible deck only). */
     allowJoinOverlay: boolean;
+    /** Cover the picture (audio-only rooms). */
+    hideVideo: boolean;
     onReady: () => void;
     onChangeState: (state: string) => void;
     onPlayerError: (reason: string) => void;
@@ -65,10 +68,10 @@ const safeCall = (player: any, method: string, ...args: any[]) => {
     }
 };
 
-export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, allowJoinOverlay, onReady, onChangeState, onPlayerError, playerRef, width, height }: Props) {
+export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, allowJoinOverlay, hideVideo, onReady, onChangeState, onPlayerError, playerRef, width, height }: Props) {
     const internalPlayerRef = useRef<any>(null);
     const [playerState, setPlayerState] = useState('unstarted');
-    const [showJoinOverlay, setShowJoinOverlay] = useState(false);
+    const [joinOverlayDue, setJoinOverlayDue] = useState(false);
     const volumeRef = useRef(volume);
 
     // A new video means a new player (see safeCall): forget the old one until
@@ -160,17 +163,18 @@ export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, a
 
     // Browsers block unmuted autoplay without a user gesture. If we should be
     // playing but aren't after a moment, offer a tap-to-join button.
-    useEffect(() => {
-        const stuck = allowJoinOverlay && controlled && !videoState.paused &&
-            (playerState === 'unstarted' || playerState === 'paused' || playerState === 'cued');
+    const stuck = allowJoinOverlay && controlled && !videoState.paused &&
+        (playerState === 'unstarted' || playerState === 'paused' || playerState === 'cued');
+    const showJoinOverlay = stuck && joinOverlayDue;
 
-        if (!stuck) {
-            setShowJoinOverlay(false);
-            return;
-        }
-        const timer = setTimeout(() => setShowJoinOverlay(true), 1500);
-        return () => clearTimeout(timer);
-    }, [playerState, videoState.paused, controlled, allowJoinOverlay]);
+    useEffect(() => {
+        if (!stuck) return;
+        const timer = setTimeout(() => setJoinOverlayDue(true), 1500);
+        return () => {
+            clearTimeout(timer);
+            setJoinOverlayDue(false);
+        };
+    }, [stuck]);
 
     const handleJoinPlayback = useCallback(() => {
         const player = internalPlayerRef.current;
@@ -212,6 +216,7 @@ export default function WebMusicPlayer({ videoState, isDJ, controlled, volume, a
                 onStateChange={onPlayerStateChange}
                 onError={onPlayerErrorEvent}
             />
+            {hideVideo && <AudioCover video={videoState} />}
             {showJoinOverlay && <TapToListen onPress={handleJoinPlayback} />}
         </View>
     );

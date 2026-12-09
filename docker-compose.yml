@@ -58,6 +58,9 @@ services:
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       CINEMA_CACHE_DIR: /data/cinema
 
+      # Uploaded images (room backgrounds, chat images)
+      UPLOAD_DIR: /data/uploads
+
     volumes:
       # Mount source code for live development
       - ./server:/usr/src/app
@@ -67,6 +70,9 @@ services:
 
       # Cinema mode torrent data (pieces are deleted when a torrent goes idle)
       - cinema_cache:/data/cinema
+
+      # Uploaded images
+      - uploads:/data/uploads
 
     # Sync the node_modules volume with package.json on every start, so newly
     # added dependencies get installed (a no-op when already up to date)
@@ -121,3 +127,4 @@ volumes:
   server_node_modules:
   analysis_audio:
   cinema_cache:
+  uploads:

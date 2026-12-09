@@ -9,6 +9,7 @@ const redis = require('../redisClient');
  *   id, sender, senderId, timestamp,
  *   text,                 // may be '' for a GIF-only message
  *   gif?: { slug, title, url, width, height, preview },   // KLIPY media (static.klipy.com only)
+ *   image?: { url, width, height },   // uploaded to this server (/api/uploads/…)
  *   reactions: { [emoji]: userId[] }   // in the order they were first used
  * }
  * System messages ("X joined") are broadcast but not stored.
@@ -95,14 +96,26 @@ const sanitizeGif = (input) => {
     };
 };
 
+const UPLOAD_PATH_RE = /^\/api\/uploads\/[a-f0-9]{32}\.(png|jpg|gif|webp)$/;
+
+/** An image uploaded to this server (see uploadService). Other hosts are refused. */
+const sanitizeImage = (input) => {
+    if (!input || typeof input !== 'object' || typeof input.url !== 'string' || !UPLOAD_PATH_RE.test(input.url)) return null;
+    const w = dimension(input.width);
+    const h = dimension(input.height);
+    if (!w || !h) return null;
+    return { url: input.url, width: w, height: h };
+};
+
 /**
  * Store and return a new message, or null if it's empty / invalid.
- * `input`: { text?, gif? } as sent by the client.
+ * `input`: { text?, gif?, image? } as sent by the client (a GIF wins over an image).
  */
 const addMessage = (roomId, user, input) => withLock(roomId, async () => {
     const text = typeof input?.text === 'string' ? input.text.trim().slice(0, MAX_TEXT) : '';
     const gif = sanitizeGif(input?.gif);
-    if (!text && !gif) return null;
+    const image = gif ? null : sanitizeImage(input?.image);
+    if (!text && !gif && !image) return null;
 
     const message = {
         id: crypto.randomUUID(),
@@ -113,6 +126,7 @@ const addMessage = (roomId, user, input) => withLock(roomId, async () => {
         reactions: {}
     };
     if (gif) message.gif = gif;
+    if (image) message.image = image;
 
     const list = await load(roomId);
     list.push(message);
@@ -159,5 +173,6 @@ module.exports = {
     getHistory,
     clearHistory,
     sanitizeEmoji,
-    sanitizeGif
+    sanitizeGif,
+    sanitizeImage
 };

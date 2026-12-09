@@ -13,3 +13,6 @@ terraform/
 
 # Claude Code project instructions (kept local)
 CLAUDE.md
+
+# Images uploaded while running the server outside Docker
+server/uploads/

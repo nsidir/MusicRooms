@@ -4,6 +4,7 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import type { ChatMessage } from '../../systems/chat/types';
 import { reactionPills } from '../../systems/chat/reactions';
+import { imageSource } from '../../services/uploads';
 
 interface Props {
     message: ChatMessage;
@@ -44,6 +45,12 @@ function ChatMessageItem({ message, userId, onReact, onOpenPicker, onSenderPress
     const isMine = !!(userId && message.senderId === userId);
     const pills = reactionPills(message.reactions, userId);
     const gif = message.gif;
+    // Uploaded images render like GIFs: fitted into the bubble
+    const media = gif
+        ? { uri: gif.url, placeholder: gif.preview, width: gif.width, height: gif.height, label: gif.title || 'GIF' }
+        : message.image
+            ? { uri: imageSource(message.image.url)!, placeholder: undefined, width: message.image.width, height: message.image.height, label: 'Image' }
+            : null;
 
     return (
         <View className={`mb-2 max-w-[85%] ${isMine ? 'self-end items-end' : 'self-start items-start'}`}>
@@ -53,7 +60,7 @@ function ChatMessageItem({ message, userId, onReact, onOpenPicker, onSenderPress
                 onHoverIn={() => setHovered(true)}
                 onHoverOut={() => setHovered(false)}
                 accessibilityHint="Long-press to react"
-                className={`rounded-lg ${gif && !message.text ? 'p-1' : 'p-2'} ${isMine ? 'bg-primary/20' : 'bg-dark'}`}
+                className={`rounded-lg ${media && !message.text ? 'p-1' : 'p-2'} ${isMine ? 'bg-primary/20' : 'bg-dark'}`}
                 style={({ pressed }) => (pressed && !isWeb ? { opacity: 0.8 } : null)}
             >
                 {!isMine && (
@@ -61,19 +68,19 @@ function ChatMessageItem({ message, userId, onReact, onOpenPicker, onSenderPress
                         accessibilityRole="button"
                         disabled={!message.senderId}
                         onPress={() => message.senderId && onSenderPress(message.senderId, message.sender || 'User')}
-                        className={`self-start ${gif && !message.text ? 'px-1 pt-1' : ''}`}
+                        className={`self-start ${media && !message.text ? 'px-1 pt-1' : ''}`}
                     >
                         <Text className="text-primary text-xs font-bold mb-1">{message.sender}</Text>
                     </TouchableOpacity>
                 )}
                 {!!message.text && <Text className="text-white">{message.text}</Text>}
-                {gif && (
+                {media && (
                     <Image
-                        source={{ uri: gif.url }}
-                        placeholder={{ uri: gif.preview }}
-                        style={[gifSize(gif.width, gif.height), { borderRadius: 6, marginTop: message.text ? 6 : 0 }]}
+                        source={{ uri: media.uri }}
+                        placeholder={media.placeholder ? { uri: media.placeholder } : undefined}
+                        style={[gifSize(media.width, media.height), { borderRadius: 6, marginTop: message.text ? 6 : 0 }]}
                         contentFit="cover"
-                        accessibilityLabel={gif.title || 'GIF'}
+                        accessibilityLabel={media.label}
                         autoplay
                     />
                 )}

@@ -22,7 +22,9 @@ const corsOrigin = process.env.CORS_ORIGIN
     : true;
 
 app.use(cors({ origin: corsOrigin }));
-app.use(express.json({ limit: '10kb' }));
+// Saved lists carry up to 200 songs: they parse their own (larger) bodies
+const jsonBody = express.json({ limit: '10kb' });
+app.use((req, res, next) => (req.path.startsWith('/api/lists') ? next() : jsonBody(req, res, next)));
 
 // Brute-force / spam protection on auth endpoints
 const authLimiter = rateLimit({
@@ -69,9 +71,19 @@ app.get('/api/users/username/:username', optionalAuth, social.getProfileByUserna
 app.get('/api/users/:id', optionalAuth, social.getProfileById);
 app.get('/api/users/:id/followers', social.listFollowers);
 app.get('/api/users/:id/following', social.listFollowing);
-app.get('/api/users/:id/rooms', social.listOwnedRooms);
+app.get('/api/users/:id/rooms', optionalAuth, social.listOwnedRooms);
 app.post('/api/users/:id/follow', followLimiter, requireAuth, social.follow);
 app.delete('/api/users/:id/follow', followLimiter, requireAuth, social.unfollow);
+
+const profileLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 20, // per IP per minute
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many profile changes, slow down a little' }
+});
+
+app.put('/api/me/profile', profileLimiter, requireAuth, social.updateMyProfile);
 
 app.post('/api/signup', authLimiter, authController.signup);
 app.post('/api/login', authLimiter, authController.login);
@@ -168,6 +180,68 @@ const audioLimiter = rateLimit({
 });
 
 app.get('/api/audio/:videoId', audioLimiter, (req, res) => analysisService.proxyAudio(req.params.videoId, req, res));
+
+// Image uploads (room backgrounds, chat images): raw image bytes in, a path out
+const uploadService = require('./services/uploadService');
+
+const uploadLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 20, // per IP per minute
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many uploads, slow down a little' }
+});
+
+app.post('/api/uploads', uploadLimiter, requireAuth,
+    express.raw({ type: () => true, limit: uploadService.MAX_UPLOAD_BYTES }),
+    async (req, res) => {
+        try {
+            res.status(201).json({ url: await uploadService.saveImage(req.body) });
+        } catch (e) {
+            if (!e.status) console.error('[Uploads] save failed:', e);
+            res.status(e.status || 500).json({ error: e.status ? e.message : 'Upload failed' });
+        }
+    });
+app.get('/api/uploads/:name', uploadService.serveImage);
+
+// Saved song lists (registered accounts)
+const lists = require('./controllers/listController');
+
+const listLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60, // per IP per minute
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many requests' }
+});
+
+app.get('/api/lists', listLimiter, requireAuth, lists.listLists);
+app.post('/api/lists', listLimiter, requireAuth, express.json({ limit: '64kb' }), lists.createList);
+app.put('/api/lists/:id', listLimiter, requireAuth, express.json({ limit: '64kb' }), lists.updateList);
+app.delete('/api/lists/:id', listLimiter, requireAuth, lists.deleteList);
+app.get('/api/users/:id/lists', listLimiter, optionalAuth, lists.listUserLists);
+
+// Private rooms: invite code → room (rate limited: codes must not be guessable by brute force)
+const { findRoomByCode } = require('./services/roomService');
+
+const codeLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 10, // per IP per minute
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many attempts, try again in a minute' }
+});
+
+app.get('/api/rooms/code/:code', codeLimiter, async (req, res) => {
+    try {
+        const room = await findRoomByCode(req.params.code);
+        if (!room) return res.status(404).json({ error: 'No room with that code' });
+        res.json(room);
+    } catch (e) {
+        console.error('[Rooms] code lookup failed:', e);
+        res.status(500).json({ error: 'Internal server error' });
+    }
+});
 
 // Cinema mode: Stremio catalogs + torrent streaming (opt-in, CINEMA_ENABLED=true)
 app.use('/api/cinema', require('./controllers/cinemaController').router);
