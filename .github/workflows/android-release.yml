@@ -1,5 +1,6 @@
-# Builds the Android APK on every push to an open pull request and publishes it as a
-# prerelease, so the change can be installed on a phone before the PR is merged.
+# Builds the Android APK on every push to the Android pull request (branch
+# fix/mobile-safe-area) and publishes it as a prerelease, so the change can be installed
+# on a phone before the PR is merged. Other pull requests skip it.
 # The APK is built on the runner (eas build --local), so it uses no EAS build quota;
 # EXPO_TOKEN (a repository secret) lets EAS hand over the app's signing keystore, so
 # every release is signed with the same key and installs as an update.
@@ -19,6 +20,7 @@ permissions:
 
 jobs:
   apk:
+    if: github.head_ref == 'fix/mobile-safe-area'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
