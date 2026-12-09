@@ -14,6 +14,7 @@ import TrackMetaEditor from '../../components/mix/TrackMetaEditor';
 import { MetaBadges } from '../../components/mix/ui';
 import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
 import { DraggableList } from '../../components/mix/DraggableList';
+import { useEdgeScroll } from '../../components/mix/edgeScroll';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
@@ -146,6 +147,10 @@ export default function Room() {
     const [cinemaOpen, setCinemaOpen] = useState(false);
     const [cinemaLoading, setCinemaLoading] = useState<{ title: string; poster: string | null } | null>(null);
     const flatListRef = useRef<FlatList>(null);
+    // The desktop player column; on mobile the queue scrolls with the chat list
+    const playerScrollRef = useRef<ScrollView>(null);
+    const playerEdgeScroll = useEdgeScroll(playerScrollRef);
+    const chatEdgeScroll = useEdgeScroll(flatListRef);
     // While the DJ drags a queue row, the page must not scroll under the finger
     const [queueDragging, setQueueDragging] = useState(false);
     const msgCounter = useRef(0);
@@ -618,6 +623,7 @@ export default function Room() {
                     enabled={isDJ && !lists && roomState.queue.every(item => !!item.uid)}
                     onMove={(item, _from, to) => handleMoveInQueue(item.uid!, to)}
                     onDragActive={setQueueDragging}
+                    scroller={isDesktop ? playerEdgeScroll.scroller : chatEdgeScroll.scroller}
                     renderItem={(item, index, handle) => (
                         <View>
                             {renderTransitionRow(item, index)}
@@ -797,6 +803,7 @@ export default function Room() {
                     items={myList}
                     canSave={!isGuest}
                     onDragActive={setQueueDragging}
+                    scroller={isDesktop ? playerEdgeScroll.scroller : chatEdgeScroll.scroller}
                     onError={(message) => showAlert('Lists', message)}
                 />
             )}
@@ -1033,6 +1040,8 @@ export default function Room() {
                             {/* Scrollable player column: queue + track input must stay reachable
                                 even when the video pushes them past the viewport */}
                             <ScrollView
+                                ref={playerScrollRef}
+                                {...playerEdgeScroll.listeners}
                                 className="flex-[2]"
                                 scrollEnabled={!queueDragging}
                                 showsVerticalScrollIndicator={false}
@@ -1060,6 +1069,7 @@ export default function Room() {
                                     ref={flatListRef}
                                     data={messages}
                                     keyExtractor={item => item.id}
+                                    {...chatEdgeScroll.listeners}
                                     className="flex-1 p-2"
                                     scrollEnabled={!queueDragging}
                                     ListHeaderComponent={<View className="mb-4">{renderPlayerSection()}</View>}

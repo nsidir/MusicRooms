@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ActivityIndicator, Image, Platform, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { DraggableList } from '../mix/DraggableList';
+import type { EdgeScroller } from '../mix/edgeScroll';
 import { thumbnailUrl } from '../mix/ui';
 import { socket } from '../../services/socket';
 import { deleteSavedList, fetchSavedLists, ListSong, SavedList, saveList } from '../../services/lists';
@@ -12,6 +13,8 @@ interface Props {
     /** Registered accounts can save lists (guests expire). */
     canSave: boolean;
     onDragActive: (active: boolean) => void;
+    /** The page's scroller, scrolled while a song is held near its edge. */
+    scroller?: EdgeScroller;
     onError: (message: string) => void;
 }
 
@@ -22,7 +25,7 @@ type Panel = 'save' | 'load' | null;
  * turn as DJ, its first song plays. Lists can be saved to your account and
  * loaded again in any room.
  */
-export default function MyListPanel({ roomId, items, canSave, onDragActive, onError }: Props) {
+export default function MyListPanel({ roomId, items, canSave, onDragActive, scroller, onError }: Props) {
     const [panel, setPanel] = useState<Panel>(null);
     const [name, setName] = useState('');
     const [busy, setBusy] = useState(false);
@@ -138,6 +141,7 @@ export default function MyListPanel({ roomId, items, canSave, onDragActive, onEr
                         enabled={items.every(item => !!item.uid)}
                         onMove={(item, _from, to) => socket.emit('list_move', { roomId, uid: item.uid, toIndex: to })}
                         onDragActive={onDragActive}
+                        scroller={scroller}
                         renderItem={(item, index, handle) => (
                             <View className="flex-row items-center py-1.5">
                                 <Image source={{ uri: thumbnailUrl(item.videoId) }} style={{ width: 40, height: 40, borderRadius: 4, backgroundColor: '#222' }} />

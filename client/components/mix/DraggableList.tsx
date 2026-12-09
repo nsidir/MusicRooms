@@ -1,19 +1,18 @@
-import React, { ReactNode, useRef, useState } from 'react';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { GestureResponderEvent, Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { dropIndex, makeRoomOffset, moveItem, RowLayout } from '../../systems/mix/reorder';
+import { dropIndex, edgeScrollSpeed, makeRoomOffset, moveItem, stackRows } from '../../systems/mix/reorder';
+import type { EdgeScroller } from './edgeScroll';
 
 interface DragHandleProps {
-    onStart: () => void;
-    onMove: (dy: number) => void;
-    onEnd: (dy: number, dropped: boolean) => void;
+    onStart: (pageY: number) => void;
+    onMove: (pageY: number) => void;
+    onEnd: (pageY: number, dropped: boolean) => void;
 }
 
 /** The ≡ grip: press and drag it to move the row. */
 function DragHandle({ onStart, onMove, onEnd }: DragHandleProps) {
-    // pageY where the press began; dy is measured from it
-    const startY = useRef(0);
-    const dyOf = (e: GestureResponderEvent) => e.nativeEvent.pageY - startY.current;
+    const pageY = (e: GestureResponderEvent) => e.nativeEvent.pageY;
 
     return (
         <View
@@ -21,13 +20,10 @@ function DragHandle({ onStart, onMove, onEnd }: DragHandleProps) {
             onMoveShouldSetResponder={() => true}
             // Keep the drag once it started, even if a parent scroller asks for it
             onResponderTerminationRequest={() => false}
-            onResponderGrant={(e) => {
-                startY.current = e.nativeEvent.pageY;
-                onStart();
-            }}
-            onResponderMove={(e) => onMove(dyOf(e))}
-            onResponderRelease={(e) => onEnd(dyOf(e), true)}
-            onResponderTerminate={(e) => onEnd(dyOf(e), false)}
+            onResponderGrant={(e) => onStart(pageY(e))}
+            onResponderMove={(e) => onMove(pageY(e))}
+            onResponderRelease={(e) => onEnd(pageY(e), true)}
+            onResponderTerminate={(e) => onEnd(pageY(e), false)}
             accessibilityLabel="Drag to reorder"
             style={[
                 { paddingLeft: 8, paddingRight: 2, paddingVertical: 12 },
@@ -51,38 +47,96 @@ interface DraggableListProps<T> {
     onDragActive?: (active: boolean) => void;
     /** `handle` is null when reordering is disabled. */
     renderItem: (item: T, index: number, handle: ReactNode) => ReactNode;
+    /** The list this one sits in: scrolled while a row is held near its top or bottom edge. */
+    scroller?: EdgeScroller;
 }
 
 interface Drag {
     key: string;
-    from: number;
     dy: number;
 }
+
+/** A drag in progress: where the finger and the scroller started, and where they are. */
+interface Gesture {
+    key: string;
+    startY: number;
+    y: number;
+    startOffset: number;
+    top: number;
+    bottom: number;
+}
+
+/** How far a held row has travelled: finger movement plus whatever the list scrolled meanwhile. */
+const travel = (g: Gesture, scroller?: EdgeScroller) => g.y - g.startY + (scroller ? scroller.offset() - g.startOffset : 0);
 
 /**
  * A vertical list whose rows can be dragged by their grip to any position.
  * The dropped order is shown right away and replaced by the next `items`
  * (the server's confirmed order).
  */
-export function DraggableList<T>({ items, keyOf, enabled, onMove, onDragActive, renderItem }: DraggableListProps<T>) {
-    const [layouts, setLayouts] = useState<Record<string, RowLayout>>({});
+export function DraggableList<T>({ items, keyOf, enabled, onMove, onDragActive, renderItem, scroller }: DraggableListProps<T>) {
+    // Heights only: positions follow from the order, since a row that moves
+    // without resizing gets no new layout event on web
+    const [heights, setHeights] = useState<Record<string, number>>({});
     const [drag, setDrag] = useState<Drag | null>(null);
     // The dropped order, until `items` changes (the server's answer)
     const [pending, setPending] = useState<{ base: T[]; order: T[] } | null>(null);
+    const gesture = useRef<Gesture | null>(null);
 
     const shown = pending && pending.base === items ? pending.order : items;
     const keys = shown.map(keyOf);
-    const rows = keys.map((k) => layouts[k] ?? { y: 0, height: 0 });
+    const rows = stackRows(keys.map((k) => heights[k] ?? 0));
     const from = drag ? keys.indexOf(drag.key) : -1;
     const to = drag && from >= 0 ? dropIndex(rows, from, drag.dy) : -1;
     const draggedHeight = from >= 0 ? rows[from].height : 0;
 
-    const finish = (key: string, dy: number, dropped: boolean) => {
+    // While held near an edge of the scroller, scroll it a little every frame
+    const dragging = !!drag;
+    useEffect(() => {
+        if (!dragging || !scroller) return;
+        let frame = 0;
+        const tick = () => {
+            const g = gesture.current;
+            if (g && g.bottom > g.top) {
+                const speed = edgeScrollSpeed(g.y, g.top, g.bottom);
+                const before = scroller.offset();
+                if (speed !== 0 && scroller.scrollTo(before + speed) !== before) {
+                    setDrag((d) => (d && d.key === g.key ? { ...d, dy: travel(g, scroller) } : d));
+                }
+            }
+            frame = requestAnimationFrame(tick);
+        };
+        frame = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(frame);
+    }, [dragging, scroller]);
+
+    const start = (key: string, pageY: number) => {
+        const g: Gesture = { key, startY: pageY, y: pageY, startOffset: scroller?.offset() ?? 0, top: 0, bottom: 0 };
+        gesture.current = g;
+        scroller?.measure((top, bottom) => {
+            g.top = top;
+            g.bottom = bottom;
+        });
+        setDrag({ key, dy: 0 });
+        onDragActive?.(true);
+    };
+
+    const move = (key: string, pageY: number) => {
+        const g = gesture.current;
+        if (!g || g.key !== key) return;
+        g.y = pageY;
+        setDrag((d) => (d && d.key === key ? { ...d, dy: travel(g, scroller) } : d));
+    };
+
+    const finish = (key: string, pageY: number, dropped: boolean) => {
+        const g = gesture.current;
+        gesture.current = null;
         setDrag(null);
         onDragActive?.(false);
         const i = keys.indexOf(key);
-        if (!dropped || i < 0) return;
-        const target = dropIndex(rows, i, dy);
+        if (!dropped || i < 0 || !g || g.key !== key) return;
+        g.y = pageY;
+        const target = dropIndex(rows, i, travel(g, scroller));
         if (target === i) return;
         setPending({ base: items, order: moveItem(shown, i, target) });
         onMove(shown[i], i, target);
@@ -96,20 +150,17 @@ export function DraggableList<T>({ items, keyOf, enabled, onMove, onDragActive, 
                 const offset = isDragged ? drag!.dy : from >= 0 ? makeRoomOffset(index, from, to, draggedHeight) : 0;
                 const handle = enabled ? (
                     <DragHandle
-                        onStart={() => {
-                            setDrag({ key, from: index, dy: 0 });
-                            onDragActive?.(true);
-                        }}
-                        onMove={(dy) => setDrag((d) => (d && d.key === key ? { ...d, dy } : d))}
-                        onEnd={(dy, dropped) => finish(key, dy, dropped)}
+                        onStart={(pageY) => start(key, pageY)}
+                        onMove={(pageY) => move(key, pageY)}
+                        onEnd={(pageY, dropped) => finish(key, pageY, dropped)}
                     />
                 ) : null;
                 return (
                     <View
                         key={key}
                         onLayout={(e) => {
-                            const { y, height } = e.nativeEvent.layout;
-                            setLayouts((prev) => (prev[key]?.y === y && prev[key]?.height === height ? prev : { ...prev, [key]: { y, height } }));
+                            const { height } = e.nativeEvent.layout;
+                            setHeights((prev) => (prev[key] === height ? prev : { ...prev, [key]: height }));
                         }}
                         style={{
                             transform: [{ translateY: offset }],
