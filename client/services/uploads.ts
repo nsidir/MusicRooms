@@ -27,6 +27,9 @@ const measure = (blob: Blob): Promise<{ width: number; height: number }> => new 
     img.src = url;
 });
 
+/** Web: an image blob (a chosen file or a pasted one), measured for upload. */
+export const imageFromBlob = async (blob: Blob): Promise<PickedImage> => ({ blob, ...(await measure(blob)) });
+
 /** Web: a file input; resolves null when the dialog is dismissed. */
 const pickOnWeb = (): Promise<PickedImage | null> => new Promise((resolve, reject) => {
     const input = document.createElement('input');
@@ -36,7 +39,7 @@ const pickOnWeb = (): Promise<PickedImage | null> => new Promise((resolve, rejec
         const file = input.files?.[0];
         if (!file) return resolve(null);
         try {
-            resolve({ blob: file, ...(await measure(file)) });
+            resolve(await imageFromBlob(file));
         } catch (e) {
             reject(e);
         }

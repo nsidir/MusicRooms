@@ -1,11 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, Platform, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import EmojiPicker from './EmojiPicker';
 import GifPicker from './GifPicker';
 import type { GifResult } from '../../services/gifs';
 import type { ChatImage } from '../../systems/chat/types';
-import { pickImage, uploadImage } from '../../services/uploads';
+import { imageFromBlob, pickImage, PickedImage, uploadImage } from '../../services/uploads';
+import { clipboardImage } from '../../systems/chat/paste';
 
 interface Props {
     onSendText: (text: string) => void;
@@ -48,11 +49,11 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
         selection.current = { start: caret, end: caret };
     };
 
-    // Pick an image and send it straight away (like a GIF)
-    const sendImage = async () => {
+    // Upload an image and send it straight away (like a GIF); null = nothing picked
+    const sendImage = async (get: () => Promise<PickedImage | null>) => {
         setPanel(null);
         try {
-            const picked = await pickImage();
+            const picked = await get();
             if (!picked) return;
             setUploading(true);
             const url = await uploadImage(picked);
@@ -63,6 +64,21 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
             setUploading(false);
         }
     };
+
+    // Web: an image pasted into the input is sent like a picked one
+    // (re-attached each render, so it always sends with the latest props)
+    useEffect(() => {
+        const node = input.current as unknown as HTMLElement | null;
+        if (!isWeb || !node?.addEventListener) return;
+        const onPaste = (e: ClipboardEvent) => {
+            const blob = clipboardImage(e.clipboardData);
+            if (!blob) return;
+            e.preventDefault();
+            sendImage(() => imageFromBlob(blob));
+        };
+        node.addEventListener('paste', onPaste);
+        return () => node.removeEventListener('paste', onPaste);
+    });
 
     const toggle = (p: Exclude<Panel, null>) => {
         // On mobile the keyboard would cover the panel
@@ -105,7 +121,7 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
                     />
                     {uploading
                         ? <ActivityIndicator size="small" color="#B5BAC1" style={{ width: 36, marginLeft: 4, flexShrink: 0 }} />
-                        : iconButton('image-outline', 'Send an image', false, sendImage)}
+                        : iconButton('image-outline', 'Send an image', false, () => sendImage(pickImage))}
                     {iconButton('images-outline', 'GIFs', panel === 'gif', () => toggle('gif'))}
                     {iconButton('happy-outline', 'Emoji', panel === 'emoji', () => toggle('emoji'))}
                 </View>
