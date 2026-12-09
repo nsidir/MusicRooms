@@ -4,6 +4,7 @@ import {
   ActivityIndicator, Alert, Image, Platform, ScrollView, Switch, Text, TextInput, TouchableOpacity, View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DraggableList } from "../../components/mix/DraggableList";
 import { thumbnailUrl } from "../../components/mix/ui";
@@ -44,6 +45,7 @@ const confirmDelete = (name: string): Promise<boolean> => {
 export default function PlaylistEditor() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const isNew = id === "new";
   const isWeb = Platform.OS === "web";
 
@@ -145,6 +147,8 @@ export default function PlaylistEditor() {
         className="bg-dark"
         scrollEnabled={!dragging}
         contentContainerClassName="flex-grow p-6 w-full max-w-xl self-center"
+        // Room for the status and navigation bars (p-6 = 24)
+        contentContainerStyle={{ paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }}
         keyboardShouldPersistTaps="handled"
       >
         <View className="flex-row items-center justify-between mb-4">

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Modal, Platform, ScrollView, Share, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import RoomOptionsForm from './RoomOptionsForm';
 import { RoomSettings, normalizeSettings } from '../../systems/room/settings';
@@ -18,6 +19,7 @@ interface Props {
 
 /** Room name + options, for creating a room or (owner) changing one. */
 export default function RoomOptionsModal({ visible, title, submitLabel, initialName, initialSettings, invite, onSubmit, onClose }: Props) {
+    const insets = useSafeAreaInsets();
     const [name, setName] = useState(initialName);
     const [settings, setSettings] = useState<RoomSettings>(() => normalizeSettings(initialSettings));
     const isWeb = Platform.OS === 'web';
@@ -35,7 +37,7 @@ export default function RoomOptionsModal({ visible, title, submitLabel, initialN
 
     return (
         <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-            <View className="flex-1 bg-black/70 items-center justify-center p-4">
+            <View className="flex-1 bg-black/70 items-center justify-center p-4" style={{ paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }}>
                 <View className="bg-surface rounded-2xl border border-gray-700 w-full overflow-hidden" style={{ maxWidth: 560, maxHeight: '92%' }}>
                     <View className="flex-row items-center justify-between px-4 py-3 border-b border-gray-800">
                         <Text className="text-white text-lg font-bold">{title}</Text>

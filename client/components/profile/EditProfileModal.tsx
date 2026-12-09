@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, Alert, Image, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { PALETTES } from '../../systems/room/settings';
 import { imageSource, pickImage, uploadImage } from '../../services/uploads';
@@ -24,6 +25,7 @@ type ImageField = 'avatarUrl' | 'bannerUrl';
 
 /** Bio, avatar, banner and colours of the signed-in user's profile. */
 export default function EditProfileModal({ profile, onClose, onSaved }: Props) {
+    const insets = useSafeAreaInsets();
     const [bio, setBio] = useState(profile.bio || '');
     const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl);
     const [bannerUrl, setBannerUrl] = useState(profile.bannerUrl);
@@ -80,7 +82,7 @@ export default function EditProfileModal({ profile, onClose, onSaved }: Props) {
 
     return (
         <Modal transparent animationType="fade" visible onRequestClose={onClose}>
-            <View className="flex-1 bg-black/70 items-center justify-center p-4">
+            <View className="flex-1 bg-black/70 items-center justify-center p-4" style={{ paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }}>
                 <View className="bg-surface w-full max-w-lg rounded-2xl border border-gray-700" style={{ maxHeight: '90%' }}>
                     <View className="flex-row items-center justify-between px-5 pt-5 pb-3">
                         <Text className="text-white text-xl font-bold">Edit profile</Text>
