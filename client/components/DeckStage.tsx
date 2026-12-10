@@ -138,7 +138,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
         enabled: shouldUseEngine(mixSettings, queue, audioAvailable)
     });
 
-    useBackgroundAudio(currentVideo, audio.active[cur]);
+    useBackgroundAudio(currentVideo, audio.active[cur], roomId, isDJ);
 
     useAutoTransition({
         isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs,

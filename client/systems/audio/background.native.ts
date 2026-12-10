@@ -7,15 +7,17 @@
  * - off: the audio context is suspended while the app is in the background
  *   and resumed when it comes back.
  */
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import { AudioManager, PlaybackNotificationManager } from 'react-native-audio-api';
-import type { RoomVideoState } from '../sync/SyncManager';
+import { RoomVideoState, SyncManager } from '../sync/SyncManager';
+import { pauseRoom, resumeRoom } from '../sync/transport';
 import { getAudioContext, resumeAudioContext, setAudioContextHeld } from './context.native';
 import { getBackgroundPlayback, useBackgroundPlayback } from './backgroundPlayback';
 import { roomAudio } from './roomAudio';
 
-const CONTROLS = ['play', 'pause', 'stop', 'nextTrack', 'previousTrack', 'skipForward', 'skipBackward', 'seekTo'] as const;
+/** Notification buttons the room never offers (the DJ gets play / pause). */
+const UNUSED_CONTROLS = ['stop', 'nextTrack', 'previousTrack', 'skipForward', 'skipBackward', 'seekTo'] as const;
 
 if (Platform.OS === 'ios') {
     try {
@@ -36,18 +38,24 @@ AppState.addEventListener('change', state => {
     }
 });
 
-let controlsDisabled = false;
-
-/** Keep the media notification in step with the room's song (only while the engine plays it). */
-export const useBackgroundAudio = (video: RoomVideoState | null, engine: boolean) => {
+/**
+ * Keep the media notification in step with the room's song (only while the
+ * engine plays it). The DJ gets working play / pause buttons; listeners get none.
+ */
+export const useBackgroundAudio = (video: RoomVideoState | null, engine: boolean, roomId: string, isDJ: boolean) => {
     const enabled = useBackgroundPlayback();
     const show = enabled && engine && !!video;
     const title = video?.title || video?.videoId;
     const videoId = video?.videoId;
     const paused = !!video?.paused;
+    const duration = videoId ? roomAudio.duration(videoId) : null;
+
+    // The buttons act on the room as it is when pressed
+    const latest = useRef({ video, roomId });
+    useEffect(() => { latest.current = { video, roomId }; });
 
     useEffect(() => {
-        if (!show || !videoId) {
+        if (!show || !videoId || !video) {
             PlaybackNotificationManager.hide().catch(() => { });
             return;
         }
@@ -56,15 +64,30 @@ export const useBackgroundAudio = (video: RoomVideoState | null, engine: boolean
             artist: 'MusicRooms',
             artwork: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
             state: paused ? 'paused' : 'playing',
+            ...(duration ? { duration, elapsedTime: SyncManager.getExpectedTime(video) } : {}),
         })
             .then(async () => {
-                // The room (the DJ) decides what plays: no transport buttons on the notification
-                if (controlsDisabled) return;
-                controlsDisabled = true;
-                for (const control of CONTROLS) await PlaybackNotificationManager.enableControl(control, false);
+                for (const control of UNUSED_CONTROLS) await PlaybackNotificationManager.enableControl(control, false);
+                await PlaybackNotificationManager.enableControl('play', isDJ);
+                await PlaybackNotificationManager.enableControl('pause', isDJ);
             })
             .catch(() => { });
-    }, [show, title, videoId, paused]);
+        // video: only its title / id / paused / duration change what is shown
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [show, title, videoId, paused, duration, isDJ]);
+
+    useEffect(() => {
+        if (!isDJ) return;
+        const act = (action: typeof pauseRoom) => () => {
+            const { video: current, roomId: room } = latest.current;
+            if (current) action(room, current);
+        };
+        const subs = [
+            PlaybackNotificationManager.addEventListener('playbackNotificationPlay', act(resumeRoom)),
+            PlaybackNotificationManager.addEventListener('playbackNotificationPause', act(pauseRoom)),
+        ];
+        return () => subs.forEach(s => s?.remove());
+    }, [isDJ]);
 
     useEffect(() => () => { PlaybackNotificationManager.hide().catch(() => { }); }, []);
 };

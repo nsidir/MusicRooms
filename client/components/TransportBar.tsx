@@ -10,6 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { socket } from '../services/socket';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import { roomAudio, useRoomAudioSnapshot } from '../systems/audio/roomAudio';
+import { pauseRoom, resumeRoom } from '../systems/sync/transport';
 import VolumeControl from './VolumeControl';
 import BackgroundPlaybackToggle from './BackgroundPlaybackToggle';
 
@@ -102,13 +103,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
         setTimeout(() => setScrubState(cur => (cur?.value === p ? null : cur)), 2000);
     };
 
-    const togglePlay = () => {
-        if (currentVideo.paused) {
-            socket.emit('resume_video', { roomId, position: currentVideo.position });
-        } else {
-            socket.emit('pause_video', { roomId, position: SyncManager.getExpectedTime(currentVideo) });
-        }
-    };
+    const togglePlay = () => (currentVideo.paused ? resumeRoom(roomId, currentVideo) : pauseRoom(roomId, currentVideo));
 
     const skip = () => socket.emit('play_next', { roomId });
 
