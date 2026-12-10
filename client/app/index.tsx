@@ -234,6 +234,16 @@ export default function HomeScreen() {
                 <View className="items-center mb-8 mt-4">
                     <Text className="text-4xl text-primary font-bold tracking-tighter">MusicRooms</Text>
                     <Text className="text-gray-400 mt-1">Listen together, live.</Text>
+                    {Platform.OS !== 'web' && (
+                        <TouchableOpacity
+                            onPress={() => router.push('/downloads')}
+                            className="flex-row items-center bg-surface border border-gray-700 px-3 py-1.5 rounded-full mt-3"
+                            accessibilityLabel="Downloads"
+                        >
+                            <Ionicons name="download-outline" size={14} color="#ccc" />
+                            <Text className="text-gray-300 text-xs font-bold ml-1">Downloads</Text>
+                        </TouchableOpacity>
+                    )}
                 </View>
 
                 {/* Auth Section */}

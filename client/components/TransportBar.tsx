@@ -13,6 +13,7 @@ import { roomAudio, useRoomAudioSnapshot } from '../systems/audio/roomAudio';
 import { pauseRoom, resumeRoom } from '../systems/sync/transport';
 import VolumeControl from './VolumeControl';
 import BackgroundPlaybackToggle from './BackgroundPlaybackToggle';
+import DownloadButton from './DownloadButton';
 
 interface Props {
     currentVideo: RoomVideoState;
@@ -167,6 +168,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
 
             <VolumeControl />
             <BackgroundPlaybackToggle />
+            <DownloadButton video={currentVideo} />
 
             {isDJ && (
                 <TouchableOpacity onPress={skip} accessibilityLabel="Skip" className="p-2 ml-1">
