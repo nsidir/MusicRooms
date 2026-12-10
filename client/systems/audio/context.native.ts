@@ -19,6 +19,11 @@ export const BUFFER_CACHE = { maxEntries: 3, maxSizeMB: 300 };
 
 let shared: AudioContext | null = null;
 const stateListeners = new Set<() => void>();
+// Background playback off and the app in the background: stay suspended
+let held = false;
+
+/** Keep the context suspended (true) until released (see background.native.ts). */
+export const setAudioContextHeld = (next: boolean) => { held = next; };
 
 export const audioContextSupported = (): boolean => true;
 
@@ -36,7 +41,7 @@ export const getAudioContext = (): EngineAudioContext | null => {
 /** Start the context (no user gesture needed on native). */
 export const resumeAudioContext = async (): Promise<boolean> => {
     const ctx = getAudioContext();
-    if (!ctx) return false;
+    if (!ctx || held) return false;
     if (ctx.state === 'running') return true;
     try {
         await ctx.resume();

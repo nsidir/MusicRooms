@@ -11,6 +11,7 @@ import { socket } from '../services/socket';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import { roomAudio, useRoomAudioSnapshot } from '../systems/audio/roomAudio';
 import VolumeControl from './VolumeControl';
+import BackgroundPlaybackToggle from './BackgroundPlaybackToggle';
 
 interface Props {
     currentVideo: RoomVideoState;
@@ -170,6 +171,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
             </Text>
 
             <VolumeControl />
+            <BackgroundPlaybackToggle />
 
             {isDJ && (
                 <TouchableOpacity onPress={skip} accessibilityLabel="Skip" className="p-2 ml-1">

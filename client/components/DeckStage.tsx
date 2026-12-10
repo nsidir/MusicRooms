@@ -17,6 +17,7 @@ import { useRerenderAt } from '../systems/mix/useRerenderAt';
 import { useAutoTransition } from '../systems/mix/useAutoTransition';
 import { roomAudio, unlockRoomAudio, useRoomAudio } from '../systems/audio/roomAudio';
 import { shouldUseEngine } from '../systems/audio/mode';
+import { useBackgroundAudio } from '../systems/audio/background';
 
 interface Props {
     currentVideo: RoomVideoState;
@@ -136,6 +137,8 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
         roomId, currentVideo, transition, queue, isDJ,
         enabled: shouldUseEngine(mixSettings, queue, audioAvailable)
     });
+
+    useBackgroundAudio(currentVideo, audio.active[cur]);
 
     useAutoTransition({
         isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs,
