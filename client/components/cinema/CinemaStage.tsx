@@ -3,7 +3,7 @@
 // shared clock during render and advanced by a timer.
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import CinemaPlayer from './CinemaPlayer';
 import SubtitleMenu from './SubtitleMenu';
@@ -15,6 +15,7 @@ import { useCinemaSync } from '../../systems/cinema/useCinemaSync';
 import { CinemaInfo, cinemaApi, formatBytes, streamUrl, TorrentStats } from '../../services/cinema';
 import { socket } from '../../services/socket';
 import { autoPick, shiftVtt, SubtitleOption } from '../../systems/cinema/subtitles';
+import { videoHeight } from '../../systems/room/videoSize';
 
 // The viewer's subtitle language, so the next film / episode picks it up
 let preferredLang: string | null = null;
@@ -23,6 +24,8 @@ interface Props {
     video: RoomVideoState & { cinema: CinemaInfo };
     isDJ: boolean;
     roomId: string;
+    /** Theater mode: the video grows with the column, up to most of the window height. */
+    large?: boolean;
 }
 
 const formatTime = (s: number | null): string => {
@@ -40,7 +43,8 @@ const formatTime = (s: number | null): string => {
  * everyone else follows. Volume and subtitles are each viewer's own.
  * Mounted per film (keyed by videoId), so its state starts fresh.
  */
-export default function CinemaStage({ video, isDJ, roomId }: Props) {
+export default function CinemaStage({ video, isDJ, roomId, large }: Props) {
+    const { height: windowHeight } = useWindowDimensions();
     const playerRef = useRef<CinemaPlayerHandle | null>(null);
     const { ready, needsTap, stalled, onReady: onSyncReady, onEvent, tapToJoin } = useCinemaSync(video, isDJ, roomId, playerRef);
     // Player errors, keyed by stream so a new stream starts clean
@@ -151,7 +155,11 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
 
     return (
         <View>
-            <View className="w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800">
+            <View
+                className="w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800"
+                // An unbounded width gives the largest 16:9 frame the window height allows
+                style={large ? { maxWidth: videoHeight(Infinity, windowHeight, 'large') * 16 / 9, alignSelf: 'center' } : undefined}
+            >
                 <CinemaPlayer
                     key={video.videoId}
                     ref={playerRef}
