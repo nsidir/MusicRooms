@@ -29,6 +29,8 @@ interface Props {
     audioAvailable?: boolean;
     /** Audio-only room: a short strip with the cover art replaces the video. */
     hideVideo: boolean;
+    /** Every track plays from the server's audio (native): decks show the cover, not YouTube. */
+    serverAudio: boolean;
     /** Audio-only room: the current player's track length (s), for the transport bar. */
     onDuration: (videoId: string, duration: number) => void;
 }
@@ -66,7 +68,7 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  *    mix or gapless switch starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
-export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, onDuration }: Props) {
+export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, serverAudio, onDuration }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const [containerWidth, setContainerWidth] = useState(0);
     const onLayout = useCallback((event: any) => setContainerWidth(event.nativeEvent.layout.width), []);
@@ -158,6 +160,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
                     playerRef={deckRefs[i]}
                     engine={audio.active[i]}
                     hideVideo={hideVideo}
+                    serverAudio={serverAudio}
                     duck={audio.duck}
                     width={width}
                     height={height}

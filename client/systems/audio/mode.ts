@@ -1,10 +1,11 @@
 /**
- * When the room plays through the audio engine: only while DJ Mix is on, the
- * server can deliver track audio, and the platform supports Web Audio.
- * With DJ Mix off, playback is the plain YouTube embeds.
+ * When the room plays through the audio engine: the server can deliver track
+ * audio, the platform supports Web Audio, and either DJ Mix is on or the
+ * platform prefers server audio for every track (native). Otherwise playback
+ * is the plain YouTube embeds.
  */
 import type { MixSettings } from '../mix/types';
-import { audioContextSupported } from './context';
+import { audioContextSupported, PREFER_SERVER_AUDIO } from './context';
 
 /** DJ Mix is on: a transition mode is selected, or custom transitions are queued and honored. */
 export const isDjMixOn = (settings: MixSettings, queue: { transition?: unknown }[]): boolean =>
@@ -22,5 +23,17 @@ export const shouldUseEngine = (
     settings: MixSettings,
     queue: { transition?: unknown }[],
     audioAvailable: boolean | undefined,
-    supported: boolean = isAudioEngineSupported()
-): boolean => isDjMixOn(settings, queue) && !!audioAvailable && supported;
+    supported: boolean = isAudioEngineSupported(),
+    preferServerAudio: boolean = PREFER_SERVER_AUDIO
+): boolean => (preferServerAudio || isDjMixOn(settings, queue)) && !!audioAvailable && supported;
+
+/**
+ * Every music track plays from the server's audio (native, when the server has
+ * it): the stage shows the cover instead of a YouTube player, which only
+ * stands in for a track whose audio failed to load.
+ */
+export const playsServerAudio = (
+    audioAvailable: boolean | undefined,
+    supported: boolean = isAudioEngineSupported(),
+    preferServerAudio: boolean = PREFER_SERVER_AUDIO
+): boolean => preferServerAudio && !!audioAvailable && supported;

@@ -42,6 +42,7 @@ import {
     RoomSettings, allowsMix, allowsRequest, allowsSteal, allowsTracks, genreLabel, normalizeSettings, paletteById, paletteVars,
 } from '../../systems/room/settings';
 import { imageSource } from '../../services/uploads';
+import { playsServerAudio } from '../../systems/audio/mode';
 import { roomCodeKey } from '../../services/rooms';
 import type { ListSong } from '../../services/lists';
 
@@ -172,6 +173,9 @@ export default function Room() {
     const background = imageSource(settings.theme.backgroundUrl);
     const lists = settings.personalLists;
     const tracksOn = allowsTracks(settings);
+    // Native: songs play from the server's audio, so the stage shows the cover and the transport bar
+    const serverAudio = playsServerAudio(roomState.audioAvailable);
+    const coverOnly = settings.hideVideo || serverAudio;
     const seats = roomState.djSeats || [];
     // Who may steal: anyone without a seat (or who isn't the DJ), during a song
     const holdsSeat = !!userId && (lists ? seats.includes(userId) : roomState.djId === userId);
@@ -776,7 +780,8 @@ export default function Room() {
                             isDJ={isDJ}
                             roomId={roomId}
                             audioAvailable={roomState.audioAvailable}
-                            hideVideo={settings.hideVideo}
+                            hideVideo={coverOnly}
+                            serverAudio={serverAudio}
                             onDuration={onDuration}
                         />
                     </PlayerBoundary>
@@ -800,7 +805,7 @@ export default function Room() {
                         currentVideo={roomState.currentVideo}
                         isDJ={isDJ}
                         roomId={roomId}
-                        hideVideo={settings.hideVideo}
+                        hideVideo={coverOnly}
                         playerDuration={playerDuration}
                     />
                 )}
