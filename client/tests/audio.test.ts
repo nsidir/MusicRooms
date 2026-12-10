@@ -49,6 +49,7 @@ class FakeSource extends FakeNode {
     playbackRate = new FakeParam(1);
     started: [number, number] | null = null;
     stopped: number | null = null;
+    onended: (() => void) | null = null;
     start(when = 0, offset = 0) { this.started = [when, offset]; }
     stop(when = 0) { this.stopped = when; }
 }
@@ -522,6 +523,17 @@ test('DJ client reports the end of an engine-played track once', () => {
     clock.now = 1_000_000 + 61_000;
     (engine as unknown as { tick(): void }).tick();
     (engine as unknown as { tick(): void }).tick();
+    assert.deepEqual(ended, ['cur']);
+    engine.clear();
+});
+
+test('the source ending reports the track end without a timer tick (Android pauses timers in the background)', () => {
+    const { engine, ctx, clock, ended } = makeEngine({ buffers: { cur: 60 } });
+    engine.update(input(video({ position: 0, startedAt: 1_000_000 }), null, true));
+    const source = ctx.sources[ctx.sources.length - 1];
+    assert.ok(source.onended, 'the playing source has an ended handler');
+    clock.now = 1_000_000 + 61_000;
+    source.onended!();
     assert.deepEqual(ended, ['cur']);
     engine.clear();
 });
