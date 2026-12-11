@@ -19,9 +19,9 @@ interface Props {
     currentVideo: RoomVideoState;
     isDJ: boolean;
     roomId: string;
-    /** Audio-only room: there are no player controls, so this bar is the transport. */
+    /** No player controls (audio-only room, or native): this bar is the transport. */
     hideVideo: boolean;
-    /** Audio-only room: the current track's length as its player reports it. */
+    /** The current track's length as its player reports it (when this bar is the transport). */
     playerDuration: { videoId: string; duration: number } | null;
 }
 

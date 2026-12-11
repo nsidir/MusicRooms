@@ -7,7 +7,6 @@
 import React, { MutableRefObject, useEffect, useMemo, useReducer, useState } from 'react';
 import { Platform, View } from 'react-native';
 import MusicPlayer from './MusicPlayer';
-import AudioCover from './AudioCover';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import { DeckRole, useSyncPlayer } from '../systems/sync/useSyncPlayer';
 import { clock } from '../systems/sync/Clock';
@@ -15,7 +14,6 @@ import { gainsAt } from '../systems/mix/curves';
 import { RoomTransition } from '../systems/mix/types';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
 import { listenerLevel, useListenerVolume } from '../systems/audio/listenerVolume';
-import { useTrackAudioFailed } from '../systems/audio/roomAudio';
 
 interface Props {
     video: RoomVideoState;
@@ -35,10 +33,10 @@ interface Props {
     /** Audio-only room: the video is covered and the transport bar drives playback. */
     hideVideo: boolean;
     /**
-     * Every track plays from the server's audio (native): the deck shows the
-     * cover, and a YouTube player is mounted only if this track's audio failed.
+     * Nobody can use the player's own controls (audio-only rooms, and native,
+     * whose player has none): the transport bar drives playback.
      */
-    serverAudio: boolean;
+    transportOnly: boolean;
     /** Room playback level (ducked while a transition preview plays). */
     duck: number;
     width: number;
@@ -101,7 +99,7 @@ const useHandoverLevel = (engine: boolean): number => {
 };
 
 /** One of the two player decks. Stacked by DeckStage; only the current deck is interactive. */
-export default function DeckPlayer({ video, role, transition, scheduled, isDJ, roomId, playerRef, engine, hideVideo, serverAudio, duck, width, height }: Props) {
+export default function DeckPlayer({ video, role, transition, scheduled, isDJ, roomId, playerRef, engine, hideVideo, transportOnly, duck, width, height }: Props) {
     // Wake up when a scheduled start arrives, and when the DJ takes back control of it
     useRerenderAt([video.startedAt, scheduled ? video.startedAt + 1500 : null]);
 
@@ -110,13 +108,12 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
         scheduled,
         playerRef,
         followerOnly: engine,
-        covered: hideVideo
+        covered: transportOnly
     });
 
     const gain = useDeckGain(role, transition);
     const youtubeLevel = useHandoverLevel(engine);
     const listener = listenerLevel(useListenerVolume());
-    const audioFailed = useTrackAudioFailed(video.videoId);
 
     const pending = role === 'current' && SyncManager.isPending(video);
     const shouldPause = role === 'preload' || role === 'idle' || pending;
@@ -130,7 +127,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
     // The DJ drives their current deck by hand — except while a mixed-in
     // track is still spinning up, which we start for them.
     // In engine mode the player is a follower like a listener's.
-    const controlled = engine || hideVideo || !isDJ || role !== 'current' || pending
+    const controlled = engine || transportOnly || !isDJ || role !== 'current' || pending
         || (scheduled && clock.now() < video.startedAt + 1500);
 
     const isCurrent = role === 'current';
@@ -151,20 +148,21 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
                 zIndex: isCurrent ? 2 : 1
             }}
         >
-            {serverAudio && !audioFailed ? <AudioCover video={video} /> : <MusicPlayer
+            <MusicPlayer
                 videoState={playerVideo}
                 isDJ={isDJ}
                 controlled={controlled}
                 volume={gain * duck * youtubeLevel * listener * 100}
                 allowJoinOverlay={isCurrent && !engine}
                 hideVideo={hideVideo}
+                engine={engine}
                 playerRef={playerRef}
                 width={width}
                 height={height}
                 onReady={onReady}
                 onChangeState={onChangeState}
                 onPlayerError={onPlayerError}
-            />}
+            />
         </View>
     );
 }

@@ -20,7 +20,7 @@ import { AsyncLRU } from '../systems/audio/lru';
 import { activeTransition, automationKey, expectedPosition, planDecks } from '../systems/audio/plan';
 import { previewTimeline } from '../systems/audio/previewTimeline';
 import { RoomAudioEngine, EngineDeps } from '../systems/audio/engine';
-import { isDjMixOn, playsServerAudio, shouldUseEngine } from '../systems/audio/mode';
+import { isDjMixOn, shouldUseEngine } from '../systems/audio/mode';
 import { DEFAULT_MIX_SETTINGS, MixSettings, RoomTransition } from '../systems/mix/types';
 import { BufferLike, CtxLike } from '../systems/audio/graph';
 
@@ -615,17 +615,6 @@ test('engine only with DJ Mix on, audio available and Web Audio supported', () =
     assert.equal(shouldUseEngine(settings(), [], true, true), false);
     // Default support check: no Web Audio under node
     assert.equal(shouldUseEngine(on, [], true), false);
-});
-
-test('native prefers server audio for every track, DJ Mix or not', () => {
-    const off = settings();
-    assert.equal(shouldUseEngine(off, [], true, true, true), true);
-    assert.equal(shouldUseEngine(off, [], false, true, true), false);
-    assert.equal(shouldUseEngine(off, [], true, false, true), false);
-    assert.equal(playsServerAudio(true, true, true), true);
-    assert.equal(playsServerAudio(true, true, false), false, 'web keeps the YouTube players');
-    assert.equal(playsServerAudio(undefined, true, true), false);
-    assert.equal(playsServerAudio(true, false, true), false);
 });
 
 // --- Tempo ramps (beat-matching) ---

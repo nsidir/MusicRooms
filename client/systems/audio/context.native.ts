@@ -8,12 +8,6 @@ import { AudioContext } from 'react-native-audio-api';
 /** The engine is written against Web Audio types; the native context matches them structurally. */
 export type EngineAudioContext = globalThis.AudioContext;
 
-/**
- * Native plays every music track from the server's audio (when it has it),
- * not only with DJ Mix on: the YouTube embed brings ads and stalls on phones.
- */
-export const PREFER_SERVER_AUDIO = true;
-
 /** Decoded tracks kept in memory: the playing deck, the outgoing one, the next. */
 export const BUFFER_CACHE = { maxEntries: 3, maxSizeMB: 300 };
 

@@ -1,5 +1,5 @@
 /**
- * Native background playback for the room's server audio:
+ * Native background playback for the room's music (stream or server audio):
  * - on (default): a media notification for the current song, which runs
  *   Android's foreground service so the app keeps playing; iOS plays in the
  *   background through the `playback` audio session (UIBackgroundModes audio,
@@ -39,16 +39,16 @@ AppState.addEventListener('change', state => {
 });
 
 /**
- * Keep the media notification in step with the room's song (only while the
- * engine plays it). The DJ gets working play / pause buttons; listeners get none.
+ * Keep the media notification in step with the room's song. The DJ gets
+ * working play / pause buttons; listeners get none.
  */
-export const useBackgroundAudio = (video: RoomVideoState | null, engine: boolean, roomId: string, isDJ: boolean) => {
+export const useBackgroundAudio = (video: RoomVideoState | null, roomId: string, isDJ: boolean) => {
     const enabled = useBackgroundPlayback();
-    const show = enabled && engine && !!video;
+    const show = enabled && !!video;
     const title = video?.title || video?.videoId;
     const videoId = video?.videoId;
     const paused = !!video?.paused;
-    const duration = videoId ? roomAudio.duration(videoId) : null;
+    const duration = (videoId ? roomAudio.duration(videoId) : null) ?? video?.analysis?.duration ?? null;
 
     // The buttons act on the room as it is when pressed
     const latest = useRef({ video, roomId });
