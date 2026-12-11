@@ -10,15 +10,18 @@ import { Ionicons } from '@expo/vector-icons';
 import { socket } from '../services/socket';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import { roomAudio, useRoomAudioSnapshot } from '../systems/audio/roomAudio';
+import { pauseRoom, resumeRoom } from '../systems/sync/transport';
 import VolumeControl from './VolumeControl';
+import BackgroundPlaybackToggle from './BackgroundPlaybackToggle';
+import DownloadButton from './DownloadButton';
 
 interface Props {
     currentVideo: RoomVideoState;
     isDJ: boolean;
     roomId: string;
-    /** Audio-only room: there are no player controls, so this bar is the transport. */
+    /** No player controls (audio-only room, or native): this bar is the transport. */
     hideVideo: boolean;
-    /** Audio-only room: the current track's length as its player reports it. */
+    /** The current track's length as its player reports it (when this bar is the transport). */
     playerDuration: { videoId: string; duration: number } | null;
 }
 
@@ -101,13 +104,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
         setTimeout(() => setScrubState(cur => (cur?.value === p ? null : cur)), 2000);
     };
 
-    const togglePlay = () => {
-        if (currentVideo.paused) {
-            socket.emit('resume_video', { roomId, position: currentVideo.position });
-        } else {
-            socket.emit('pause_video', { roomId, position: SyncManager.getExpectedTime(currentVideo) });
-        }
-    };
+    const togglePlay = () => (currentVideo.paused ? resumeRoom(roomId, currentVideo) : pauseRoom(roomId, currentVideo));
 
     const skip = () => socket.emit('play_next', { roomId });
 
@@ -170,6 +167,8 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
             </Text>
 
             <VolumeControl />
+            <BackgroundPlaybackToggle />
+            <DownloadButton video={currentVideo} />
 
             {isDJ && (
                 <TouchableOpacity onPress={skip} accessibilityLabel="Skip" className="p-2 ml-1">

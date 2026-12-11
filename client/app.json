@@ -51,6 +51,20 @@
         {
           "photosPermission": "Pick images to share in the chat and to use as room backgrounds."
         }
+      ],
+      "react-native-audio-api",
+      [
+        "expo-video",
+        {
+          "supportsBackgroundPlayback": true,
+          "supportsPictureInPicture": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "granularPermissions": ["audio"]
+        }
       ]
     ],
     "experiments": {

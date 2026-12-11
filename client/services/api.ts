@@ -1,10 +1,11 @@
 import { SERVER_URL } from './socket';
+import { serverFetch } from './serverFetch';
 
 export const API_URL = SERVER_URL;
 
 export const api = {
     async post(endpoint: string, body: any) {
-        const response = await fetch(`${API_URL}${endpoint}`, {
+        const response = await serverFetch(`${API_URL}${endpoint}`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -21,7 +22,7 @@ export const api = {
 
     async get(endpoint: string, token: string, userId: string) {
         const connector = endpoint.includes('?') ? '&' : '?';
-        const response = await fetch(`${API_URL}${endpoint}${connector}userId=${userId}&token=${token}`, {
+        const response = await serverFetch(`${API_URL}${endpoint}${connector}userId=${userId}&token=${token}`, {
             method: 'GET',
             headers: {
                 'Content-Type': 'application/json',

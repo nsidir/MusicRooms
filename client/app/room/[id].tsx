@@ -1,12 +1,15 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
 import UserPopup, { PopupTarget } from '../../components/UserPopup';
 import DeckStage from '../../components/DeckStage';
 import PlayerBoundary from '../../components/PlayerBoundary';
+import ConnectionBanner from '../../components/room/ConnectionBanner';
+import { stop as stopOfflineMusic } from '../../systems/offline/player';
 import TransportBar from '../../components/TransportBar';
 import MixPanel from '../../components/mix/MixPanel';
 import TransitionEditor from '../../components/mix/TransitionEditor';
@@ -15,6 +18,7 @@ import { MetaBadges } from '../../components/mix/ui';
 import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
 import { DraggableList } from '../../components/mix/DraggableList';
 import { useEdgeScroll } from '../../components/mix/edgeScroll';
+import { useKeyboardPadding } from '../../hooks/use-keyboard-padding';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
@@ -42,6 +46,7 @@ import {
 import { imageSource } from '../../services/uploads';
 import { roomCodeKey } from '../../services/rooms';
 import type { ListSong } from '../../services/lists';
+import { serverFetch } from '../../services/serverFetch';
 
 interface SearchResult {
     videoId: string;
@@ -160,6 +165,8 @@ export default function Room() {
     const [joinDenied, setJoinDenied] = useState<'code_required' | 'bad_code' | null>(null);
     const [optionsOpen, setOptionsOpen] = useState(false);
     const [isGuest, setIsGuest] = useState(true);
+    // The phone's own music and the room share the audio output
+    useEffect(() => { stopOfflineMusic(); }, []);
     // Audio-only rooms: the current track's length, as its player reports it
     const [playerDuration, setPlayerDuration] = useState<{ videoId: string; duration: number } | null>(null);
     const onDuration = useCallback((videoId: string, duration: number) => setPlayerDuration(prev =>
@@ -170,6 +177,8 @@ export default function Room() {
     const background = imageSource(settings.theme.backgroundUrl);
     const lists = settings.personalLists;
     const tracksOn = allowsTracks(settings);
+    // Audio-only rooms and native (whose player has no controls): the transport bar drives playback
+    const transportOnly = settings.hideVideo || Platform.OS !== 'web';
     const seats = roomState.djSeats || [];
     // Who may steal: anyone without a seat (or who isn't the DJ), during a song
     const holdsSeat = !!userId && (lists ? seats.includes(userId) : roomState.djId === userId);
@@ -344,7 +353,7 @@ export default function Room() {
         setSearching(true);
         setSearchResults([]);
         try {
-            const res = await fetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
+            const res = await serverFetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Search failed');
             setSearchResults(data.results || []);
@@ -543,8 +552,8 @@ export default function Room() {
     const { width } = useWindowDimensions();
     const isDesktop = width > 600;
     const Container = isWeb ? View : SafeAreaView;
-    const Wrapper = isWeb ? View : KeyboardAvoidingView;
-    const wrapperProps = isWeb ? { style: { flex: 1 } } : { behavior: 'padding' as const, style: { flex: 1 } };
+    // Mobile: the chat input sits right above the keyboard
+    const keyboardPadding = useKeyboardPadding();
 
     const renderDjRequestBanner = () => djRequest && (
         <View className="bg-surface border border-primary/60 rounded-xl p-3 mb-3 flex-row items-center justify-between">
@@ -775,6 +784,7 @@ export default function Room() {
                             roomId={roomId}
                             audioAvailable={roomState.audioAvailable}
                             hideVideo={settings.hideVideo}
+                            transportOnly={transportOnly}
                             onDuration={onDuration}
                         />
                     </PlayerBoundary>
@@ -798,7 +808,7 @@ export default function Room() {
                         currentVideo={roomState.currentVideo}
                         isDJ={isDJ}
                         roomId={roomId}
-                        hideVideo={settings.hideVideo}
+                        hideVideo={transportOnly}
                         playerDuration={playerDuration}
                     />
                 )}
@@ -1053,7 +1063,8 @@ export default function Room() {
                     </View>
                 </View>
 
-                <Wrapper {...(wrapperProps as any)}>
+                <View style={{ flex: 1, paddingBottom: keyboardPadding }}>
+                    <ConnectionBanner />
                     {isDesktop ? (
                         <View className="flex-1 flex-row gap-4 h-full">
                             {/* Scrollable player column: queue + track input must stay reachable
@@ -1098,7 +1109,7 @@ export default function Room() {
                             </View>
                         </View>
                     )}
-                </Wrapper>
+                </View>
             </View>
             {cinemaOpen && (
                 <CinemaBrowser

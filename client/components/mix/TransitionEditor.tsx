@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Bars, HoldBars, QueueItem, TrackMeta, TransitionSpec } from '../../systems/mix/types';
 import {
@@ -48,6 +49,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
  * Mount it per track (keyed by uid) — its draft is initialised on mount.
  */
 export default function TransitionEditor({ visible, from, to, defaultLabel, audioAvailable, onSave, onRemove, onClose }: Props) {
+    const insets = useSafeAreaInsets();
     const [spec, setSpec] = useState<TransitionSpec>(() => to.transition || autoTransition(from, to));
     const [page, setPage] = useState<AutomationPage>('volume');
     const [sheetOpen, setSheetOpen] = useState(false);
@@ -134,7 +136,7 @@ export default function TransitionEditor({ visible, from, to, defaultLabel, audi
 
     return (
         <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-            <View className="flex-1 bg-[#121212]">
+            <View className="flex-1 bg-[#121212]" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
                 <View style={{ width: '100%', maxWidth: 720, alignSelf: 'center', flex: 1 }}>
                     {/* Header */}
                     <View className="flex-row items-center px-4 pt-4 pb-2">

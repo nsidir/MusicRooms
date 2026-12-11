@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { ALL_KEYS, toCamelot } from '../../systems/mix/camelot';
 import { useTapTempo } from '../../systems/mix/useTapTempo';
@@ -24,6 +25,7 @@ const parseBpm = (text: string): number | null => {
  * Mount it per track (keyed by uid) — its draft is initialised on mount.
  */
 export default function TrackMetaEditor({ visible, title, meta, onSave, onClose }: Props) {
+    const insets = useSafeAreaInsets();
     const [bpmText, setBpmText] = useState(() => (meta.bpm ? String(meta.bpm) : ''));
     const [key, setKey] = useState<string | null>(() => toCamelot(meta.key)?.code ?? null);
     const tapper = useTapTempo();
@@ -43,7 +45,7 @@ export default function TrackMetaEditor({ visible, title, meta, onSave, onClose 
 
     return (
         <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-            <View className="flex-1 bg-black/70 justify-center items-center p-4">
+            <View className="flex-1 bg-black/70 justify-center items-center p-4" style={{ paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }}>
                 <View className="bg-surface rounded-2xl border border-gray-700 w-full" style={{ maxWidth: 480, maxHeight: '92%' }}>
                     <View className="flex-row items-center justify-between px-4 pt-4 pb-2">
                         <View className="flex-1 mr-2">

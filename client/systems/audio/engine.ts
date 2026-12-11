@@ -186,6 +186,9 @@ export class RoomAudioEngine {
         this.master.connect(this.listener);
         this.listener.connect(ctx.destination);
         this.decks = [new DeckGraph(ctx, this.master), new DeckGraph(ctx, this.master)];
+        // A source running out reports the track end straight away: on Android the
+        // tick timer doesn't run while the app is in the background
+        this.decks.forEach(d => { d.onVoiceEnded = () => this.checkTrackEnd(); });
     }
 
     private bufferFor(deck: number, videoId: string): BufferLike | null {

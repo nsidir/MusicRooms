@@ -207,6 +207,8 @@ npm run ios        # iOS simulator/device
 
 > **Connecting from a phone:** on web the client auto-derives the server address from the page URL. For native builds, set `NATIVE_SERVER_IP` in `client/services/socket.ts` to your machine's LAN IP.
 
+**Android releases.** Every push to the Android pull request (branch `fix/mobile-safe-area`; other PRs skip it) builds an APK with the EAS `preview` profile (pointed at the public server) and publishes it as a GitHub prerelease named `android-pr<PR number>-<run number>` ([`.github/workflows/android-release.yml`](.github/workflows/android-release.yml)), so a change can be tried on a phone before it is merged. A newer push to the same PR cancels a build still running. The build runs on GitHub's runner with `eas build --local`, so it uses no EAS build quota. The `preview` profile builds for 64-bit ARM (`arm64-v8a`) only, which nearly every current phone uses: about half the build time and APK size of all four architectures. It needs an Expo access token in the `EXPO_TOKEN` repository secret and the app's Android keystore stored on EAS (`cd client && npx eas credentials -p android` once).
+
 ### Try it
 
 Open two browser tabs → create a room in one, join it from the other → search for a song (or paste any YouTube link) → pause, seek, and skip as the DJ and watch the other tab follow.

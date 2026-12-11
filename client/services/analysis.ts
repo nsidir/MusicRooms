@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { API_URL } from './api';
 import { FullAnalysis } from '../systems/mix/types';
+import { serverFetch } from './serverFetch';
 
 export type AnalysisState =
     | { status: 'ready'; analysis: FullAnalysis }
@@ -18,7 +19,7 @@ export const fetchAnalysis = async (videoId: string): Promise<AnalysisState> => 
     if (hit) return { status: 'ready', analysis: hit };
 
     try {
-        const res = await fetch(`${API_URL}/api/analysis/${encodeURIComponent(videoId)}`);
+        const res = await serverFetch(`${API_URL}/api/analysis/${encodeURIComponent(videoId)}`);
         if (res.status === 202) return { status: 'pending' };
         const data = await res.json().catch(() => ({}));
         if (!res.ok) return { status: 'unavailable', reason: data.error || 'Analysis unavailable' };

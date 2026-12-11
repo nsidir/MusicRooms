@@ -1,8 +1,9 @@
 import { API_URL } from './api';
+import { serverFetch } from './serverFetch';
 
 /** The private room an invite code opens. */
 export const lookupInviteCode = async (code: string): Promise<{ roomId: string; name: string; code: string }> => {
-    const res = await fetch(`${API_URL}/api/rooms/code/${encodeURIComponent(code.trim())}`);
+    const res = await serverFetch(`${API_URL}/api/rooms/code/${encodeURIComponent(code.trim())}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'No room with that code');
     return data;

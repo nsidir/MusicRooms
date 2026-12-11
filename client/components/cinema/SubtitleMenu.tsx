@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { groupSubtitles, SubtitleOption } from '../../systems/cinema/subtitles';
 
@@ -19,6 +20,7 @@ const formatOffset = (s: number) => `${s > 0 ? '+' : ''}${s.toFixed(1)} s`;
 
 /** Bottom sheet: subtitle language / file, and a timing offset. Per viewer. */
 export default function SubtitleMenu({ options, error, selectedId, loadingId, offset, preferredLang, onSelect, onOffset, onClose }: Props) {
+    const insets = useSafeAreaInsets();
     const groups = options ? groupSubtitles(options, preferredLang) : [];
     const selectedLang = options?.find(o => o.id === selectedId)?.lang ?? null;
     const [openLang, setOpenLang] = useState<string | null>(selectedLang ?? preferredLang);
@@ -37,7 +39,7 @@ export default function SubtitleMenu({ options, error, selectedId, loadingId, of
     return (
         <Modal visible transparent animationType="fade" onRequestClose={onClose}>
             <Pressable onPress={onClose} className="flex-1 bg-black/60 justify-end items-center">
-                <Pressable className="bg-[#282828] w-full rounded-t-2xl pb-6 pt-3" style={{ maxWidth: 560, maxHeight: '80%' }}>
+                <Pressable className="bg-[#282828] w-full rounded-t-2xl pb-6 pt-3" style={{ maxWidth: 560, maxHeight: '80%', paddingBottom: insets.bottom + 24 }}>
                     <View className="self-center w-10 h-1 rounded-full bg-gray-600 mb-3" />
                     <Text className="text-white font-bold px-5 mb-1">Subtitles</Text>
                     <Text className="text-gray-500 text-xs px-5 mb-2">Only you see your choice.</Text>

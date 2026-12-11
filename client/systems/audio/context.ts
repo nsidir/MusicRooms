@@ -6,6 +6,9 @@
 /** The context type the engine works with (react-native-audio-api mirrors it). */
 export type EngineAudioContext = AudioContext;
 
+/** Decoded tracks kept in memory (decoded PCM is big: ~110 MB for 5 min of 48 kHz stereo). */
+export const BUFFER_CACHE = { maxEntries: 5, maxSizeMB: 600 };
+
 let shared: AudioContext | null = null;
 const stateListeners = new Set<() => void>();
 

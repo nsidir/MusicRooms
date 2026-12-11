@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { API_URL } from './api';
 import { authHeaders } from './authHeaders';
+import { serverFetch } from './serverFetch';
 
 /** An image picked from the device, ready to upload. */
 export interface PickedImage {
@@ -64,7 +65,7 @@ export const pickImage = (): Promise<PickedImage | null> => (Platform.OS === 'we
 /** Upload an image; resolves to its server path (/api/uploads/…). */
 export const uploadImage = async (image: PickedImage): Promise<string> => {
     if (image.blob.size > MAX_UPLOAD_BYTES) throw new Error('Images can be up to 5 MB');
-    const res = await fetch(`${API_URL}/api/uploads`, {
+    const res = await serverFetch(`${API_URL}/api/uploads`, {
         method: 'POST',
         headers: { ...(await authHeaders()), 'Content-Type': image.blob.type || 'application/octet-stream' },
         body: image.blob,
