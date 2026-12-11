@@ -8,6 +8,8 @@ import { RoomVideoState } from '../../systems/sync/SyncManager';
 import UserPopup, { PopupTarget } from '../../components/UserPopup';
 import DeckStage from '../../components/DeckStage';
 import PlayerBoundary from '../../components/PlayerBoundary';
+import ConnectionBanner from '../../components/room/ConnectionBanner';
+import { stop as stopOfflineMusic } from '../../systems/offline/player';
 import TransportBar from '../../components/TransportBar';
 import MixPanel from '../../components/mix/MixPanel';
 import TransitionEditor from '../../components/mix/TransitionEditor';
@@ -44,6 +46,7 @@ import {
 import { imageSource } from '../../services/uploads';
 import { roomCodeKey } from '../../services/rooms';
 import type { ListSong } from '../../services/lists';
+import { serverFetch } from '../../services/serverFetch';
 
 interface SearchResult {
     videoId: string;
@@ -162,6 +165,8 @@ export default function Room() {
     const [joinDenied, setJoinDenied] = useState<'code_required' | 'bad_code' | null>(null);
     const [optionsOpen, setOptionsOpen] = useState(false);
     const [isGuest, setIsGuest] = useState(true);
+    // The phone's own music and the room share the audio output
+    useEffect(() => { stopOfflineMusic(); }, []);
     // Audio-only rooms: the current track's length, as its player reports it
     const [playerDuration, setPlayerDuration] = useState<{ videoId: string; duration: number } | null>(null);
     const onDuration = useCallback((videoId: string, duration: number) => setPlayerDuration(prev =>
@@ -348,7 +353,7 @@ export default function Room() {
         setSearching(true);
         setSearchResults([]);
         try {
-            const res = await fetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
+            const res = await serverFetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Search failed');
             setSearchResults(data.results || []);
@@ -1059,6 +1064,7 @@ export default function Room() {
                 </View>
 
                 <View style={{ flex: 1, paddingBottom: keyboardPadding }}>
+                    <ConnectionBanner />
                     {isDesktop ? (
                         <View className="flex-1 flex-row gap-4 h-full">
                             {/* Scrollable player column: queue + track input must stay reachable

@@ -10,6 +10,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import RoomOptionsModal from '../components/room/RoomOptionsModal';
 import { CONTENT_OPTIONS, ContentType, GENRES, RoomSettings, genreLabel, paletteById } from '../systems/room/settings';
 import { lookupInviteCode, roomCodeKey } from '../services/rooms';
+import { isOffline, useConnection } from '../services/connection';
+import OfflinePanel from '../components/OfflinePanel';
+import MyMusic from '../components/offline/MyMusic';
+import PlayerBar from '../components/offline/PlayerBar';
 
 const CONTENT_ICONS: Record<ContentType, keyof typeof Ionicons.glyphMap> = {
     all: 'apps-outline',
@@ -31,6 +35,8 @@ export default function HomeScreen() {
     const [genreFilter, setGenreFilter] = useState('any');
     const [contentFilter, setContentFilter] = useState<ContentType | 'any'>('any');
     const router = useRouter();
+    const connection = useConnection();
+    const offline = isOffline(connection);
 
     useEffect(() => {
         const init = async () => {
@@ -180,6 +186,16 @@ export default function HomeScreen() {
         </TouchableOpacity>
     );
 
+    // Server unreachable (or no internet): the app is the phone's music library
+    if (offline && Platform.OS !== 'web') {
+        return (
+            <SafeAreaView className="flex-1 bg-dark pt-4">
+                <MyMusic />
+                <StatusBar style="light" />
+            </SafeAreaView>
+        );
+    }
+
     return (
         <SafeAreaView className="flex-1 bg-dark">
             <KeyboardAvoidingView
@@ -238,14 +254,15 @@ export default function HomeScreen() {
                         <TouchableOpacity
                             onPress={() => router.push('/downloads')}
                             className="flex-row items-center bg-surface border border-gray-700 px-3 py-1.5 rounded-full mt-3"
-                            accessibilityLabel="Downloads"
+                            accessibilityLabel="My music"
                         >
-                            <Ionicons name="download-outline" size={14} color="#ccc" />
-                            <Text className="text-gray-300 text-xs font-bold ml-1">Downloads</Text>
+                            <Ionicons name="musical-notes-outline" size={14} color="#ccc" />
+                            <Text className="text-gray-300 text-xs font-bold ml-1">My music</Text>
                         </TouchableOpacity>
                     )}
                 </View>
 
+                {offline ? <OfflinePanel connection={connection} /> : (<>
                 {/* Auth Section */}
                 <View className="mb-6">
                     {!isAuthenticated && (
@@ -391,8 +408,12 @@ export default function HomeScreen() {
                     )}
                 </View>
 
+                </>)}
+
                 <StatusBar style="light" />
             </KeyboardAvoidingView>
+            {/* Music started offline keeps playing when the server comes back */}
+            <PlayerBar />
             {optionsOpen && (
                 <RoomOptionsModal
                     visible

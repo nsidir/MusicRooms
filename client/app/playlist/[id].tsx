@@ -10,6 +10,7 @@ import { DraggableList } from "../../components/mix/DraggableList";
 import { thumbnailUrl } from "../../components/mix/ui";
 import { moveItem } from "../../systems/mix/reorder";
 import { API_URL } from "../../services/api";
+import { serverFetch } from "../../services/serverFetch";
 import {
   ListSong, deleteSavedList, fetchSavedLists, saveList, updateSavedList,
 } from "../../services/lists";
@@ -95,7 +96,7 @@ export default function PlaylistEditor() {
     if (!q) return;
     setSearching(true);
     try {
-      const res = await fetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
+      const res = await serverFetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Search failed");
       setResults(data.results || []);

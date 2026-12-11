@@ -1,11 +1,14 @@
 /**
- * Songs saved on the phone for offline listening: the server's audio for the
- * track (GET /api/audio/:videoId, m4a) and its cover, in the app's documents
- * folder, with a small JSON index. Works without the server once saved.
+ * Songs saved on the phone for offline listening: the track's audio (m4a,
+ * straight from YouTube, or the server's GET /api/audio/:videoId when that
+ * fails) and its cover, in the app's documents folder, with a small JSON
+ * index. Plays without the server or a connection once saved.
  */
 import { useSyncExternalStore } from 'react';
 import { Directory, File, Paths } from 'expo-file-system';
 import { audioUrl } from '../systems/audio/buffers';
+import { resolveStream } from '../systems/stream/resolve';
+import { STREAM_USER_AGENT } from '../systems/stream/youtube';
 import { DownloadedTrack, parseLibrary, withoutTrack, withTrack } from '../systems/offline/library';
 
 export const downloadsSupported = true;
@@ -51,6 +54,50 @@ const writeBytes = (file: File, bytes: Uint8Array) => {
     file.write(bytes);
 };
 
+/** YouTube serves big files faster in ranges than in one request. */
+const CHUNK_BYTES = 10 * 1024 * 1024;
+
+const fromYouTube = async (videoId: string): Promise<Uint8Array> => {
+    const stream = await resolveStream(videoId, true);
+    if (stream.contentType !== 'progressive') throw new Error('No single-file stream');
+    const parts: Uint8Array[] = [];
+    for (let start = 0; ; start += CHUNK_BYTES) {
+        const res = await fetch(`${stream.uri}&range=${start}-${start + CHUNK_BYTES - 1}`, { headers: { 'User-Agent': STREAM_USER_AGENT } });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const part = new Uint8Array(await res.arrayBuffer());
+        parts.push(part);
+        if (part.byteLength < CHUNK_BYTES) break;
+    }
+    const bytes = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+    let offset = 0;
+    for (const p of parts) {
+        bytes.set(p, offset);
+        offset += p.byteLength;
+    }
+    if (bytes.byteLength === 0) throw new Error('Empty stream');
+    return bytes;
+};
+
+const fromServer = async (videoId: string): Promise<Uint8Array> => {
+    let res: Response;
+    try {
+        res = await fetch(audioUrl(videoId));
+    } catch {
+        throw new Error('Couldn\u2019t download this song. Check your connection and try again.');
+    }
+    if (!res.ok) throw new Error('Couldn\u2019t download this song right now. Try again later.');
+    return new Uint8Array(await res.arrayBuffer());
+};
+
+/** The song's audio: from YouTube directly, else from the server. */
+const fetchAudio = async (videoId: string): Promise<Uint8Array> => {
+    try {
+        return await fromYouTube(videoId);
+    } catch {
+        return fromServer(videoId);
+    }
+};
+
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
@@ -65,16 +112,7 @@ export const downloadTrack = async (videoId: string, title: string): Promise<voi
     if (read().saving.includes(videoId)) return;
     update({ saving: [...read().saving, videoId] });
     try {
-        let res: Response;
-        try {
-            res = await fetch(audioUrl(videoId));
-        } catch {
-            throw new Error('Could not reach the server');
-        }
-        if (!res.ok) {
-            throw new Error(res.status === 503 ? 'The server can\'t provide audio right now' : `Download failed (HTTP ${res.status})`);
-        }
-        const bytes = new Uint8Array(await res.arrayBuffer());
+        const bytes = await fetchAudio(videoId);
         const audio = new File(dir, `${videoId}.m4a`);
         writeBytes(audio, bytes);
 

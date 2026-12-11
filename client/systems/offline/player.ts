@@ -1,18 +1,21 @@
 /** Web: offline playback is a mobile-app feature (see player.native.ts). */
-import type { DownloadedTrack } from './library';
-import type { OfflinePlayerState } from './player.native';
+import type { PlaylistSong } from './library';
+import type { OfflinePlayerState, OfflineProgress } from './player.native';
 
-export type { OfflinePlayerState };
+export type { OfflinePlayerState, OfflineProgress };
 
-const IDLE: OfflinePlayerState = { track: null, playing: false, loading: false, position: 0, since: 0, duration: 0, error: null };
+const IDLE: OfflinePlayerState = { queue: [], index: -1, playlistId: null, playing: false, loading: false, error: null };
+const NO_PROGRESS: OfflineProgress = { position: 0, duration: 0 };
 
 export const offlinePlaybackSupported = false;
-export const offlinePosition = (_s?: OfflinePlayerState): number => 0;
-export const playTrack = async (_track: DownloadedTrack) => { };
+export const currentSong = (_s?: OfflinePlayerState): PlaylistSong | null => null;
+export const playQueue = async (_queue: PlaylistSong[], _index: number, _playlistId: string | null = null) => { };
 export const pause = () => { };
-export const resume = async () => { };
+export const resume = () => { };
 export const toggle = () => { };
-export const seek = async (_seconds: number) => { };
+export const seek = (_seconds: number) => { };
 export const next = async () => { };
+export const previous = async () => { };
 export const stop = () => { };
 export const useOfflinePlayer = (): OfflinePlayerState => IDLE;
+export const useOfflineProgress = (): OfflineProgress => NO_PROGRESS;

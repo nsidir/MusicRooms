@@ -1,168 +1,187 @@
 /**
- * Plays songs saved for offline listening (services/downloads) straight from
- * the phone, without the server: one decoded song at a time on the shared
- * audio context, moving on to the next saved song when one ends. Shows its
- * own media notification with play / pause / next.
+ * Plays the phone's own music (the offline library) without the server: a
+ * queue of songs (all downloads, or a playlist) in a native player that
+ * streams from the saved file, so it starts at once. A song that isn't
+ * downloaded streams straight from YouTube when there is internet, and is
+ * skipped when there isn't. Audio files from the phone play from their copy
+ * in the library. Shows a media notification (play / pause / seek).
  */
 import { useSyncExternalStore } from 'react';
-import { PlaybackNotificationManager } from 'react-native-audio-api';
-import { getAudioContext, resumeAudioContext } from '../audio/context.native';
-// Registers the "background playback off" handling (suspend while the app is away)
-import '../audio/background';
+import { createVideoPlayer } from 'expo-video';
 import { getDownloads } from '../../services/downloads';
-import { DownloadedTrack, nextIndex } from './library';
+import { getDeviceSongs } from '../../services/deviceSongs';
+import { getConnection } from '../../services/connection';
+import { resolveStream } from '../stream/resolve';
+import { STREAM_USER_AGENT } from '../stream/youtube';
+import { getBackgroundPlayback } from '../audio/backgroundPlayback';
+import { isLocalSong, nextIndex, PlaylistSong, prevIndex } from './library';
 
 export interface OfflinePlayerState {
-    track: DownloadedTrack | null;
+    /** What is playing: the song list it came from, and where in it. */
+    queue: PlaylistSong[];
+    index: number;
+    /** The playlist being played, or null for all downloads. */
+    playlistId: string | null;
     playing: boolean;
     loading: boolean;
-    /** Position (s) at `since`; while playing it advances from there. */
-    position: number;
-    since: number;
-    duration: number;
     error: string | null;
 }
 
-const IDLE: OfflinePlayerState = { track: null, playing: false, loading: false, position: 0, since: 0, duration: 0, error: null };
+export interface OfflineProgress {
+    position: number;
+    duration: number;
+}
+
+const IDLE: OfflinePlayerState = { queue: [], index: -1, playlistId: null, playing: false, loading: false, error: null };
 
 let state = IDLE;
+let progress: OfflineProgress = { position: 0, duration: 0 };
 const listeners = new Set<() => void>();
+const progressListeners = new Set<() => void>();
+
 const set = (next: Partial<OfflinePlayerState>) => {
     state = { ...state, ...next };
     listeners.forEach(l => l());
 };
+const setProgress = (next: OfflineProgress) => {
+    if (next.position === progress.position && next.duration === progress.duration) return;
+    progress = next;
+    progressListeners.forEach(l => l());
+};
 
-let buffer: AudioBuffer | null = null;
-let source: AudioBufferSourceNode | null = null;
-// Bumped on every start / stop, so a stale source's `ended` (or a slow decode) is ignored
+/** Restart the song instead of going back, past this far in (s). */
+const RESTART_AFTER_S = 3;
+
+const player = createVideoPlayer(null);
+player.timeUpdateEventInterval = 0.25;
+player.showNowPlayingNotification = true;
+
+const readDuration = () => (Number.isFinite(player.duration) && player.duration > 0 ? player.duration : 0);
+
+player.addListener('timeUpdate', ({ currentTime }) => setProgress({ position: currentTime, duration: readDuration() }));
+player.addListener('playingChange', ({ isPlaying }) => {
+    // Paused from the notification, or playing again: keep the buttons in step
+    if (!state.loading) set({ playing: isPlaying || (state.playing && player.status === 'loading') });
+});
+player.addListener('statusChange', ({ status }) => {
+    if (status === 'readyToPlay') {
+        set({ loading: false });
+        setProgress({ position: player.currentTime, duration: readDuration() });
+    } else if (status === 'error') {
+        set({ loading: false, playing: false, error: 'This song could not be played' });
+    }
+});
+player.addListener('playToEnd', () => { void next(); });
+
+export const currentSong = (s: OfflinePlayerState = state): PlaylistSong | null => s.queue[s.index] ?? null;
+
+/** The song's file on the phone: saved from YouTube, or one of the phone's own. */
+const onPhone = (videoId: string) =>
+    getDownloads().find(t => t.videoId === videoId) ?? getDeviceSongs().find(t => t.videoId === videoId);
+
+const artwork = (videoId: string): string | undefined => onPhone(videoId)?.thumbnail
+    ?? (isLocalSong(videoId) ? undefined : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`);
+
+/** Can play now: downloaded, or streamable over the internet. */
+const playable = (song: PlaylistSong) => !!onPhone(song.videoId)
+    || (!isLocalSong(song.videoId) && getConnection().internet);
+
+// Bumped on every load, so a slow stream lookup for an old song is ignored
 let generation = 0;
 
-/** Where playback is now (s). */
-export const offlinePosition = (s: OfflinePlayerState = state): number =>
-    s.playing ? Math.min(s.duration, s.position + (Date.now() - s.since) / 1000) : s.position;
+const load = async (queue: PlaylistSong[], index: number, playlistId: string | null) => {
+    const gen = ++generation;
+    const song = queue[index];
+    if (!song) return stop();
+    set({ queue, index, playlistId, loading: true, playing: true, error: null });
+    setProgress({ position: 0, duration: 0 });
+    player.staysActiveInBackground = getBackgroundPlayback();
 
-const stopSource = () => {
-    generation++;
-    try { source?.stop(); } catch { /* not started */ }
-    source?.disconnect();
-    source = null;
-};
-
-const startAt = async (offset: number) => {
-    const ctx = getAudioContext();
-    if (!ctx || !buffer) return;
-    stopSource();
-    const gen = generation;
-    await resumeAudioContext();
+    const saved = onPhone(song.videoId);
+    let uri = saved?.audio ?? null;
+    if (!uri && isLocalSong(song.videoId)) {
+        set({ loading: false, playing: false, error: 'This file is no longer on the phone' });
+        return;
+    }
+    if (!uri) {
+        try {
+            uri = (await resolveStream(song.videoId, true)).uri;
+        } catch {
+            if (gen === generation) set({ loading: false, playing: false, error: 'Not downloaded, and it can’t be streamed right now' });
+            return;
+        }
+    }
     if (gen !== generation) return;
-    const node = ctx.createBufferSource();
-    node.buffer = buffer;
-    node.connect(ctx.destination);
-    node.onended = () => {
-        // Ran out by itself (not paused, sought or replaced): next saved song
-        if (gen === generation) void next();
-    };
-    node.start(0, Math.max(0, Math.min(offset, buffer.duration - 0.05)));
-    source = node;
-    set({ playing: true, position: offset, since: Date.now() });
+    player.replace({
+        uri,
+        ...(saved ? {} : { headers: { 'User-Agent': STREAM_USER_AGENT } }),
+        metadata: { title: song.title, artist: 'MusicRooms', artwork: artwork(song.videoId) },
+    });
+    player.play();
 };
 
-const notify = () => {
-    const { track, playing } = state;
-    if (!track) {
-        PlaybackNotificationManager.hide().catch(() => { });
-        return;
-    }
-    PlaybackNotificationManager.show({
-        title: track.title,
-        artist: 'MusicRooms · Offline',
-        ...(track.thumbnail ? { artwork: track.thumbnail } : {}),
-        state: playing ? 'playing' : 'paused',
-        duration: state.duration,
-        elapsedTime: offlinePosition(),
-    })
-        .then(async () => {
-            for (const c of ['stop', 'previousTrack', 'skipForward', 'skipBackward', 'seekTo'] as const) {
-                await PlaybackNotificationManager.enableControl(c, false);
-            }
-            for (const c of ['play', 'pause', 'nextTrack'] as const) await PlaybackNotificationManager.enableControl(c, true);
-        })
-        .catch(() => { });
-};
-
-/** Play a saved song from the start. */
-export const playTrack = async (track: DownloadedTrack) => {
-    const ctx = getAudioContext();
-    stopSource();
-    const gen = generation;
-    buffer = null;
-    set({ track, playing: false, loading: true, position: 0, since: Date.now(), duration: 0, error: null });
-    if (!ctx) {
-        set({ loading: false, error: 'Audio playback is not available' });
-        return;
-    }
-    try {
-        // react-native-audio-api decodes a file:// URI directly (the Web Audio type only allows ArrayBuffer)
-        const decoded = await ctx.decodeAudioData(track.audio as unknown as ArrayBuffer);
-        if (gen !== generation) return;
-        buffer = decoded;
-        set({ loading: false, duration: decoded.duration });
-        await startAt(0);
-    } catch {
-        if (gen === generation) set({ loading: false, error: 'This file could not be played' });
-    }
-    notify();
-};
+/** Play `queue` from `index` (a playlist, or all downloads with playlistId null). */
+export const playQueue = (queue: PlaylistSong[], index: number, playlistId: string | null = null) =>
+    load(queue, index, playlistId);
 
 export const pause = () => {
-    if (!state.playing) return;
-    const position = offlinePosition();
-    stopSource();
-    set({ playing: false, position, since: Date.now() });
-    notify();
+    player.pause();
+    set({ playing: false });
 };
 
-export const resume = async () => {
-    if (state.playing || !buffer) return;
-    await startAt(state.position);
-    notify();
+export const resume = () => {
+    if (!currentSong()) return;
+    if (state.error) return void load(state.queue, state.index, state.playlistId);
+    player.play();
+    set({ playing: true });
 };
 
-export const toggle = () => (state.playing ? pause() : void resume());
+export const toggle = () => (state.playing ? pause() : resume());
 
-export const seek = async (seconds: number) => {
-    if (!buffer) return;
-    const position = Math.max(0, Math.min(seconds, buffer.duration));
-    if (state.playing) await startAt(position);
-    else set({ position, since: Date.now() });
-    notify();
+export const seek = (seconds: number) => {
+    const duration = readDuration();
+    const position = Math.max(0, duration ? Math.min(seconds, duration - 0.5) : seconds);
+    player.currentTime = position;
+    setProgress({ position, duration });
 };
 
-/** The next saved song (wrapping round to the first). */
-export const next = async () => {
-    const list = getDownloads();
-    const i = nextIndex(list.length, list.findIndex(t => t.videoId === state.track?.videoId));
-    if (i < 0) return stop();
-    await playTrack(list[i]);
+/** Step through the queue to the next song that can play now (wrapping round). */
+const step = async (move: (length: number, index: number) => number) => {
+    const { queue } = state;
+    let i = state.index;
+    for (let tries = 0; tries < queue.length; tries++) {
+        i = move(queue.length, i);
+        if (i >= 0 && playable(queue[i])) return load(queue, i, state.playlistId);
+    }
+    set({ playing: false, error: 'Nothing else in this list can play offline' });
+};
+
+export const next = () => step(nextIndex);
+
+export const previous = () => {
+    if (player.currentTime > RESTART_AFTER_S) return seek(0);
+    return step(prevIndex);
 };
 
 export const stop = () => {
-    stopSource();
-    buffer = null;
+    generation++;
+    player.pause();
+    player.replace(null);
     set(IDLE);
-    notify();
+    setProgress({ position: 0, duration: 0 });
 };
-
-PlaybackNotificationManager.addEventListener('playbackNotificationPlay', () => { void resume(); });
-PlaybackNotificationManager.addEventListener('playbackNotificationPause', pause);
-// Only while a saved song is loaded: in a room, the notification belongs to the room
-PlaybackNotificationManager.addEventListener('playbackNotificationNextTrack', () => { if (state.track) void next(); });
 
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 };
+const subscribeProgress = (listener: () => void) => {
+    progressListeners.add(listener);
+    return () => { progressListeners.delete(listener); };
+};
 
 export const useOfflinePlayer = (): OfflinePlayerState => useSyncExternalStore(subscribe, () => state, () => state);
+/** Position and length of the current song, updated four times a second while it plays. */
+export const useOfflineProgress = (): OfflineProgress => useSyncExternalStore(subscribeProgress, () => progress, () => progress);
 
 export const offlinePlaybackSupported = true;

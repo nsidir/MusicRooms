@@ -1,5 +1,6 @@
 import { API_URL } from './api';
 import { authHeaders } from './authHeaders';
+import { serverFetch } from './serverFetch';
 
 /** A song in a list. Room lists also carry a uid. */
 export interface ListSong {
@@ -20,7 +21,7 @@ export interface SavedList {
 const savedItems = (items: ListSong[]) => items.map(({ videoId, title }) => ({ videoId, title }));
 
 const request = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
-    const res = await fetch(`${API_URL}${path}`, {
+    const res = await serverFetch(`${API_URL}${path}`, {
         ...init,
         headers: { 'Content-Type': 'application/json', ...(await authHeaders()), ...(init.headers || {}) },
     });
