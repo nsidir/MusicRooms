@@ -1,6 +1,25 @@
-# 🎧 MusicRooms
+<div align="center">
+
+<img src="client/assets/images/logo.png" alt="MusicRooms logo" width="160" />
+
+# MusicRooms
 
 **Listen to YouTube together, in perfect sync.**
+
+[![Expo](https://img.shields.io/badge/Expo-57-000020?logo=expo&logoColor=white)](https://expo.dev)
+[![React Native](https://img.shields.io/badge/React_Native-0.86-61DAFB?logo=react&logoColor=black)](https://reactnative.dev)
+[![Node.js](https://img.shields.io/badge/Node.js-Express-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![Socket.IO](https://img.shields.io/badge/Socket.IO-4-010101?logo=socketdotio&logoColor=white)](https://socket.io)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Drizzle-4169E1?logo=postgresql&logoColor=white)](https://orm.drizzle.team)
+[![Redis](https://img.shields.io/badge/Redis-ioredis-DC382D?logo=redis&logoColor=white)](https://redis.io)
+[![Platforms](https://img.shields.io/badge/platforms-web%20%7C%20iOS%20%7C%20Android-FF3366)](#-getting-started)
+[![License: ISC](https://img.shields.io/badge/license-ISC-blue)](#-license)
+
+[Features](#-features) · [Architecture](#-architecture) · [Getting Started](#-getting-started) · [Socket API](#-socket-api) · [Deployment](#-deployment)
+
+</div>
+
+---
 
 MusicRooms is a real-time social listening app. Anyone can create a room, share the link, and listen to YouTube tracks with friends — everyone hears the same thing at the same moment. One person holds the **DJ seat** and controls playback; everyone else stays in sync automatically and can chat and add tracks to the shared queue.
 
