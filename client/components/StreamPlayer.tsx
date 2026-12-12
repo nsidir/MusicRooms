@@ -4,6 +4,7 @@ import { useVideoPlayer, VideoPlayer, VideoView } from 'expo-video';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import { markStreamFailed, resolveStream, useStreamFailed } from '../systems/stream/resolve';
 import { STREAM_USER_AGENT } from '../systems/stream/youtube';
+import { isTrackEnd } from '../systems/stream/end';
 import { useBackgroundPlayback } from '../systems/audio/backgroundPlayback';
 import { useTrackAudioFailed } from '../systems/audio/roomAudio';
 import AudioCover from './AudioCover';
@@ -68,8 +69,8 @@ export default function StreamPlayer({ videoState, volume, hideVideo, engine, pl
     const seekStartedAt = useRef<number | null>(null);
 
     // Latest values for the event handlers
-    const latest = useRef({ videoState, onReady, onChangeState });
-    useEffect(() => { latest.current = { videoState, onReady, onChangeState }; });
+    const latest = useRef({ videoState, sourceKey, onReady, onChangeState });
+    useEffect(() => { latest.current = { videoState, sourceKey, onReady, onChangeState }; });
 
     useEffect(() => {
         const sub = AppState.addEventListener('change', s => setActive(s === 'active'));
@@ -125,8 +126,14 @@ export default function StreamPlayer({ videoState, volume, hideVideo, engine, pl
             player.addListener('playingChange', ({ isPlaying }) => {
                 latest.current.onChangeState(isPlaying ? 'playing' : 'paused');
             }),
-            // Arrives in the background too, where JS timers don't run
-            player.addListener('playToEnd', () => latest.current.onChangeState('ended')),
+            // Arrives in the background too, where JS timers don't run.
+            // Only this track's stream ending where the room is counts as its end.
+            player.addListener('playToEnd', () => {
+                const { videoState: room, sourceKey: key } = latest.current;
+                if (readyKeyRef.current !== key) return;
+                if (!isTrackEnd(SyncManager.getExpectedTime(room), player.duration)) return;
+                latest.current.onChangeState('ended');
+            }),
         ];
         return () => subs.forEach(s => s.remove());
     }, [player]);
@@ -154,7 +161,12 @@ export default function StreamPlayer({ videoState, volume, hideVideo, engine, pl
                 } catch { }
             },
             getCurrentTime: async () => { try { return player.currentTime; } catch { return 0; } },
-            getDuration: async () => { try { return player.duration; } catch { return 0; } },
+            // 0 (unknown) until this track's stream is ready: the player still
+            // holds the previous song's, whose length would time a mix-out now
+            getDuration: async () => {
+                if (readyKeyRef.current !== latest.current.sourceKey) return 0;
+                try { return player.duration; } catch { return 0; }
+            },
             playVideo: () => { try { player.play(); } catch { } },
             pauseVideo: () => { try { player.pause(); } catch { } },
             setPlaybackRate: (rate: number) => { try { setRate(player, rate); } catch { } },
