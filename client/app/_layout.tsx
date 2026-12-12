@@ -1,10 +1,11 @@
 import "../global.css";
 import { Stack, ErrorBoundaryProps } from 'expo-router';
-import { Text, TouchableOpacity, View } from 'react-native';
+import { Platform, Text, TouchableOpacity, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { Ionicons } from '@expo/vector-icons';
 import { isOffline, useConnection } from '../services/connection';
+import LaunchScreen from '../components/LaunchScreen';
 
 export default function RootLayout() {
   return (
@@ -13,6 +14,7 @@ export default function RootLayout() {
         <Stack.Screen name="index" />
         <Stack.Screen name="room/[id]" />
       </Stack>
+      {Platform.OS !== 'web' && <LaunchScreen />}
       <StatusBar style="light" />
     </SafeAreaProvider>
   );

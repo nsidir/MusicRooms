@@ -11,9 +11,11 @@ import { socket } from './socket';
 export interface ConnectionState {
     internet: boolean;
     server: boolean | null;
+    /** The device's network state has been read at least once. */
+    networkChecked: boolean;
 }
 
-let state: ConnectionState = { internet: true, server: socket.connected ? true : null };
+let state: ConnectionState = { internet: true, server: socket.connected ? true : null, networkChecked: false };
 const listeners = new Set<() => void>();
 const set = (next: Partial<ConnectionState>) => {
     if (Object.entries(next).every(([k, v]) => state[k as keyof ConnectionState] === v)) return;
@@ -21,11 +23,11 @@ const set = (next: Partial<ConnectionState>) => {
     listeners.forEach(l => l());
 };
 
-const fromNetwork = (n: Network.NetworkState) => set({ internet: n.isConnected !== false && n.isInternetReachable !== false });
+const fromNetwork = (n: Network.NetworkState) => set({ internet: n.isConnected !== false && n.isInternetReachable !== false, networkChecked: true });
 
 // Not while the web build renders pages ahead of time (no window there)
 if (typeof window !== 'undefined') {
-    Network.getNetworkStateAsync().then(fromNetwork).catch(() => { });
+    Network.getNetworkStateAsync().then(fromNetwork).catch(() => set({ networkChecked: true }));
     Network.addNetworkStateListener(fromNetwork);
 }
 
