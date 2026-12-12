@@ -139,6 +139,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
             style={{
                 position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
                 alignItems: 'center',
+                justifyContent: 'center',
                 opacity,
                 zIndex: isCurrent ? 2 : 1
             }}
