@@ -5,7 +5,7 @@
 // their props and freeze them.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, useWindowDimensions, View } from 'react-native';
+import { useWindowDimensions, View } from 'react-native';
 import DeckPlayer from './DeckPlayer';
 import TapToListen from './TapToListen';
 import { RoomVideoState } from '../systems/sync/SyncManager';
@@ -16,9 +16,8 @@ import { resolveTransition, wantsPreload } from '../systems/mix/resolve';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
 import { useAutoTransition } from '../systems/mix/useAutoTransition';
 import { roomAudio, unlockRoomAudio, useRoomAudio } from '../systems/audio/roomAudio';
-import { shouldUseEngine } from '../systems/audio/mode';
+import { NativePlayback, playsServerAudio, shouldUseEngine } from '../systems/audio/mode';
 import { useBackgroundAudio } from '../systems/audio/background';
-import { prefetchStream, useStreamFailed } from '../systems/stream/resolve';
 
 interface Props {
     currentVideo: RoomVideoState;
@@ -31,8 +30,10 @@ interface Props {
     audioAvailable?: boolean;
     /** Audio-only room: a short strip with the cover art replaces the video. */
     hideVideo: boolean;
-    /** The transport bar drives playback (audio-only rooms, and native). */
+    /** The transport bar drives playback (audio-only rooms, and phones playing server audio). */
     transportOnly: boolean;
+    /** How a phone plays this room (see nativePlaybackFor); null on web. */
+    nativePlayback: NativePlayback | null;
     /** Audio-only room: the current player's track length (s), for the transport bar. */
     onDuration: (videoId: string, duration: number) => void;
 }
@@ -70,7 +71,7 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  *    mix or gapless switch starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
-export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, onDuration }: Props) {
+export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, nativePlayback, onDuration }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const [containerWidth, setContainerWidth] = useState(0);
     const onLayout = useCallback((event: any) => setContainerWidth(event.nativeEvent.layout.width), []);
@@ -131,21 +132,16 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     slots[cur] = { video: currentVideo, role: 'current' };
     slots[other] = spare ?? (kept[other] ? { video: kept[other] as RoomVideoState, role: 'idle' } : null);
 
-    // Native: a song with no direct stream plays from the server's audio
-    const streamFailed = useStreamFailed(currentVideo.videoId);
-    useEffect(() => {
-        if (Platform.OS !== 'web') prefetchStream(queue[0]?.videoId, hideVideo);
-    }, [queue, hideVideo]);
-
-    // Web Audio engine, while DJ Mix is on (and the server has audio), or for
-    // a song whose stream failed (native): plays every deck whose track audio
-    // loaded; the rest stays on the YouTube / stream players
+    // Audio engine (when the server has audio): on web while DJ Mix is on; on
+    // phones in music and hybrid rooms, never in YouTube rooms. It plays every
+    // deck whose track audio loaded; the rest stays on the YouTube players
     const audio = useRoomAudio({
         roomId, currentVideo, transition, queue, isDJ,
-        enabled: shouldUseEngine(mixSettings, queue, audioAvailable) || (streamFailed && !!audioAvailable)
+        enabled: shouldUseEngine(mixSettings, queue, audioAvailable, undefined, nativePlayback)
     });
+    const serverAudio = playsServerAudio(nativePlayback, audioAvailable);
 
-    useBackgroundAudio(currentVideo, roomId, isDJ);
+    useBackgroundAudio(currentVideo, audio.active[cur], roomId, isDJ);
 
     useAutoTransition({
         isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs,
@@ -171,6 +167,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
                     engine={audio.active[i]}
                     hideVideo={hideVideo}
                     transportOnly={transportOnly}
+                    serverAudio={serverAudio}
                     duck={audio.duck}
                     width={width}
                     height={height}

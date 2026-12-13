@@ -44,6 +44,7 @@ import {
     RoomSettings, allowsMix, allowsRequest, allowsSteal, allowsTracks, genreLabel, normalizeSettings, paletteById, paletteVars,
 } from '../../systems/room/settings';
 import { imageSource } from '../../services/uploads';
+import { nativePlaybackFor } from '../../systems/audio/mode';
 import { roomCodeKey } from '../../services/rooms';
 import type { ListSong } from '../../services/lists';
 import { serverFetch } from '../../services/serverFetch';
@@ -177,8 +178,12 @@ export default function Room() {
     const background = imageSource(settings.theme.backgroundUrl);
     const lists = settings.personalLists;
     const tracksOn = allowsTracks(settings);
-    // Audio-only rooms and native (whose player has no controls): the transport bar drives playback
-    const transportOnly = settings.hideVideo || Platform.OS !== 'web';
+    // Phones: music rooms play server audio (no video), YouTube rooms the embed
+    // (no server audio), rooms with both the embed's picture with server audio
+    const nativePlayback = Platform.OS === 'web' ? null : nativePlaybackFor(settings.content);
+    const coverOnly = settings.hideVideo || nativePlayback === 'server';
+    // Audio-only rooms, and phones playing server audio: the transport bar drives playback
+    const transportOnly = coverOnly || nativePlayback === 'hybrid';
     const seats = roomState.djSeats || [];
     // Who may steal: anyone without a seat (or who isn't the DJ), during a song
     const holdsSeat = !!userId && (lists ? seats.includes(userId) : roomState.djId === userId);
@@ -783,8 +788,9 @@ export default function Room() {
                             isDJ={isDJ}
                             roomId={roomId}
                             audioAvailable={roomState.audioAvailable}
-                            hideVideo={settings.hideVideo}
+                            hideVideo={coverOnly}
                             transportOnly={transportOnly}
+                            nativePlayback={nativePlayback}
                             onDuration={onDuration}
                         />
                     </PlayerBoundary>

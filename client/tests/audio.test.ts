@@ -20,7 +20,7 @@ import { AsyncLRU } from '../systems/audio/lru';
 import { activeTransition, automationKey, expectedPosition, planDecks } from '../systems/audio/plan';
 import { previewTimeline } from '../systems/audio/previewTimeline';
 import { RoomAudioEngine, EngineDeps } from '../systems/audio/engine';
-import { isDjMixOn, shouldUseEngine } from '../systems/audio/mode';
+import { isDjMixOn, nativePlaybackFor, playsServerAudio, shouldUseEngine } from '../systems/audio/mode';
 import { DEFAULT_MIX_SETTINGS, MixSettings, RoomTransition } from '../systems/mix/types';
 import { BufferLike, CtxLike } from '../systems/audio/graph';
 
@@ -615,6 +615,33 @@ test('engine only with DJ Mix on, audio available and Web Audio supported', () =
     assert.equal(shouldUseEngine(settings(), [], true, true), false);
     // Default support check: no Web Audio under node
     assert.equal(shouldUseEngine(on, [], true), false);
+});
+
+test('phones pick playback by room content', () => {
+    assert.equal(nativePlaybackFor('music'), 'server');
+    assert.equal(nativePlaybackFor('youtube'), 'embed');
+    assert.equal(nativePlaybackFor('all'), 'hybrid');
+    assert.equal(nativePlaybackFor(undefined), 'hybrid');
+});
+
+test('phones: server audio in music and hybrid rooms, DJ Mix or not; never in YouTube rooms', () => {
+    const off = settings();
+    const on = settings({ mode: 'crossfade' });
+    assert.equal(shouldUseEngine(off, [], true, true, 'server'), true);
+    assert.equal(shouldUseEngine(off, [], true, true, 'hybrid'), true);
+    assert.equal(shouldUseEngine(on, [], true, true, 'embed'), false);
+    assert.equal(shouldUseEngine(off, [], false, true, 'server'), false);
+    assert.equal(shouldUseEngine(off, [], true, false, 'hybrid'), false);
+    assert.equal(shouldUseEngine(off, [], true, true, null), false, 'web: DJ Mix off keeps the embeds');
+});
+
+test('only music rooms on phones cover the video with server audio', () => {
+    assert.equal(playsServerAudio('server', true, true), true);
+    assert.equal(playsServerAudio('hybrid', true, true), false);
+    assert.equal(playsServerAudio('embed', true, true), false);
+    assert.equal(playsServerAudio(null, true, true), false);
+    assert.equal(playsServerAudio('server', undefined, true), false);
+    assert.equal(playsServerAudio('server', true, false), false);
 });
 
 // --- Tempo ramps (beat-matching) ---
