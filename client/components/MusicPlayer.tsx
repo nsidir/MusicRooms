@@ -1,14 +1,13 @@
 import React from 'react';
 import { ActivityIndicator, Platform, View } from 'react-native';
-import YoutubePlayer from 'react-native-youtube-iframe';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import AudioCover from './AudioCover';
-import { YOUTUBE_COMMANDS_SCRIPT } from '../systems/sync/youtubeCommands';
+import YoutubeEmbed from './YoutubeEmbed';
 
 interface Props {
     videoState: RoomVideoState;
     isDJ: boolean;
-    /** Enforce play/pause from `videoState` (web; native always follows the `play` prop). */
+    /** Enforce play/pause from `videoState` (the DJ drives their own current deck by hand). */
     controlled: boolean;
     /** 0..100 — mix gain for this deck. */
     volume: number;
@@ -25,7 +24,7 @@ interface Props {
     onPlayerError: (reason: string) => void;
 }
 
-/** One YouTube player, sized by its parent (see DeckStage): react-youtube on web, the iframe embed on native. */
+/** One YouTube player, sized by its parent (see DeckStage): react-youtube on web, the IFrame API in a WebView on native. */
 export default function MusicPlayer({
     videoState, isDJ, controlled, volume, allowJoinOverlay, hideVideo, nativeControls, playerRef, width, height,
     onReady, onChangeState, onPlayerError
@@ -53,27 +52,18 @@ export default function MusicPlayer({
 
     return (
         <View className="w-full h-full bg-transparent rounded-lg">
-            <YoutubePlayer
+            <YoutubeEmbed
                 key={isDJ && nativeControls ? 'dj' : 'listener'}
-                ref={playerRef}
+                playerRef={playerRef}
                 height={height}
                 play={!videoState.paused}
+                controlled={controlled}
                 videoId={videoState.videoId}
-                volume={Math.round(volume)}
-                mute={volume <= 0}
-                forceAndroidAutoplay={true}
-                initialPlayerParams={{
-                    modestbranding: true,
-                    controls: isDJ && nativeControls,
-                }}
+                volume={volume}
+                controls={isDJ && nativeControls}
                 onChangeState={onChangeState}
                 onReady={onReady}
                 onError={onPlayerError}
-                webViewProps={{
-                    androidLayerType: 'hardware',
-                    // Without it, play / pause / volume from the props never reach the player
-                    injectedJavaScript: YOUTUBE_COMMANDS_SCRIPT,
-                }}
             />
             {hideVideo && <AudioCover video={videoState} />}
         </View>

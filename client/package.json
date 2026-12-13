@@ -9,6 +9,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
+    "postinstall": "patch-package",
     "test": "tsc -p tsconfig.test.json && node --test .test-build/tests/"
   },
   "dependencies": {
@@ -50,7 +51,6 @@
     "react-native-web-webview": "^1.0.2",
     "react-native-webview": "13.16.1",
     "react-native-worklets": "0.10.1",
-    "react-native-youtube-iframe": "^2.4.1",
     "react-youtube": "^10.1.0",
     "socket.io-client": "^4.8.3",
     "tailwindcss": "^3.4.19"
@@ -62,6 +62,7 @@
     "@types/react": "~19.2.4",
     "eslint": "^9.25.0",
     "eslint-config-expo": "~57.0.2",
+    "patch-package": "^8.0.1",
     "typescript": "~6.0.3"
   },
   "private": true
