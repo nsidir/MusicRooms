@@ -249,3 +249,10 @@ export class EmbedPacing {
         this.playingSince = 0;
     }
 }
+
+/**
+ * The app is in the background and this player should pause there ("park"):
+ * only a player you hear plays on, and only with background playback on.
+ */
+export const parksInBackground = (active: boolean, backgroundPlayback: boolean, volume: number): boolean =>
+    !active && !(backgroundPlayback && volume > 0);

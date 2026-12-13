@@ -2,6 +2,8 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, TextInput, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { NavigationBar } from 'expo-navigation-bar';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
@@ -19,6 +21,7 @@ import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow'
 import { DraggableList } from '../../components/mix/DraggableList';
 import { useEdgeScroll } from '../../components/mix/edgeScroll';
 import { useKeyboardPadding } from '../../hooks/use-keyboard-padding';
+import { PHONE_MAX_SHORT_SIDE, useRotateToFullscreen } from '../../hooks/use-rotate-to-fullscreen';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
@@ -83,6 +86,9 @@ interface RoomState {
 
 /** Most messages kept on screen (the server keeps the last 100 with reactions). */
 const MAX_MESSAGES = 200;
+
+/** Laid out but not shown: what's around the player while it's full screen (unmounting would move the player and reload it). */
+const HIDDEN = { display: 'none' } as const;
 
 // Cross-platform alert (Alert.alert is a no-op on react-native-web)
 const showAlert = (title: string, message: string) => {
@@ -178,6 +184,8 @@ export default function Room() {
     const background = imageSource(settings.theme.backgroundUrl);
     const lists = settings.personalLists;
     const tracksOn = allowsTracks(settings);
+    // DJ Mix (transitions, BPM / key) only exists in music and mixed rooms
+    const mixOn = allowsMix(settings);
     // Phones: music rooms play server audio (no video), YouTube rooms the embed
     // (no server audio), rooms with both the embed's picture with server audio
     const nativePlayback = Platform.OS === 'web' ? null : nativePlaybackFor(settings.content);
@@ -554,11 +562,18 @@ export default function Room() {
 
     // --- Layout ---
     const isWeb = Platform.OS === 'web';
-    const { width } = useWindowDimensions();
-    const isDesktop = width > 600;
+    const { width, height: windowHeight } = useWindowDimensions();
+    // Phones keep the one-column layout when turned sideways (the video is full screen then)
+    const isDesktop = isWeb ? width > 600 : Math.min(width, windowHeight) > PHONE_MAX_SHORT_SIDE;
     const Container = isWeb ? View : SafeAreaView;
     // Mobile: the chat input sits right above the keyboard
     const keyboardPadding = useKeyboardPadding();
+    // Phones: turned sideways while a video shows, the player fills the screen
+    const videoShown = !!cinemaVideo || (!!roomState.currentVideo && !coverOnly);
+    const fullscreen = useRotateToFullscreen(videoShown);
+    useEffect(() => {
+        if (fullscreen) flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }, [fullscreen]);
 
     const renderDjRequestBanner = () => djRequest && (
         <View className="bg-surface border border-primary/60 rounded-xl p-3 mb-3 flex-row items-center justify-between">
@@ -581,7 +596,7 @@ export default function Room() {
 
     // The handoff into a queued track ("✦ Auto ›"). The DJ taps it to open the editor.
     const renderTransitionRow = (item: QueueItem, index: number) => {
-        if (!isMixable(index)) return null;
+        if (!mixOn || !isMixable(index)) return null;
         const custom = mixSettings.mixEnabled && item.transition ? item.transition : null;
         const mixing = mixSettings.mode !== 'off' || !!custom;
         if (!isDJ && !mixing) return null;
@@ -637,7 +652,8 @@ export default function Room() {
                     subtitle="Now playing"
                     meta={roomState.currentVideo}
                     nowPlaying
-                    onMenu={isDJ && roomState.currentVideo.uid ? () => setMenuUid(roomState.currentVideo!.uid!) : undefined}
+                    // Its only action is BPM & key
+                    onMenu={isDJ && mixOn && roomState.currentVideo.uid ? () => setMenuUid(roomState.currentVideo!.uid!) : undefined}
                 />
             )}
             {roomState.queue.length === 0 ? (
@@ -697,7 +713,8 @@ export default function Room() {
     };
 
     const renderPlayerSection = () => (
-        <View className={isDesktop ? "w-full" : "w-full mb-4"}>
+        <View className={isDesktop || fullscreen ? "w-full" : "w-full mb-4"}>
+            <View style={fullscreen ? HIDDEN : undefined}>
             {renderDjRequestBanner()}
 
             {/* Status row */}
@@ -752,7 +769,7 @@ export default function Room() {
                     {!cinemaVideo && (
                         <MetaBadges
                             meta={roomState.currentVideo}
-                            onPress={isDJ && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
+                            onPress={isDJ && mixOn && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
                         />
                     )}
                 </View>
@@ -772,11 +789,12 @@ export default function Room() {
                     <ActivityIndicator color="#E11D48" />
                 </View>
             )}
+            </View>
 
-            <View className="mb-3">
+            <View className={fullscreen ? '' : 'mb-3'}>
                 {cinemaVideo ? (
                     <PlayerBoundary>
-                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} />
+                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} fullscreen={fullscreen} />
                     </PlayerBoundary>
                 ) : roomState.currentVideo ? (
                     <PlayerBoundary>
@@ -791,6 +809,7 @@ export default function Room() {
                             hideVideo={coverOnly}
                             transportOnly={transportOnly}
                             nativePlayback={nativePlayback}
+                            fullscreen={fullscreen}
                             onDuration={onDuration}
                         />
                     </PlayerBoundary>
@@ -809,7 +828,7 @@ export default function Room() {
                         )}
                     </View>
                 )}
-                {roomState.currentVideo && !cinemaVideo && (
+                {roomState.currentVideo && !cinemaVideo && !fullscreen && (
                     <TransportBar
                         currentVideo={roomState.currentVideo}
                         isDJ={isDJ}
@@ -820,7 +839,8 @@ export default function Room() {
                 )}
             </View>
 
-            {!cinemaVideo && allowsMix(settings) && <MixPanel
+            <View style={fullscreen ? HIDDEN : undefined}>
+            {!cinemaVideo && mixOn && <MixPanel
                 settings={mixSettings}
                 isDJ={isDJ}
                 queueLength={roomState.queue.length}
@@ -930,6 +950,7 @@ export default function Room() {
                     </View>
                 )}
             </View>}
+            </View>
         </View>
     );
 
@@ -963,7 +984,9 @@ export default function Room() {
                 accessibilityIgnoresInvertColors
             />
         )}
-        <Container className="flex-1">
+        <Container className="flex-1" edges={fullscreen ? [] : undefined}>
+            {fullscreen && <StatusBar hidden />}
+            {fullscreen && <NavigationBar hidden />}
             {editingTransitionItem && (
                 <TransitionEditor
                     key={editingTransitionItem.uid}
@@ -1001,9 +1024,9 @@ export default function Room() {
                             ...moveActions,
                             { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
                         ] : [
-                            { label: 'BPM & key', icon: 'speedometer-outline', onPress: () => setEditingMetaUid(menuUid) },
+                            ...(mixOn ? [{ label: 'BPM & key', icon: 'speedometer-outline' as const, onPress: () => setEditingMetaUid(menuUid) }] : []),
                             ...(index >= 0 ? [
-                                { label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) },
+                                ...(mixOn ? [{ label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) }] : []),
                                 ...moveActions,
                                 { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
                             ] : [])
@@ -1021,10 +1044,10 @@ export default function Room() {
                     onClose={() => setEditingMetaUid(null)}
                 />
             )}
-            <View className="flex-1 p-4" style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
+            <View className={fullscreen ? "flex-1" : "flex-1 p-4"} style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
 
                 {/* Header */}
-                <View className="flex-row justify-between items-center mb-4">
+                {!fullscreen && <View className="flex-row justify-between items-center mb-4">
                     <View className="flex-1 mr-2">
                         <Text className="text-white text-xl font-bold" numberOfLines={1}>
                             {settings.visibility === 'private' && <Ionicons name="lock-closed" size={16} color="#9CA3AF" />}
@@ -1067,10 +1090,10 @@ export default function Room() {
                             <Text className="text-white font-bold text-xs">Leave</Text>
                         </TouchableOpacity>
                     </View>
-                </View>
+                </View>}
 
-                <View style={{ flex: 1, paddingBottom: keyboardPadding }}>
-                    <ConnectionBanner />
+                <View style={{ flex: 1, paddingBottom: fullscreen ? 0 : keyboardPadding }}>
+                    {!fullscreen && <ConnectionBanner />}
                     {isDesktop ? (
                         <View className="flex-1 flex-row gap-4 h-full">
                             {/* Scrollable player column: queue + track input must stay reachable
@@ -1100,18 +1123,19 @@ export default function Room() {
                         </View>
                     ) : (
                         <View className="flex-1">
-                            <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden">
+                            <View className={fullscreen ? "flex-1 bg-black overflow-hidden" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"}>
                                 <FlatList
                                     ref={flatListRef}
-                                    data={messages}
+                                    data={fullscreen ? [] : messages}
                                     keyExtractor={item => item.id}
                                     {...chatEdgeScroll.listeners}
-                                    className="flex-1 p-2"
-                                    scrollEnabled={!queueDragging}
-                                    ListHeaderComponent={<View className="mb-4">{renderPlayerSection()}</View>}
+                                    className={fullscreen ? "flex-1" : "flex-1 p-2"}
+                                    scrollEnabled={!queueDragging && !fullscreen}
+                                    ListHeaderComponent={<View className={fullscreen ? "" : "mb-4"}>{renderPlayerSection()}</View>}
                                     renderItem={renderChatMessage}
                                 />
-                                {renderChatInput()}
+                                {/* Hidden, not unmounted: a half-typed message survives turning the phone */}
+                                <View style={fullscreen ? HIDDEN : undefined}>{renderChatInput()}</View>
                             </View>
                         </View>
                     )}

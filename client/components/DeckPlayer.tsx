@@ -140,6 +140,11 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
         || (scheduled && clock.now() < video.startedAt + 1500);
 
     const isCurrent = role === 'current';
+    // Who can touch the picture: on the web the current deck (YouTube's own
+    // controls, the join overlay); on phones only the DJ driving it by hand.
+    // On a held deck a double-tap seek or a 2× hold would only move this
+    // phone's picture, which the room never hears of
+    const touchable = isCurrent && !engine && (Platform.OS === 'web' || !controlled);
     // Visual crossfade follows the blend: the incoming video fades in on top
     // while the outgoing one fades out (so YouTube's end screen, shown when the
     // outgoing video runs out, is never visible)
@@ -149,7 +154,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
         <View
             /* In engine mode the player's own controls don't drive the room
                (the transport bar does), so they aren't clickable either */
-            pointerEvents={isCurrent && !engine ? 'auto' : 'none'}
+            pointerEvents={touchable ? 'auto' : 'none'}
             style={{
                 position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
                 alignItems: 'center',

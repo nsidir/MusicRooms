@@ -1,11 +1,12 @@
 /**
- * Native background playback for the room's server audio:
+ * Native background playback for the room's music:
  * - on (default): a media notification for the current song, which runs
- *   Android's foreground service so the app keeps playing; iOS plays in the
- *   background through the `playback` audio session (UIBackgroundModes audio,
- *   added by react-native-audio-api's config plugin).
+ *   Android's foreground service so the app keeps playing, whether the audio
+ *   engine or a YouTube player plays the song (see YoutubeEmbed); iOS plays
+ *   the engine in the background through the `playback` audio session
+ *   (UIBackgroundModes audio, added by react-native-audio-api's config plugin).
  * - off: the audio context is suspended while the app is in the background
- *   and resumed when it comes back.
+ *   and resumed when it comes back (the YouTube players pause themselves).
  */
 import { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
@@ -39,13 +40,13 @@ AppState.addEventListener('change', state => {
 });
 
 /**
- * Keep the media notification in step with the room's song (only while the
- * engine plays it; the YouTube embed can't play in the background). The DJ
- * gets working play / pause buttons; listeners get none.
+ * Keep the media notification in step with the room's song, whether the
+ * engine or a YouTube player plays it. The DJ gets working play / pause
+ * buttons; listeners get none.
  */
-export const useBackgroundAudio = (video: RoomVideoState | null, engine: boolean, roomId: string, isDJ: boolean) => {
+export const useBackgroundAudio = (video: RoomVideoState | null, roomId: string, isDJ: boolean) => {
     const enabled = useBackgroundPlayback();
-    const show = enabled && engine && !!video;
+    const show = enabled && !!video;
     const title = video?.title || video?.videoId;
     const videoId = video?.videoId;
     const paused = !!video?.paused;

@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWindowDimensions, View } from 'react-native';
 import DeckPlayer from './DeckPlayer';
 import TapToListen from './TapToListen';
+import DeckGestures from './DeckGestures';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import { DeckRole } from '../systems/sync/useSyncPlayer';
 import { clock } from '../systems/sync/Clock';
@@ -34,6 +35,8 @@ interface Props {
     transportOnly: boolean;
     /** How a phone plays this room (see nativePlaybackFor); null on web. */
     nativePlayback: NativePlayback | null;
+    /** The phone is sideways: the stage fills the screen. */
+    fullscreen?: boolean;
     /** Audio-only room: the current player's track length (s), for the transport bar. */
     onDuration: (videoId: string, duration: number) => void;
 }
@@ -71,14 +74,14 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  *    mix or gapless switch starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
-export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, nativePlayback, onDuration }: Props) {
+export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, nativePlayback, fullscreen = false, onDuration }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const [containerWidth, setContainerWidth] = useState(0);
     const onLayout = useCallback((event: any) => setContainerWidth(event.nativeEvent.layout.width), []);
 
     // 16:9, but never taller than half the window so the queue and
-    // track input below the player stay on screen
-    const height = hideVideo ? AUDIO_ONLY_HEIGHT : Math.min(
+    // track input below the player stay on screen; full screen, all of it
+    const height = fullscreen ? windowHeight : hideVideo ? AUDIO_ONLY_HEIGHT : Math.min(
         containerWidth > 0 ? containerWidth * 9 / 16 : 220,
         Math.max(220, windowHeight * 0.5)
     );
@@ -141,7 +144,16 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     });
     const serverAudio = playsServerAudio(nativePlayback, audioAvailable);
 
-    useBackgroundAudio(currentVideo, audio.active[cur], roomId, isDJ);
+    useBackgroundAudio(currentVideo, roomId, isDJ);
+
+    // The DJ's double-tap / hold on the picture moves the room (see DeckGestures)
+    const gestures = isDJ && nativePlayback === 'hybrid' && !hideVideo;
+    const currentDuration = async (): Promise<number | null> => {
+        const known = roomAudio.duration(currentVideo.videoId) ?? currentVideo.analysis?.duration;
+        if (known) return known;
+        const reported = await deckRefs[cur].current?.getDuration?.();
+        return reported > 0 ? reported : null;
+    };
 
     useAutoTransition({
         isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs,
@@ -150,7 +162,9 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
 
     return (
         <View
-            className="w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center"
+            className={fullscreen
+                ? "w-full bg-black overflow-hidden items-center"
+                : "w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center"}
             style={{ height }}
             onLayout={onLayout}
         >
@@ -173,6 +187,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
                     height={height}
                 />
             ))}
+            {gestures && <DeckGestures video={currentVideo} roomId={roomId} getDuration={currentDuration} />}
             {audio.needsUnlock && <TapToListen onPress={unlockRoomAudio} />}
         </View>
     );

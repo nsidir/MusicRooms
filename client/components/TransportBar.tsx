@@ -116,6 +116,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
         return (
             <View className="flex-row items-center justify-end mt-2 px-1">
                 <VolumeControl />
+                <BackgroundPlaybackToggle />
             </View>
         );
     }

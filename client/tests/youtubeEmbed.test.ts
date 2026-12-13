@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     EMBED_AD, EMBED_BRIDGE_SCRIPT, EMBED_NO_ADS_SCRIPT, EMBED_PAGE_URL, EMBED_REPLY, EmbedPacing, INITIAL_SEEK_LEAD_S,
-    MAX_SEEK_LEAD_S, embedCommand, embedPageUrl, embedQuery, enforcement
+    MAX_SEEK_LEAD_S, embedCommand, embedPageUrl, embedQuery, enforcement, parksInBackground
 } from '../systems/sync/youtubeEmbed';
 
 /** Runs the bridge in a fake player page; returns what the player was asked and what the page posted. */
@@ -256,4 +256,16 @@ test('a fresh page starts unknown but keeps the measured lead', () => {
     assert.equal(p.state, 'unstarted');
     assert.equal(p.ad, false);
     assert.equal(p.lead, lead);
+});
+
+test('in the background only a player you hear plays on, with background playback on', () => {
+    // In the app: every player plays
+    assert.equal(parksInBackground(true, false, 0), false);
+    assert.equal(parksInBackground(true, true, 80), false);
+    // Background playback on: the one you hear plays on; muted pictures (the
+    // audio engine plays the song) and silent decks pause
+    assert.equal(parksInBackground(false, true, 80), false);
+    assert.equal(parksInBackground(false, true, 0), true);
+    // Background playback off: all pause
+    assert.equal(parksInBackground(false, false, 80), true);
 });

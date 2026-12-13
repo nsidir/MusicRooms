@@ -4,8 +4,9 @@ import WebView, { WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import {
     EMBED_AD, EMBED_BRIDGE_SCRIPT, EMBED_ERRORS, EMBED_NO_ADS_SCRIPT, EMBED_PAGE_URL, EMBED_REPLY, EMBED_STATES,
-    EMBED_USER_AGENT, EmbedPacing, embedCommand, embedPageUrl, embedQuery, enforcement
+    EMBED_USER_AGENT, EmbedPacing, embedCommand, embedPageUrl, embedQuery, enforcement, parksInBackground
 } from '../systems/sync/youtubeEmbed';
+import { useBackgroundPlayback } from '../systems/audio/backgroundPlayback';
 
 interface Props {
     videoId: string;
@@ -41,6 +42,12 @@ const STALL_MS = 15_000;
 const FROZEN_MS = 10_000;
 /** Reloads that don't help wait up to this many times longer before the next. */
 const MAX_RELOAD_BACKOFF = 4;
+/**
+ * Tells the patched Android WebView to stay visible to Chromium in the
+ * background (see patches/react-native-webview+13.16.1.patch): hidden, its
+ * video would pause and its timers be throttled.
+ */
+const KEEP_PLAYING = { keepPlayingInBackground: true };
 
 type Query = (value: unknown) => void;
 
@@ -57,7 +64,10 @@ type Query = (value: unknown) => void;
  * - ads are stripped from YouTube's data, skipped if one plays anyway, and
  *   hidden from the room while they show;
  * - a page whose renderer died, or a player stuck for long (black), is
- *   reloaded and lines up with the room again (onReady).
+ *   reloaded and lines up with the room again (onReady);
+ * - in the background only a deck you hear keeps playing, and only with
+ *   background playback on. The others are paused here ("parked") without
+ *   telling the room, and line up with it again when they're back (onReady).
  */
 export default function YoutubeEmbed({ videoId, play, controlled, volume, controls, height, playerRef, onReady, onChangeState, onError }: Props) {
     const webRef = useRef<WebView>(null);
@@ -66,6 +76,9 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
     const [ready, setReady] = useState(false);
     const [playerState, setPlayerState] = useState('unstarted');
     const [active, setActive] = useState(AppState.currentState !== 'background');
+    const backgroundPlayback = useBackgroundPlayback();
+    const parked = parksInBackground(active, backgroundPlayback, volume);
+    const parkedRef = useRef(parked);
 
     const pacing = useRef<EmbedPacing | null>(null);
     if (pacing.current === null) pacing.current = new EmbedPacing();
@@ -151,7 +164,8 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
         setReady(true);
         // In case the page finished loading after the player (it defines the bridge too)
         inject(EMBED_BRIDGE_SCRIPT);
-        const { videoId: current, play: shouldPlay, volume: level } = latest.current;
+        const { videoId: current, play, volume: level } = latest.current;
+        const shouldPlay = play && !parkedRef.current;
         run('volume', Math.round(level));
         if (loadedVideo.current !== current) {
             loadedVideo.current = current;
@@ -170,8 +184,8 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
         if (state === 'playing' || state === 'ended') progressAt.current = Date.now();
         // YouTube restores its saved volume / mute when a video loads: keep ours
         run('volume', Math.round(latest.current.volume));
-        // While an ad shows its states aren't the track's
-        if (!p.ad) forward(state);
+        // While an ad shows its states aren't the track's; parked, they're ours
+        if (!p.ad && !parkedRef.current) forward(state);
     }, [run, forward]);
 
     const onAd = useCallback((showing: boolean) => {
@@ -180,7 +194,7 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
         p.ad = showing;
         progressAt.current = Date.now();
         if (showing) clearPendingPause();
-        else forward(p.state); // catch the room up on where the track is now
+        else if (!parkedRef.current) forward(p.state); // catch the room up on where the track is now
     }, [forward, clearPendingPause]);
 
     const onMessage = useCallback((event: WebViewMessageEvent) => {
@@ -233,20 +247,36 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
         loadedVideo.current = videoId;
         progressAt.current = Date.now();
         sample.current = null;
-        run(latest.current.play ? 'load' : 'cue', videoId);
+        run(latest.current.play && !parkedRef.current ? 'load' : 'cue', videoId);
     }, [videoId, run]);
 
     useEffect(() => {
         progressAt.current = Date.now();
-        run(play ? 'play' : 'pause');
+        run(play && !parkedRef.current ? 'play' : 'pause');
     }, [play, run]);
+
+    // Parking: paused by us while the app is in the background. The room isn't
+    // told (it plays on for everyone else); back, the deck plays again where
+    // the room is now
+    useEffect(() => {
+        if (parked === parkedRef.current) return;
+        parkedRef.current = parked;
+        if (parked) {
+            clearPendingPause();
+            run('pause');
+            return;
+        }
+        progressAt.current = Date.now();
+        run(latest.current.play ? 'play' : 'pause');
+        if (readyRef.current) latest.current.onReady();
+    }, [parked, run, clearPendingPause]);
 
     useEffect(() => { run('volume', Math.round(volume)); }, [volume, run]);
 
     // Hold the deck to the room's play / pause. Checked on every state change
     // and every few seconds, as a call can be ignored (still loading)
     useEffect(() => {
-        if (!ready || !controlled || !active) return;
+        if (!ready || !controlled || parked) return;
         const hold = () => {
             const p = pacing.current;
             const action = p ? enforcement(latest.current.play, p.state) : null;
@@ -255,7 +285,7 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
         hold();
         const id = setInterval(hold, WATCH_MS);
         return () => clearInterval(id);
-    }, [ready, controlled, active, play, playerState, run]);
+    }, [ready, controlled, parked, play, playerState, run]);
 
     // Watchdog: a deck that should play but gets nowhere for long is reloaded
     useEffect(() => {
@@ -351,6 +381,7 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
                 injectedJavaScript={EMBED_BRIDGE_SCRIPT}
                 injectedJavaScriptBeforeContentLoaded={EMBED_NO_ADS_SCRIPT}
                 injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
+                injectedJavaScriptObject={KEEP_PLAYING}
                 onShouldStartLoadWithRequest={onShouldStartLoad}
                 onMessage={onMessage}
                 onRenderProcessGone={onRenderGone}
