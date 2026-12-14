@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Modal, Platform, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 interface Props {
     visible: boolean;
@@ -10,10 +11,11 @@ interface Props {
 
 /** A private room asked for its invite code. */
 export default function JoinCodePrompt({ visible, wrongCode, onSubmit, onLeave }: Props) {
+    const insets = useSafeAreaInsets();
     const [code, setCode] = useState('');
     return (
         <Modal visible={visible} transparent animationType="fade" onRequestClose={onLeave}>
-            <View className="flex-1 bg-black/80 items-center justify-center p-6">
+            <View className="flex-1 bg-black/80 items-center justify-center p-6" style={{ paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }}>
                 <View className="bg-surface rounded-2xl border border-gray-700 p-5 w-full" style={{ maxWidth: 380 }}>
                     <Text className="text-white text-lg font-bold mb-1">Private room</Text>
                     <Text className="text-gray-400 text-sm mb-4">

@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_URL } from './api';
 import { imageSource } from './uploads';
+import { serverFetch } from './serverFetch';
 import type {
     GetProfileResponse,
     ListOwnedRoomsResponse,
@@ -22,7 +23,7 @@ const authHeaders = async (): Promise<Record<string, string>> => {
 
 const request = async <T>(method: string, endpoint: string, body?: unknown): Promise<T> => {
     const headers = await authHeaders();
-    const res = await fetch(`${API_URL}${endpoint}`, body === undefined
+    const res = await serverFetch(`${API_URL}${endpoint}`, body === undefined
         ? { method, headers }
         : { method, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ActivityIndicator, Image, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { vars } from "nativewind";
 import FollowButton from "../../components/FollowButton";
 import EditProfileModal from "../../components/profile/EditProfileModal";
@@ -17,6 +18,7 @@ type Tab = "rooms" | "playlists" | "followers" | "following";
 export default function ProfilePage() {
   const { username } = useLocalSearchParams<{ username?: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [viewerId, setViewerId] = useState<string | null>(null);
@@ -114,7 +116,7 @@ export default function ProfilePage() {
     return (
       <>
         <Stack.Screen options={{ title: "Profile" }} />
-        <View className="flex-1 bg-dark p-6">
+        <View className="flex-1 bg-dark p-6" style={{ paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }}>
           {header}
           <View className="flex-1 items-center justify-center">
             <Text className="text-red-400 text-center">{!username ? "No username provided" : error || "Profile not found"}</Text>
@@ -140,6 +142,8 @@ export default function ProfilePage() {
       <ScrollView
         style={[{ backgroundColor: palette.dark }, vars(paletteVars(palette))]}
         contentContainerClassName="flex-grow p-6 w-full max-w-xl self-center"
+        // Room for the status and navigation bars (p-6 = 24)
+        contentContainerStyle={{ paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }}
       >
         {header}
 

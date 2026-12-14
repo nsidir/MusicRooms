@@ -3,7 +3,7 @@
 // shared clock during render and advanced by a timer.
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import CinemaPlayer from './CinemaPlayer';
 import SubtitleMenu from './SubtitleMenu';
@@ -23,6 +23,8 @@ interface Props {
     video: RoomVideoState & { cinema: CinemaInfo };
     isDJ: boolean;
     roomId: string;
+    /** The phone is sideways: the film fills the screen. */
+    fullscreen?: boolean;
 }
 
 const formatTime = (s: number | null): string => {
@@ -40,7 +42,8 @@ const formatTime = (s: number | null): string => {
  * everyone else follows. Volume and subtitles are each viewer's own.
  * Mounted per film (keyed by videoId), so its state starts fresh.
  */
-export default function CinemaStage({ video, isDJ, roomId }: Props) {
+export default function CinemaStage({ video, isDJ, roomId, fullscreen = false }: Props) {
+    const { height: windowHeight } = useWindowDimensions();
     const playerRef = useRef<CinemaPlayerHandle | null>(null);
     const { ready, needsTap, stalled, onReady: onSyncReady, onEvent, tapToJoin } = useCinemaSync(video, isDJ, roomId, playerRef);
     // Player errors, keyed by stream so a new stream starts clean
@@ -151,7 +154,10 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
 
     return (
         <View>
-            <View className="w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800">
+            <View
+                className={fullscreen ? "w-full bg-black overflow-hidden" : "w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800"}
+                style={fullscreen ? { height: windowHeight } : undefined}
+            >
                 <CinemaPlayer
                     key={video.videoId}
                     ref={playerRef}
@@ -207,7 +213,7 @@ export default function CinemaStage({ video, isDJ, roomId }: Props) {
                 )}
             </View>
 
-            <View className="flex-row items-center mt-2 px-1">
+            <View className="flex-row items-center mt-2 px-1" style={fullscreen ? { display: 'none' } : undefined}>
                 {!isDJ && (
                     <View className="flex-row items-center mr-2">
                         <Ionicons name={video.paused ? 'pause' : 'play'} size={14} color="#9CA3AF" />

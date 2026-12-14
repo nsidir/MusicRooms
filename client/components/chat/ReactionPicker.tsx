@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Modal, Platform, Pressable, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import EmojiPicker from './EmojiPicker';
 import { quickReactions } from '../../systems/chat/reactions';
@@ -19,6 +20,7 @@ interface Props {
  * centred card on web.
  */
 export default function ReactionPicker({ visible, mine, onPick, onClose }: Props) {
+    const insets = useSafeAreaInsets();
     const [full, setFull] = useState(false);
     const { recent, remember } = useRecentEmoji();
     const isWeb = Platform.OS === 'web';
@@ -38,7 +40,7 @@ export default function ReactionPicker({ visible, mine, onPick, onClose }: Props
         <Modal visible={visible} transparent animationType={isWeb ? 'fade' : 'slide'} onRequestClose={close}>
             <Pressable onPress={close} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: isWeb ? 'center' : 'flex-end', alignItems: 'center' }}>
                 {/* Inner Pressable swallows taps so they don't close the sheet */}
-                <Pressable onPress={() => { }} style={{ width: '100%', maxWidth: 380 }}
+                <Pressable onPress={() => { }} style={{ width: '100%', maxWidth: 380, ...(isWeb ? null : { paddingBottom: insets.bottom + 32 }) }}
                     className={`bg-[#2B2D31] p-3 ${isWeb ? 'rounded-2xl' : 'rounded-t-2xl pb-8'}`}>
                     {!isWeb && <View className="self-center w-10 h-1 rounded-full bg-gray-600 mb-3" />}
                     <View className="flex-row items-center justify-between">

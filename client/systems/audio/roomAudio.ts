@@ -7,7 +7,7 @@ import { socket } from '../../services/socket';
 import { clock } from '../sync/Clock';
 import { RoomVideoState } from '../sync/SyncManager';
 import { QueueItem, RoomTransition } from '../mix/types';
-import { loadTrackBuffer, peekTrackBuffer } from './buffers';
+import { loadTrackBuffer, onTrackBufferSettled, peekTrackBuffer, trackBufferFailed } from './buffers';
 import { getAudioContext, onAudioContextStateChange, resumeAudioContext } from './context';
 import { EngineSnapshot, RoomAudioEngine } from './engine';
 import { listenerLevel, subscribeListenerVolume } from './listenerVolume';
@@ -65,6 +65,10 @@ export const useRoomAudio = ({ roomId, currentVideo, transition, queue, isDJ, en
 
     return useRoomAudioSnapshot();
 };
+
+/** This track's server audio failed to load recently (re-checked whenever a load settles). */
+export const useTrackAudioFailed = (videoId: string): boolean =>
+    useSyncExternalStore(onTrackBufferSettled, () => trackBufferFailed(videoId), () => false);
 
 /** "Tap to listen": resume the context from the press. */
 export const unlockRoomAudio = () => resumeAudioContext().then(() => roomAudio.reconcile(true));
