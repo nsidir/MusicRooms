@@ -18,6 +18,12 @@ interface Props {
     volume: number;
     /** YouTube's own controls. Fixed for the player's life: re-key to change. */
     controls: boolean;
+    /**
+     * The player's box (16:9). The player page sizes the video from the
+     * page's width alone, so the WebView must be exactly this wide, or a
+     * wider WebView crops the bottom of the video.
+     */
+    width: number;
     height: number;
     /** Gets the player facade (same shape as the web player's, plus isSteady). */
     playerRef: MutableRefObject<any>;
@@ -69,7 +75,7 @@ type Query = (value: unknown) => void;
  *   background playback on. The others are paused here ("parked") without
  *   telling the room, and line up with it again when they're back (onReady).
  */
-export default function YoutubeEmbed({ videoId, play, controlled, volume, controls, height, playerRef, onReady, onChangeState, onError }: Props) {
+export default function YoutubeEmbed({ videoId, play, controlled, volume, controls, width, height, playerRef, onReady, onChangeState, onError }: Props) {
     const webRef = useRef<WebView>(null);
     // A new generation is a fresh page (reload), starting on the video of the moment
     const [page, setPage] = useState({ generation: 0, videoId });
@@ -366,7 +372,7 @@ export default function YoutubeEmbed({ videoId, play, controlled, volume, contro
     }, []);
 
     return (
-        <View style={{ height }}>
+        <View style={{ width, height }}>
             <WebView
                 key={page.generation}
                 ref={webRef}

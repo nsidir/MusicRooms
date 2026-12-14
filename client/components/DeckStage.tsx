@@ -76,8 +76,13 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  */
 export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, nativePlayback, fullscreen = false, onDuration }: Props) {
     const { height: windowHeight } = useWindowDimensions();
-    const [containerWidth, setContainerWidth] = useState(0);
-    const onLayout = useCallback((event: any) => setContainerWidth(event.nativeEvent.layout.width), []);
+    // The stage's measured size (the window's can leave out where hidden system bars were)
+    const [stage, setStage] = useState({ width: 0, height: 0 });
+    const onLayout = useCallback((event: any) => {
+        const { width: w, height: h } = event.nativeEvent.layout;
+        setStage(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    }, []);
+    const containerWidth = stage.width;
 
     // 16:9, but never taller than half the window so the queue and
     // track input below the player stay on screen; full screen, all of it
@@ -85,7 +90,14 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
         containerWidth > 0 ? containerWidth * 9 / 16 : 220,
         Math.max(220, windowHeight * 0.5)
     );
-    const width = height * 16 / 9;
+    // The player: 16:9, fitted inside the stage. Full screen, the stage is the
+    // whole screen, whatever its shape: bars at the sides on wide phones, at
+    // the top and bottom on narrower screens, never cropped.
+    const fitWidth = fullscreen && stage.width > 0 && stage.height > 0
+        ? Math.min(stage.width, stage.height * 16 / 9)
+        : null;
+    const playerWidth = fitWidth ?? height * 16 / 9;
+    const playerHeight = fitWidth !== null ? fitWidth * 9 / 16 : height;
 
     const deckRefA = useRef<any>(null);
     const deckRefB = useRef<any>(null);
@@ -183,8 +195,8 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
                     transportOnly={transportOnly}
                     serverAudio={serverAudio}
                     duck={audio.duck}
-                    width={width}
-                    height={height}
+                    width={playerWidth}
+                    height={playerHeight}
                 />
             ))}
             {gestures && <DeckGestures video={currentVideo} roomId={roomId} getDuration={currentDuration} />}

@@ -51,10 +51,11 @@ export default function MusicPlayer({
     }
 
     return (
-        <View className="w-full h-full bg-transparent rounded-lg">
+        <View className="w-full h-full bg-transparent rounded-lg items-center justify-center">
             <YoutubeEmbed
                 key={isDJ && nativeControls ? 'dj' : 'listener'}
                 playerRef={playerRef}
+                width={width}
                 height={height}
                 play={!videoState.paused}
                 controlled={controlled}
