@@ -105,6 +105,33 @@ test('private rooms are unlisted and need the invite code', async () => {
     assert.equal(await rs.findRoomByCode(room.inviteCode), null);
 });
 
+/** A socket that records the Socket.IO rooms it joins. */
+const joiningSocket = (userId) => {
+    const rooms = new Set();
+    return { ...fakeSocket(userId), rooms, join: (id) => rooms.add(id), leave: (id) => rooms.delete(id) };
+};
+
+test('register_room on a taken id does not let a stranger into the room', async () => {
+    await rs.createRoom('taken-room', 'owner', 'Taken', 'default', { visibility: 'private' });
+    const stranger = joiningSocket('stranger');
+    await ctl.handleCreateRoom(fakeIo(), stranger, { roomId: 'taken-room', name: 'Mine now' });
+    assert.equal(stranger.rooms.size, 0);
+    assert.equal((await rs.getRoom('taken-room')).ownerId, 'owner');
+});
+
+test("another user's personal channel can't be joined as a room", async () => {
+    const eve = joiningSocket('eve');
+    await ctl.handleJoinRoom(fakeIo(), eve, { roomId: ctl.personalRoom('victim') });
+    assert.equal(eve.rooms.size, 0);
+});
+
+test('leaving a room you never entered is not announced', async () => {
+    await rs.createRoom('door-room', 'owner', 'Door', 'default', { visibility: 'private' });
+    const io = fakeIo();
+    await ctl.handleLeaveRoom(io, joiningSocket('stranger'), { roomId: 'door-room' });
+    assert.deepEqual(io.emitted, []);
+});
+
 test('the broadcast room state carries no personal lists or admission list', async () => {
     await rs.createRoom('strip-room', 'owner', 'S', 'default', { visibility: 'private', personalLists: true });
     await rs.listAdd('strip-room', 'owner', videoId());

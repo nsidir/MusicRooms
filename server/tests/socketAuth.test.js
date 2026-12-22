@@ -59,3 +59,30 @@ test('join_room emitted right after connecting is handled even when auth is slow
         httpServer.close();
     }
 });
+
+test('a malformed event is logged, not fatal', async () => {
+    const httpServer = http.createServer();
+    const io = new Server(httpServer);
+    setupSocket(io);
+    await new Promise(r => httpServer.listen(0, '127.0.0.1', r));
+    const errors = [];
+    const realError = console.error;
+    console.error = (...args) => errors.push(args[0]);
+
+    try {
+        const { ws } = await connectAndJoin(httpServer.address().port, 'sturdy-room');
+        await sleep(AUTH_DELAY_MS + 300);
+        ws.send('42["leave_room"]');
+        ws.send('42["play_video",null]');
+        ws.send('42["cinema_play",{"stream":{"infoHash":{}},"roomId":{}}]');
+        ws.send('42["register_room",{"roomId":"sturdy-2","settings":5,"name":{}}]');
+        await sleep(200);
+        assert.equal(ws.readyState, WebSocket.OPEN);
+        assert.ok(io.sockets.adapter.rooms.has('sturdy-2'), 'later events are still handled');
+        ws.close();
+    } finally {
+        console.error = realError;
+        io.close();
+        httpServer.close();
+    }
+});

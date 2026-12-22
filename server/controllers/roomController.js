@@ -53,6 +53,11 @@ const analysisService = require('../services/analysisService');
 const chatService = require('../services/chatService');
 const gifService = require('../services/gifService');
 
+// The Socket.IO room carrying one user's directed messages. Prefixed so that
+// it can't be entered as a listening room (see handleJoinRoom).
+const PERSONAL_PREFIX = 'user:';
+const personalRoom = (userId) => `${PERSONAL_PREFIX}${userId}`;
+
 // Reconcile the persisted room with the sockets actually connected to it.
 // `excludeSocketId` lets us drop a socket that is mid-disconnect (still listed
 // in io rooms during the 'disconnecting' event).
@@ -95,12 +100,12 @@ const emitRoomState = (io, roomId, room) => {
         cinemaAvailable: cinemaCatalog.isEnabled() && allowsCinema(room.settings)
     });
     for (const userId of room?.listChanged || []) {
-        io.to(userId).emit('my_list', { roomId, items: (room.lists && room.lists[userId]) || [] });
+        io.to(personalRoom(userId)).emit('my_list', { roomId, items: (room.lists && room.lists[userId]) || [] });
     }
 };
 
 const sendMyList = async (io, roomId, userId) =>
-    io.to(userId).emit('my_list', { roomId, items: await getMyList(roomId, userId) });
+    io.to(personalRoom(userId)).emit('my_list', { roomId, items: await getMyList(roomId, userId) });
 
 const systemMessage =(io, roomId, text) => {
     io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, timestamp: Date.now() });
@@ -127,7 +132,9 @@ const analyzeUpcoming = async (io, roomId) => {
 
 const handleCreateRoom = async (io, socket, { roomId, name, style, settings } = {}) => {
     if (typeof roomId !== 'string' || !/^[\w-]{1,64}$/.test(roomId)) return;
-    await createRoom(roomId, socket.userId, typeof name === 'string' ? name.trim().slice(0, 60) : '', style, settings);
+    const room = await createRoom(roomId, socket.userId, typeof name === 'string' ? name.trim().slice(0, 60) : '', style, settings);
+    // The id was taken: entering someone else's room goes through join_room and its invite code
+    if (room.ownerId !== socket.userId) return;
     console.log(`[Controller] Created room: ${roomId} (Owner: ${socket.userId})`);
 
     socket.join(roomId);
@@ -161,7 +168,7 @@ const handleDeleteRoom = async (io, socket, { roomId }) => {
 // --- Room membership ---
 
 const handleJoinRoom = async (io, socket, { roomId, code } = {}) => {
-    if (typeof roomId !== 'string' || !roomId) return;
+    if (typeof roomId !== 'string' || !roomId || roomId.startsWith(PERSONAL_PREFIX)) return;
     const username = socket.user?.username || 'User';
 
     // Private rooms: no code (or a wrong one) and the socket never enters
@@ -191,19 +198,21 @@ const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
     if (!room) return;
 
     const username = socket.user?.username || 'A user';
-    systemMessage(io, roomId, `${username} left the room`);
+    // Still here in another tab or device
+    if (!room.users.includes(socket.userId)) systemMessage(io, roomId, `${username} left the room`);
     emitRoomState(io, roomId, room);
     broadcastRoomList(io);
 };
 
 const handleLeaveRoom = async (io, socket, { roomId }) => {
+    if (!inRoom(socket, roomId)) return; // e.g. refused at the door of a private room
     socket.leave(roomId);
     await removeUserFromRoom(io, socket, roomId, socket.id);
 };
 
 const handleDisconnect = async (io, socket) => {
     for (const roomId of socket.rooms) {
-        if (roomId === socket.id || roomId === socket.userId) continue;
+        if (roomId === socket.id || roomId === personalRoom(socket.userId)) continue;
         console.log(`[Controller] ${socket.userId} disconnecting from ${roomId}`);
         await removeUserFromRoom(io, socket, roomId, socket.id);
     }
@@ -230,7 +239,7 @@ const handleRequestDj = async (io, socket, { roomId }) => {
     }
     if (room.djId && room.djId !== socket.userId) {
         // Seat taken: ask the current DJ
-        io.to(room.djId).emit('dj_request', {
+        io.to(personalRoom(room.djId)).emit('dj_request', {
             requesterId: socket.userId,
             requesterName: socket.user?.username || 'A user'
         });
@@ -397,7 +406,7 @@ const handleDenyDj = async (io, socket, { roomId, targetUserId, targetSocketId }
 
     if (room.djId && room.djId !== socket.userId) return;
 
-    io.to(targetUserId || targetSocketId).emit('dj_denied');
+    io.to(personalRoom(targetUserId || targetSocketId)).emit('dj_denied');
 };
 
 // --- Playback (DJ only) ---
@@ -853,6 +862,7 @@ const handleReact = async (io, socket, { roomId, messageId, emoji } = {}) => {
 };
 
 module.exports = {
+    personalRoom,
     handleCreateRoom,
     handleGetRooms,
     handleDeleteRoom,
