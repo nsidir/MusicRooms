@@ -6,6 +6,7 @@ import {
     applyReactions, DEFAULT_QUICK_REACTIONS, pushRecent, quickReactions, reactionPills, searchEmoji
 } from '../systems/chat/reactions';
 import { EMOJI_CATEGORIES } from '../systems/chat/emojiData';
+import { onScrolled } from '../systems/chat/stickToEnd';
 import type { ChatMessage } from '../systems/chat/types';
 
 test('reaction pills: counts, own reaction, first-use order, empty ones dropped', () => {
@@ -53,4 +54,17 @@ test('emoji data: every category has unique, named emoji', () => {
         assert.equal(new Set(c.emojis.map(e => e[0])).size, c.emojis.length, c.id);
         for (const [e, name] of c.emojis) assert.ok(e && name, `${c.id}: ${e}`);
     }
+});
+
+test('chat follows the end until the reader scrolls up, and again once they return', () => {
+    const atEnd = onScrolled({ stuck: true, offset: 0 }, 1400, 600, 2000);
+    assert.equal(atEnd.stuck, true);
+    // Rows rendered after the scroll pushed the end away: the reader did not move
+    const grown = onScrolled(atEnd, 1400, 600, 5000);
+    assert.equal(grown.stuck, true);
+    const up = onScrolled(grown, 1000, 600, 5000);
+    assert.equal(up.stuck, false);
+    // Scrolling down, but not to the end yet
+    assert.equal(onScrolled(up, 3000, 600, 5000).stuck, false);
+    assert.equal(onScrolled(up, 4360, 600, 5000).stuck, true);
 });

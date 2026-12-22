@@ -23,6 +23,7 @@ import { socket, initializeSocket } from '../../services/socket';
 import ChatMessageItem from '../../components/chat/ChatMessageItem';
 import ChatComposer from '../../components/chat/ChatComposer';
 import ReactionPicker from '../../components/chat/ReactionPicker';
+import { useStickToEnd } from '../../components/chat/useStickToEnd';
 import type { ChatImage, ChatMessage, Reactions } from '../../systems/chat/types';
 import { applyReactions, reactionPills } from '../../systems/chat/reactions';
 import type { GifResult } from '../../services/gifs';
@@ -154,6 +155,7 @@ export default function Room() {
     const playerScrollRef = useRef<ScrollView>(null);
     const playerEdgeScroll = useEdgeScroll(playerScrollRef);
     const chatEdgeScroll = useEdgeScroll(flatListRef);
+    const chatEnd = useStickToEnd(flatListRef, chatEdgeScroll.listeners);
     // While the DJ drags a queue row, the page must not scroll under the finger
     const [queueDragging, setQueueDragging] = useState(false);
     const msgCounter = useRef(0);
@@ -248,7 +250,6 @@ export default function Room() {
             msgCounter.current += 1;
             const message = { ...msg, id: msg.id || `local-${msgCounter.current}` };
             setMessages(prev => (prev.some(m => m.id === message.id) ? prev : [...prev.slice(-(MAX_MESSAGES - 1)), message]));
-            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
         };
 
         // Recent history on (re)join: stored messages, then anything newer already shown
@@ -260,7 +261,6 @@ export default function Room() {
                 const newer = prev.filter(m => !ids.has(m.id) && m.timestamp > last);
                 return [...history, ...newer].slice(-MAX_MESSAGES);
             });
-            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 100);
         };
 
         const onMessageReactions = ({ messageId, reactions }: { messageId: string; reactions: Reactions }) => {
@@ -498,15 +498,20 @@ export default function Room() {
 
     const handleSendMessage = (text: string) => {
         if (!text.trim()) return;
+        chatEnd.stick();
         socket.emit('message', { roomId, text });
     };
 
     const handleSendGif = (gif: GifResult, query: string) => {
         const { slug, title, url, width, height, preview } = gif;
+        chatEnd.stick();
         socket.emit('message', { roomId, gif: { slug, title, url, width, height, preview }, gifQuery: query });
     };
 
-    const handleSendImage = (image: ChatImage) => socket.emit('message', { roomId, image });
+    const handleSendImage = (image: ChatImage) => {
+        chatEnd.stick();
+        socket.emit('message', { roomId, image });
+    };
 
     const handleSaveSettings = (name: string, next: RoomSettings) => {
         socket.emit('update_room_settings', { roomId, name, settings: next });
@@ -546,6 +551,10 @@ export default function Room() {
     const { width } = useWindowDimensions();
     const isDesktop = width > 600;
     const largeVideo = isDesktop && theater;
+    // The chat list is a new one after these change: open it on the latest message
+    useEffect(() => {
+        if (!chatHidden) chatEnd.stick();
+    }, [chatHidden, isDesktop, chatEnd]);
     const Container = isWeb ? View : SafeAreaView;
     const Wrapper = isWeb ? View : KeyboardAvoidingView;
     const wrapperProps = isWeb ? { style: { flex: 1 } } : { behavior: 'padding' as const, style: { flex: 1 } };
@@ -1095,6 +1104,7 @@ export default function Room() {
                                         ref={flatListRef}
                                         data={messages}
                                         keyExtractor={item => item.id}
+                                        {...chatEnd.listeners}
                                         className="flex-1 p-2"
                                         renderItem={renderChatMessage}
                                     />
@@ -1109,10 +1119,15 @@ export default function Room() {
                                     ref={flatListRef}
                                     data={chatHidden ? [] : messages}
                                     keyExtractor={item => item.id}
-                                    {...chatEdgeScroll.listeners}
+                                    {...chatEnd.listeners}
                                     className="flex-1 p-2"
                                     scrollEnabled={!queueDragging}
-                                    ListHeaderComponent={<View className="mb-4">{renderPlayerSection()}</View>}
+                                    ListHeaderComponent={
+                                        // Using the player section: it may grow (search results), and must not scroll away
+                                        <View className="mb-4" onStartShouldSetResponderCapture={() => { chatEnd.release(); return false; }}>
+                                            {renderPlayerSection()}
+                                        </View>
+                                    }
                                     renderItem={renderChatMessage}
                                 />
                                 {!chatHidden && renderChatInput()}
