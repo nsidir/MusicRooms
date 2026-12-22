@@ -10,6 +10,16 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <Head>
         <title>MusicRooms</title>
+        {/* The card shown when a link is shared (Messenger, WhatsApp, Discord…); the image URL must be absolute */}
+        <meta name="description" content="Listen to music and watch films together, live. Create a room and invite your friends." />
+        <meta property="og:type" content="website" />
+        <meta property="og:site_name" content="MusicRooms" />
+        <meta property="og:title" content="MusicRooms: listen together, live" />
+        <meta property="og:description" content="Create a room, queue songs and chat with friends in perfect sync." />
+        <meta property="og:image" content="https://musicrooms.socialpulse.live/og-image.png" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#121212' } }}>
         <Stack.Screen name="index" />
