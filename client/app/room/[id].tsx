@@ -213,7 +213,8 @@ export default function Room() {
             const fromLink = typeof codeParam === 'string' ? codeParam : null;
             if (fromLink) await AsyncStorage.setItem(roomCodeKey(roomId), fromLink).catch(() => {});
             const code = fromLink || await AsyncStorage.getItem(roomCodeKey(roomId)).catch(() => null);
-            socket.emit('join_room', { roomId, code: code || undefined });
+            // Left while the code was being read: joining now would leave a ghost listener
+            if (mounted) socket.emit('join_room', { roomId, code: code || undefined });
         };
 
         const onConnect = () => {

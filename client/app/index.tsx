@@ -21,6 +21,8 @@ const CONTENT_ICONS: Record<ContentType, keyof typeof Ionicons.glyphMap> = {
 export default function HomeScreen() {
     const [username, setUsername] = useState('');
     const [isAuthenticated, setIsAuthenticated] = useState(false);
+    // Connecting without an account creates a guest session: still offer login / sign up
+    const [isGuest, setIsGuest] = useState(false);
     const [showProfileMenu, setShowProfileMenu] = useState(false);
     const [roomName, setRoomName] = useState('');
     const [activeRooms, setActiveRooms] = useState<RoomInfo[]>([]);
@@ -37,6 +39,7 @@ export default function HomeScreen() {
             // Check Auth
             const token = await AsyncStorage.getItem('authToken');
             const storedName = await AsyncStorage.getItem('username');
+            setIsGuest(await AsyncStorage.getItem('isGuest') === '1');
 
             if (token && storedName) {
                 setIsAuthenticated(true);
@@ -57,8 +60,9 @@ export default function HomeScreen() {
         });
 
         // Listen for socket auth success (in case of fresh connect)
-        const onAuthSuccess = ({ username }: { username: string }) => {
+        const onAuthSuccess = ({ username, isGuest: guest }: { username: string; isGuest?: boolean }) => {
             setIsAuthenticated(true);
+            setIsGuest(!!guest);
             setUsername(username);
         };
         socket.on('auth_success', onAuthSuccess);
@@ -238,7 +242,7 @@ export default function HomeScreen() {
 
                 {/* Auth Section */}
                 <View className="mb-6">
-                    {!isAuthenticated && (
+                    {(!isAuthenticated || isGuest) && (
                         <View className="flex-row gap-4">
                             <TouchableOpacity
                                 className="flex-1 bg-surface border border-gray-700 p-4 rounded-xl items-center active:bg-gray-800"
@@ -266,6 +270,7 @@ export default function HomeScreen() {
                             placeholderTextColor="#666"
                             value={roomName}
                             onChangeText={setRoomName}
+                            onSubmitEditing={() => roomName.trim() && handleCreateRoom()}
                         />
                         <TouchableOpacity
                             className={`bg-surface border border-gray-700 px-3 rounded-xl justify-center items-center ${!username ? 'opacity-50' : ''}`}

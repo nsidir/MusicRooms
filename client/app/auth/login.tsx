@@ -69,6 +69,7 @@ export default function LoginScreen() {
                             placeholderTextColor="#666"
                             value={password}
                             onChangeText={setPassword}
+                            onSubmitEditing={handleLogin}
                             secureTextEntry
                         />
                     </View>

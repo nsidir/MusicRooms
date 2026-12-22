@@ -1,5 +1,6 @@
 import "../global.css";
 import { Stack, ErrorBoundaryProps } from 'expo-router';
+import Head from 'expo-router/head';
 import { Text, TouchableOpacity, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -7,6 +8,9 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
+      <Head>
+        <title>MusicRooms</title>
+      </Head>
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#121212' } }}>
         <Stack.Screen name="index" />
         <Stack.Screen name="room/[id]" />

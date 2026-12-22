@@ -69,6 +69,7 @@ export default function SignupScreen() {
                             placeholderTextColor="#666"
                             value={password}
                             onChangeText={setPassword}
+                            onSubmitEditing={handleSignup}
                             secureTextEntry
                         />
                     </View>
