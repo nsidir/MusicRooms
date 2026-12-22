@@ -86,8 +86,8 @@ export default function HomeScreen() {
         setUsername('');
         socket.disconnect();
         socket.auth = {};
-        // Reconnect as guest or stay disconnected?
-        // Usually assume guest flow or simple reset
+        // Carry on as a new guest
+        await initializeSocket();
     };
 
     const handleViewProfile = () => {
@@ -100,12 +100,12 @@ export default function HomeScreen() {
 
     // No settings = the original room (public, shared queue, one DJ)
     const handleCreateRoom = async (name: string = roomName, settings?: RoomSettings) => {
-        if (!username.trim()) return alert('Please enter a username or login');
+        if (!username.trim()) return alert('Still connecting, try again in a moment');
         if (!name.trim()) return alert('Please enter a room name');
         setOptionsOpen(false);
 
-        // Make sure we're connected under the right identity (guest name included)
-        await initializeSocket(username.trim());
+        // Make sure we're connected under the right identity
+        await initializeSocket();
 
         // Generate random room ID
         const roomId = 'room-' + Math.random().toString(36).substring(7);
@@ -117,12 +117,12 @@ export default function HomeScreen() {
         // Navigate
         router.push({
             pathname: "/room/[id]",
-            params: { id: roomId, username }
+            params: { id: roomId }
         });
     };
 
     const handleJoinByCode = async () => {
-        if (!username.trim()) return alert('Please enter a username or login');
+        if (!username.trim()) return alert('Still connecting, try again in a moment');
         if (!inviteCode.trim()) return;
         setJoiningByCode(true);
         try {
@@ -144,11 +144,11 @@ export default function HomeScreen() {
     const listedGenres = GENRES.filter(g => g.id !== 'any' && activeRooms.some(r => r.genre === g.id));
 
     const handleJoinRoom = async (roomId: string) => {
-        if (!username.trim()) return alert('Please enter a username or login');
-        await initializeSocket(username.trim());
+        if (!username.trim()) return alert('Still connecting, try again in a moment');
+        await initializeSocket();
         router.push({
             pathname: "/room/[id]",
-            params: { id: roomId, username }
+            params: { id: roomId }
         });
     };
 
@@ -308,26 +308,12 @@ export default function HomeScreen() {
                             <Text className="text-white font-bold">Join</Text>
                         </TouchableOpacity>
                     </View>
-                    {!isAuthenticated && !username && (
+                    {isGuest && !!username && (
                         <Text className="text-gray-500 text-xs mt-2 ml-1">
-                            * You can create a room with a guest nickname below if you don&apos;t want to login.
+                            You&apos;re a guest ({username}). Sign up to choose your own name.
                         </Text>
                     )}
                 </View>
-
-                {/* Guest Input (Only if not authed) */}
-                {!isAuthenticated && (
-                    <View className="mb-6">
-                        <Text className="text-gray-300 mb-2 font-medium ml-1">Guest Nickname</Text>
-                        <TextInput
-                            className="bg-surface text-white p-4 rounded-xl border border-gray-700 focus:border-primary text-lg"
-                            placeholder="Enter nickname..."
-                            placeholderTextColor="#666"
-                            value={username}
-                            onChangeText={setUsername}
-                        />
-                    </View>
-                )}
 
                 {/* Actions */}
                 <View className="flex-1">

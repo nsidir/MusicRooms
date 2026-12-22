@@ -117,7 +117,7 @@ const extractPlaylistId = (input: string): string | null => {
 };
 
 export default function Room() {
-    const { id, username: usernameParam, code: codeParam } = useLocalSearchParams();
+    const { id, code: codeParam } = useLocalSearchParams();
     const roomId = id as string;
     const router = useRouter();
 
@@ -310,7 +310,7 @@ export default function Room() {
             if (socket.connected) {
                 joinRoom();
             } else {
-                await initializeSocket((usernameParam as string) || undefined);
+                await initializeSocket();
             }
         })();
 

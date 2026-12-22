@@ -52,7 +52,9 @@ test('join_room emitted right after connecting is handled even when auth is slow
 
         const members = io.sockets.adapter.rooms.get('early-room');
         assert.ok(members && members.size === 1, `socket should be in the room; packets: ${packets.join(' | ')}`);
-        assert.ok(packets.some(p => p.startsWith('42["auth_success"')), 'auth_success is sent');
+        const auth = packets.find(p => p.startsWith('42["auth_success"'));
+        assert.ok(auth, 'auth_success is sent');
+        assert.match(JSON.parse(auth.slice(2))[1].username, /^User-/, 'a guest cannot choose a name');
         ws.close();
     } finally {
         io.close();

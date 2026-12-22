@@ -62,8 +62,8 @@ const authenticate = async (socket) => {
 
     // 2. Create new if needed
     if (!user) {
-        const username = authData.username || socket.handshake.query.username
-            || `User-${socket.id.substring(0, 4)}`;
+        // Guests can't choose a name: picking one takes an account
+        const username = `User-${socket.id.substring(0, 4)}`;
 
         user = await createGuest(username).catch(() => null);
 
