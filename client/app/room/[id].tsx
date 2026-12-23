@@ -127,6 +127,8 @@ const extractPlaylistId = (input: string): string | null => {
     return m ? m[1] : null;
 };
 
+const QUEUE_FOLDED_KEY = 'musicrooms.queueFolded';
+
 export default function Room() {
     const { id, username: usernameParam, code: codeParam } = useLocalSearchParams();
     const roomId = id as string;
@@ -165,6 +167,15 @@ export default function Room() {
     const chatEdgeScroll = useEdgeScroll(flatListRef);
     // While the DJ drags a queue row, the page must not scroll under the finger
     const [queueDragging, setQueueDragging] = useState(false);
+    // Phones: the queue folds to its header, and stays as it was left
+    const [queueFolded, setQueueFolded] = useState(false);
+    useEffect(() => {
+        AsyncStorage.getItem(QUEUE_FOLDED_KEY).then(v => setQueueFolded(v === '1')).catch(() => {});
+    }, []);
+    const toggleQueue = () => {
+        setQueueFolded(!queueFolded);
+        AsyncStorage.setItem(QUEUE_FOLDED_KEY, queueFolded ? '0' : '1').catch(() => {});
+    };
     const msgCounter = useRef(0);
     // Personal-lists rooms: my own list (the server sends it only to me)
     const [myList, setMyList] = useState<ListSong[]>([]);
@@ -565,6 +576,7 @@ export default function Room() {
     const { width, height: windowHeight } = useWindowDimensions();
     // Phones keep the one-column layout when turned sideways (the video is full screen then)
     const isDesktop = isWeb ? width > 600 : Math.min(width, windowHeight) > PHONE_MAX_SHORT_SIDE;
+    const queueMinimized = queueFolded && !isDesktop;
     const Container = isWeb ? View : SafeAreaView;
     // Mobile: the chat input sits right above the keyboard
     const keyboardPadding = useKeyboardPadding();
@@ -618,10 +630,28 @@ export default function Room() {
 
     const renderQueue = () => (
         <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3">
-            <View className="flex-row justify-between items-center mb-2">
-                <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
+            <View className={`flex-row justify-between items-center ${queueMinimized ? '' : 'mb-2'}`}>
+                {isDesktop ? (
+                    <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
+                ) : (
+                    <TouchableOpacity
+                        onPress={toggleQueue}
+                        className="flex-1 flex-row items-center py-2 mr-2"
+                        accessibilityRole="button"
+                        accessibilityLabel={queueMinimized ? 'Show the queue' : 'Minimize the queue'}
+                        accessibilityState={{ expanded: !queueMinimized }}
+                    >
+                        <Ionicons name={queueMinimized ? 'chevron-forward' : 'chevron-down'} size={18} color="#9CA3AF" />
+                        <View className="flex-1 ml-2">
+                            <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
+                            {queueMinimized && roomState.queue.length > 0 && (
+                                <Text className="text-gray-400 text-xs" numberOfLines={1}>{roomState.queue[0].title}</Text>
+                            )}
+                        </View>
+                    </TouchableOpacity>
+                )}
                 <View className="flex-row items-center gap-2">
-                    {isDJ && roomState.queue.some(item => !item.rotation) && (
+                    {isDJ && !queueMinimized && roomState.queue.some(item => !item.rotation) && (
                         <TouchableOpacity onPress={handleClearQueue} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
                             <Ionicons name="trash-outline" size={12} color="#ccc" />
                             <Text className="text-gray-300 text-xs ml-1 font-bold">Clear</Text>
@@ -637,6 +667,7 @@ export default function Room() {
                     )}
                 </View>
             </View>
+            {!queueMinimized && <>
             {cinemaVideo && (
                 <CinemaRow
                     title={cinemaVideo.title || 'Film'}
@@ -662,7 +693,7 @@ export default function Room() {
                         ? 'Queue is empty: open Cinema to pick a film.'
                         : lists
                             ? 'Nothing up next: the DJs add songs to their own lists below.'
-                            : 'Queue is empty — search or paste a link below to add a track.'}
+                            : 'Queue is empty — search or paste a link to add a track.'}
                 </Text>
             ) : (
                 <DraggableList
@@ -701,6 +732,7 @@ export default function Room() {
                     )}
                 />
             )}
+            </>}
         </View>
     );
 
@@ -711,6 +743,96 @@ export default function Room() {
             <StealButton roomId={roomId} userId={userId} songUid={song!.uid} steal={roomState.steal} cooldown={roomState.stealCooldown} />
         ) : null;
     };
+
+    // Search by name or paste a link; the DJ can play instantly, everyone can queue
+    const renderTrackInput = () => tracksOn && (
+        <View className="mb-4">
+            <View className="flex-row">
+                <TextInput
+                    className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
+                    placeholder="Search a song, or paste a YouTube link"
+                    placeholderTextColor="#666"
+                    value={videoInput}
+                    onChangeText={setVideoInput}
+                    onSubmitEditing={isDJ ? handlePlayNow : handleAddToQueue}
+                    autoCapitalize="none"
+                />
+                {isDJ && (
+                    <TouchableOpacity
+                        className="bg-primary px-4 justify-center"
+                        onPress={handlePlayNow}
+                    >
+                        <Text className="text-white font-bold">Play</Text>
+                    </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                    className={`bg-gray-700 px-4 justify-center rounded-r-xl ${isDJ ? '' : 'bg-primary'}`}
+                    onPress={handleAddToQueue}
+                >
+                    <Text className="text-white font-bold">{lists ? 'Add' : 'Queue'}</Text>
+                </TouchableOpacity>
+            </View>
+
+            {/* Search results: tap + to queue (list stays open for adding several) */}
+            {(searching || searchResults.length > 0) && (
+                <View className="bg-surface border border-gray-700 rounded-xl mt-2 overflow-hidden">
+                    <View className="flex-row justify-between items-center px-3 py-2 border-b border-gray-800">
+                        <Text className="text-gray-400 text-xs font-bold">
+                            {searching ? 'Searching…' : `Results (${searchResults.length})`}
+                        </Text>
+                        {!searching && (
+                            <TouchableOpacity onPress={clearSearch} className="p-1">
+                                <Ionicons name="close" size={16} color="#666" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                    {searching ? (
+                        <View className="py-4 items-center">
+                            <ActivityIndicator color="#E11D48" />
+                        </View>
+                    ) : (
+                        searchResults.map((result) => (
+                            <View
+                                key={result.videoId}
+                                className="flex-row items-center px-3 py-2 border-b border-gray-800/50"
+                            >
+                                {result.thumbnail ? (
+                                    <Image
+                                        source={{ uri: result.thumbnail }}
+                                        style={{ width: 40, height: 40, borderRadius: 6 }}
+                                    />
+                                ) : (
+                                    <View className="w-10 h-10 rounded-md bg-gray-800 items-center justify-center">
+                                        <Ionicons name="musical-note" size={16} color="#666" />
+                                    </View>
+                                )}
+                                <View className="flex-1 ml-3 mr-2">
+                                    <Text className="text-white text-sm" numberOfLines={1}>{result.title}</Text>
+                                    <Text className="text-gray-500 text-xs" numberOfLines={1}>
+                                        {result.artists}{result.duration ? `  ·  ${result.duration}` : ''}
+                                    </Text>
+                                </View>
+                                {isDJ && (
+                                    <TouchableOpacity
+                                        onPress={() => handlePlayResult(result)}
+                                        className="bg-primary w-8 h-8 rounded-full items-center justify-center mr-2"
+                                    >
+                                        <Ionicons name="play" size={14} color="white" />
+                                    </TouchableOpacity>
+                                )}
+                                <TouchableOpacity
+                                    onPress={() => handleQueueResult(result)}
+                                    className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
+                                >
+                                    <Ionicons name="add" size={16} color="white" />
+                                </TouchableOpacity>
+                            </View>
+                        ))
+                    )}
+                </View>
+            )}
+        </View>
+    );
 
     const renderPlayerSection = () => (
         <View className={isDesktop || fullscreen ? "w-full" : "w-full mb-4"}>
@@ -759,8 +881,8 @@ export default function Room() {
                 />
             )}
 
-            {/* Now playing title */}
-            {roomState.currentVideo && (
+            {/* Now playing title (on phones the cover already shows it) */}
+            {roomState.currentVideo && (isDesktop || cinemaVideo || !coverOnly) && (
                 <View className="flex-row items-center mb-2 px-1">
                     <Text className="text-white font-bold flex-1" numberOfLines={1}>
                         <Ionicons name={cinemaVideo ? 'film' : 'musical-note'} size={14} color="#E11D48" />{' '}
@@ -840,6 +962,9 @@ export default function Room() {
             </View>
 
             <View style={fullscreen ? HIDDEN : undefined}>
+            {/* Phones: adding a song comes first, right under the player */}
+            {!isDesktop && renderTrackInput()}
+
             {!cinemaVideo && mixOn && <MixPanel
                 settings={mixSettings}
                 isDJ={isDJ}
@@ -863,93 +988,7 @@ export default function Room() {
                 />
             )}
 
-            {/* Track input: search by name or paste a link; DJ can play instantly, everyone can queue */}
-            {tracksOn && <View className="mb-4">
-                <View className="flex-row">
-                    <TextInput
-                        className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
-                        placeholder="Search a song, or paste a YouTube link"
-                        placeholderTextColor="#666"
-                        value={videoInput}
-                        onChangeText={setVideoInput}
-                        onSubmitEditing={isDJ ? handlePlayNow : handleAddToQueue}
-                        autoCapitalize="none"
-                    />
-                    {isDJ && (
-                        <TouchableOpacity
-                            className="bg-primary px-4 justify-center"
-                            onPress={handlePlayNow}
-                        >
-                            <Text className="text-white font-bold">Play</Text>
-                        </TouchableOpacity>
-                    )}
-                    <TouchableOpacity
-                        className={`bg-gray-700 px-4 justify-center rounded-r-xl ${isDJ ? '' : 'bg-primary'}`}
-                        onPress={handleAddToQueue}
-                    >
-                        <Text className="text-white font-bold">{lists ? 'Add' : 'Queue'}</Text>
-                    </TouchableOpacity>
-                </View>
-
-                {/* Search results: tap + to queue (list stays open for adding several) */}
-                {(searching || searchResults.length > 0) && (
-                    <View className="bg-surface border border-gray-700 rounded-xl mt-2 overflow-hidden">
-                        <View className="flex-row justify-between items-center px-3 py-2 border-b border-gray-800">
-                            <Text className="text-gray-400 text-xs font-bold">
-                                {searching ? 'Searching…' : `Results (${searchResults.length})`}
-                            </Text>
-                            {!searching && (
-                                <TouchableOpacity onPress={clearSearch} className="p-1">
-                                    <Ionicons name="close" size={16} color="#666" />
-                                </TouchableOpacity>
-                            )}
-                        </View>
-                        {searching ? (
-                            <View className="py-4 items-center">
-                                <ActivityIndicator color="#E11D48" />
-                            </View>
-                        ) : (
-                            searchResults.map((result) => (
-                                <View
-                                    key={result.videoId}
-                                    className="flex-row items-center px-3 py-2 border-b border-gray-800/50"
-                                >
-                                    {result.thumbnail ? (
-                                        <Image
-                                            source={{ uri: result.thumbnail }}
-                                            style={{ width: 40, height: 40, borderRadius: 6 }}
-                                        />
-                                    ) : (
-                                        <View className="w-10 h-10 rounded-md bg-gray-800 items-center justify-center">
-                                            <Ionicons name="musical-note" size={16} color="#666" />
-                                        </View>
-                                    )}
-                                    <View className="flex-1 ml-3 mr-2">
-                                        <Text className="text-white text-sm" numberOfLines={1}>{result.title}</Text>
-                                        <Text className="text-gray-500 text-xs" numberOfLines={1}>
-                                            {result.artists}{result.duration ? `  ·  ${result.duration}` : ''}
-                                        </Text>
-                                    </View>
-                                    {isDJ && (
-                                        <TouchableOpacity
-                                            onPress={() => handlePlayResult(result)}
-                                            className="bg-primary w-8 h-8 rounded-full items-center justify-center mr-2"
-                                        >
-                                            <Ionicons name="play" size={14} color="white" />
-                                        </TouchableOpacity>
-                                    )}
-                                    <TouchableOpacity
-                                        onPress={() => handleQueueResult(result)}
-                                        className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
-                                    >
-                                        <Ionicons name="add" size={16} color="white" />
-                                    </TouchableOpacity>
-                                </View>
-                            ))
-                        )}
-                    </View>
-                )}
-            </View>}
+            {isDesktop && renderTrackInput()}
             </View>
         </View>
     );
@@ -1131,7 +1170,7 @@ export default function Room() {
                                     {...chatEdgeScroll.listeners}
                                     className={fullscreen ? "flex-1" : "flex-1 p-2"}
                                     scrollEnabled={!queueDragging && !fullscreen}
-                                    ListHeaderComponent={<View className={fullscreen ? "" : "mb-4"}>{renderPlayerSection()}</View>}
+                                    ListHeaderComponent={<View className={fullscreen ? "" : "mb-4"}>{renderPlayerSection()}{!fullscreen && <Text className="text-gray-300 font-bold px-1">Chat</Text>}</View>}
                                     renderItem={renderChatMessage}
                                 />
                                 {/* Hidden, not unmounted: a half-typed message survives turning the phone */}
