@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
     CinemaEpisode, CinemaMeta, CinemaResult, CinemaStream, CinemaType, Compatibility, cinemaApi, formatBytes
@@ -46,6 +47,7 @@ const Chip = ({ label, active, onPress }: { label: string; active: boolean; onPr
  * episode, then a torrent stream from torrentio to play (DJ) or queue (anyone).
  */
 export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue }: Props) {
+    const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
     const columns = width > 900 ? 6 : width > 600 ? 4 : 3;
 
@@ -310,7 +312,7 @@ export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue 
             <View className="flex-1 bg-black/70 items-center justify-end" style={Platform.OS === 'web' ? { justifyContent: 'center' } : undefined}>
                 <View
                     className="bg-dark w-full rounded-t-2xl border border-gray-800"
-                    style={{ maxWidth: 960, height: Platform.OS === 'web' ? '90%' : '92%', ...(Platform.OS === 'web' ? { borderRadius: 16 } : {}) }}
+                    style={{ maxWidth: 960, height: Platform.OS === 'web' ? '90%' : '92%', paddingBottom: insets.bottom, ...(Platform.OS === 'web' ? { borderRadius: 16 } : {}) }}
                 >
                     {/* Header */}
                     <View className="flex-row items-center px-4 pt-4 pb-3 border-b border-gray-800">

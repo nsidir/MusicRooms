@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_URL } from './api';
+import { serverFetch } from './serverFetch';
 
 /** A GIF as served by the server's KLIPY proxy (GET /api/gifs/...). */
 export interface GifResult {
@@ -33,7 +34,7 @@ const authHeaders = async (): Promise<Record<string, string>> => {
 };
 
 const get = async <T>(endpoint: string): Promise<T> => {
-    const res = await fetch(`${API_URL}${endpoint}`, { headers: await authHeaders() });
+    const res = await serverFetch(`${API_URL}${endpoint}`, { headers: await authHeaders() });
     const data = await res.json().catch(() => ({}));
     if (res.status === 503) throw new GifsUnavailableError(data.error || 'GIFs are not available');
     if (!res.ok) throw new Error(data.error || 'Could not load GIFs');

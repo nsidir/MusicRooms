@@ -24,6 +24,8 @@ interface Props {
     video: RoomVideoState & { cinema: CinemaInfo };
     isDJ: boolean;
     roomId: string;
+    /** The phone is sideways: the film fills the screen. */
+    fullscreen?: boolean;
     /** Theater mode: the video grows with the column, up to most of the window height. */
     large?: boolean;
 }
@@ -43,7 +45,7 @@ const formatTime = (s: number | null): string => {
  * everyone else follows. Volume and subtitles are each viewer's own.
  * Mounted per film (keyed by videoId), so its state starts fresh.
  */
-export default function CinemaStage({ video, isDJ, roomId, large }: Props) {
+export default function CinemaStage({ video, isDJ, roomId, fullscreen = false, large }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const playerRef = useRef<CinemaPlayerHandle | null>(null);
     const { ready, needsTap, stalled, onReady: onSyncReady, onEvent, tapToJoin } = useCinemaSync(video, isDJ, roomId, playerRef);
@@ -156,9 +158,10 @@ export default function CinemaStage({ video, isDJ, roomId, large }: Props) {
     return (
         <View>
             <View
-                className="w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800"
+                className={fullscreen ? "w-full bg-black overflow-hidden" : "w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800"}
                 // An unbounded width gives the largest 16:9 frame the window height allows
-                style={large ? { maxWidth: videoHeight(Infinity, windowHeight, 'large') * 16 / 9, alignSelf: 'center' } : undefined}
+                style={fullscreen ? { height: windowHeight }
+                    : large ? { maxWidth: videoHeight(Infinity, windowHeight, 'large') * 16 / 9, alignSelf: 'center' } : undefined}
             >
                 <CinemaPlayer
                     key={video.videoId}
@@ -215,7 +218,7 @@ export default function CinemaStage({ video, isDJ, roomId, large }: Props) {
                 )}
             </View>
 
-            <View className="flex-row items-center mt-2 px-1">
+            <View className="flex-row items-center mt-2 px-1" style={fullscreen ? { display: 'none' } : undefined}>
                 {!isDJ && (
                     <View className="flex-row items-center mr-2">
                         <Ionicons name={video.paused ? 'pause' : 'play'} size={14} color="#9CA3AF" />

@@ -46,6 +46,8 @@ export interface SourceLike extends NodeLike {
     playbackRate?: ParamLike;
     start(when?: number, offset?: number): void;
     stop(when?: number): void;
+    /** Fired by the platform when the source stops (also after an early stop). */
+    onended?: ((...args: any[]) => unknown) | null;
 }
 export interface CtxLike {
     readonly currentTime: number;
@@ -102,6 +104,8 @@ export class DeckGraph {
     readonly echoReturn: GainLike;
 
     voice: Voice | null = null;
+    /** Called when a voice's source stops playing (see RoomAudioEngine: track-end check). */
+    onVoiceEnded: (() => void) | null = null;
     /** Identity of the automation currently applied (see plan.automationKey). */
     autoKey = '';
 
@@ -187,6 +191,7 @@ export class DeckGraph {
         const gain = this.ctx.createGain();
         const source = this.ctx.createBufferSource();
         source.buffer = buffer;
+        source.onended = () => this.onVoiceEnded?.();
         source.connect(gain);
         gain.connect(this.highpass);
 

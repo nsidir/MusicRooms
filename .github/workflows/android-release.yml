@@ -1,0 +1,79 @@
+# Builds the Android APK on every push to the Android pull request (branch
+# fix/mobile-safe-area) and publishes it as a prerelease, so the change can be installed
+# on a phone before the PR is merged. Other pull requests skip it.
+# The APK is built on the runner (eas build --local), so it uses no EAS build quota;
+# EXPO_TOKEN (a repository secret) lets EAS hand over the app's signing keystore, so
+# every release is signed with the same key and installs as an update.
+name: Android release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# A newer push to the same PR replaces a build still in progress
+concurrency:
+  group: android-release-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    if: github.head_ref == 'fix/mobile-safe-area'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      # The PR's own commit (not GitHub's trial merge with main): the APK is what was pushed
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - run: npm ci
+
+      # Android only installs an update with a versionCode at least as high as the installed one
+      - name: Set versionCode to the run number
+        run: |
+          node -e '
+            const fs = require("fs");
+            const app = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            app.expo.android.versionCode = Number(process.env.RUN_NUMBER);
+            fs.writeFileSync("app.json", JSON.stringify(app, null, 2) + "\n");
+          '
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+
+      - name: Build APK
+        run: eas build --platform android --profile preview --local --non-interactive --output musicrooms.apk
+
+      - name: Publish release
+        run: |
+          gh release create "android-pr${PR_NUMBER}-${{ github.run_number }}" musicrooms.apk \
+            --target "$HEAD_SHA" \
+            --title "Android build ${{ github.run_number }} (PR #${PR_NUMBER})" \
+            --notes "APK built from #${PR_NUMBER} (${PR_TITLE}) at ${HEAD_SHA}." \
+            --prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}

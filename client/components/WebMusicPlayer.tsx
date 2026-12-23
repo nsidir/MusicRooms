@@ -33,8 +33,8 @@ const YT_STATE_MAP: { [key: number]: string } = {
     5: 'cued'
 };
 
-// IFrame API error codes → the same reason strings react-native-youtube-iframe
-// uses, so the sync layer handles both platforms uniformly.
+// IFrame API error codes → the same reason strings the native player
+// (YoutubeEmbed) uses, so the sync layer handles both platforms uniformly.
 const YT_ERROR_MAP: { [key: number]: string } = {
     2: 'invalid_parameter',
     5: 'html5_error',

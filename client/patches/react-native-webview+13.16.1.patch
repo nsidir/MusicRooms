@@ -1,0 +1,108 @@
+diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
+index 80c6803..dfc5abb 100644
+--- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
++++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
+@@ -18,6 +18,7 @@ import android.webkit.WebViewClient;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.webkit.JavaScriptReplyProxy;
++import androidx.webkit.ScriptHandler;
+ import androidx.webkit.WebMessageCompat;
+ import androidx.webkit.WebViewCompat;
+ import androidx.webkit.WebViewFeature;
+@@ -44,6 +45,7 @@ import com.reactnativecommunity.webview.events.TopMessageEvent;
+ import org.json.JSONException;
+ import org.json.JSONObject;
+ 
++import java.util.Collections;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Set;
+@@ -66,6 +68,14 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+     protected boolean injectedJavaScriptForMainFrameOnly = true;
+     protected boolean injectedJavaScriptBeforeContentLoadedForMainFrameOnly = true;
+ 
++    /**
++     * injectedJavaScriptBeforeContentLoaded with ...ForMainFrameOnly = false, registered as a
++     * document start script: it runs before any of the page's own scripts in every frame,
++     * iframes included (WebViews that support DOCUMENT_START_SCRIPT).
++     */
++    protected @Nullable
++    ScriptHandler documentStartScript = null;
++
+     protected boolean messagingEnabled = false;
+     protected @Nullable
+     String messagingModuleName;
+@@ -122,6 +132,22 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+         cleanupCallbacksAndDestroy();
+     }
+ 
++    // MusicRooms: a page given injectedJavaScriptObject {"keepPlayingInBackground": true}
++    // (the room's YouTube players) stays visible to Chromium while the app is in the
++    // background, the screen is off, or the view is detached while scrolled away. Hidden,
++    // Chromium pauses its video, throttles its timers and lowers its renderer's priority.
++    // The app pauses these players itself when they shouldn't play on.
++    @Override
++    protected void onWindowVisibilityChanged(int visibility) {
++        if (visibility != View.VISIBLE && keepsPlayingInBackground()) return;
++        super.onWindowVisibilityChanged(visibility);
++    }
++
++    private boolean keepsPlayingInBackground() {
++        return injectedJavaScriptObject != null &&
++                injectedJavaScriptObject.replace(" ", "").contains("\"keepPlayingInBackground\":true");
++    }
++
+     @Override
+     public boolean onTouchEvent(MotionEvent event) {
+         if (this.nestedScrollEnabled) {
+@@ -308,7 +334,29 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+         }
+     }
+ 
++    public void updateDocumentStartScript() {
++        if (documentStartScript != null) {
++            documentStartScript.remove();
++            documentStartScript = null;
++        }
++        if (injectedJavaScriptBeforeContentLoadedForMainFrameOnly ||
++                injectedJSBeforeContentLoaded == null ||
++                TextUtils.isEmpty(injectedJSBeforeContentLoaded) ||
++                !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
++            return;
++        }
++        documentStartScript = WebViewCompat.addDocumentStartJavaScript(
++                this,
++                "(function() {\n" + injectedJSBeforeContentLoaded + ";\n})();",
++                Collections.singleton("*"));
++    }
++
+     public void callInjectedJavaScriptBeforeContentLoaded() {
++        if (documentStartScript != null) {
++            // Already run at document start (updateDocumentStartScript)
++            injectJavascriptObject();
++            return;
++        }
+         if (getSettings().getJavaScriptEnabled() &&
+                 injectedJSBeforeContentLoaded != null &&
+                 !TextUtils.isEmpty(injectedJSBeforeContentLoaded)) {
+diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+index f83033b..aca550d 100644
+--- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
++++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+@@ -495,6 +495,7 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+     fun setInjectedJavaScriptBeforeContentLoaded(viewWrapper: RNCWebViewWrapper, value: String?) {
+         val view = viewWrapper.webView
+         view.injectedJSBeforeContentLoaded = value
++        view.updateDocumentStartScript()
+     }
+ 
+     fun setInjectedJavaScriptForMainFrameOnly(viewWrapper: RNCWebViewWrapper, value: Boolean) {
+@@ -505,6 +506,7 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+     fun setInjectedJavaScriptBeforeContentLoadedForMainFrameOnly(viewWrapper: RNCWebViewWrapper, value: Boolean) {
+         val view = viewWrapper.webView
+         view.injectedJavaScriptBeforeContentLoadedForMainFrameOnly = value
++        view.updateDocumentStartScript()
+     }
+ 
+     fun setInjectedJavaScriptObject(viewWrapper: RNCWebViewWrapper, value: String?) {
