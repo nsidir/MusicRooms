@@ -107,8 +107,11 @@ const emitRoomState = (io, roomId, room) => {
 const sendMyList = async (io, roomId, userId) =>
     io.to(personalRoom(userId)).emit('my_list', { roomId, items: await getMyList(roomId, userId) });
 
-const systemMessage =(io, roomId, text) => {
-    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, timestamp: Date.now() });
+const trackCard = ({ videoId, title }) => ({ videoId, title });
+
+/** `track`: the song the notice is about, for clients that show it as a card. */
+const systemMessage = (io, roomId, text, track) => {
+    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, track, timestamp: Date.now() });
 };
 
 // Kick off audio analysis (BPM, key, silence bounds, waveform) for the
@@ -441,7 +444,7 @@ const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
     }
 
     emitRoomState(io, roomId, result.room);
-    systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`);
+    systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`, trackCard(result.room.currentVideo));
     analyzeUpcoming(io, roomId);
 };
 
@@ -553,7 +556,7 @@ const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
     emitRoomState(io, roomId, room);
     systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued ${result.added} tracks from a playlist`);
     if (room.currentVideo && !result.room.currentVideo) {
-        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`, trackCard(room.currentVideo));
     }
     analyzeUpcoming(io, roomId);
 };
@@ -627,7 +630,7 @@ const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt,
     if (!room) return;
 
     emitRoomState(io, roomId, room);
-    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`);
+    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`, trackCard(room.currentVideo));
     analyzeUpcoming(io, roomId);
 };
 
@@ -788,7 +791,7 @@ const advance = async (io, roomId, socket = null) => {
             if (await startCinema(io, roomId, room.nextCinema.request)) return;
             continue;
         }
-        if (room.currentVideo) systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        if (room.currentVideo) systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`, trackCard(room.currentVideo));
         analyzeUpcoming(io, roomId);
         return;
     }
