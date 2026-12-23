@@ -273,6 +273,15 @@ test('one DJ: a stolen seat changes the controls with the next song, even one th
     assert.equal(room.djId, 'b');
 });
 
+test('a DJ whose seat was stolen loses the controls once a film replaces the song', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'], seatMode: 'steal' });
+    rotation.placeStealBid(room, 'b');
+    rotation.resolveSteal(room, 'song', () => 0);
+    room.currentVideo = { uid: 'film', kind: 'cinema' };
+    rotation.syncSeats(room);
+    assert.equal(room.djId, 'b');
+});
+
 test('list edits: reorder, remove and the song on deck follows', async () => {
     await listsRoom('edit-room', 1);
     const ids = [videoId(), videoId(), videoId()];

@@ -72,12 +72,12 @@ const refreshOnDeck = (room) => {
 /**
  * Personal lists: the DJ in control must hold a seat, so there is never a DJ
  * without a seat next to the one who took it. The exception is a DJ whose
- * seat was just stolen: they keep the controls until the next song.
+ * seat was just stolen: they keep the controls until that song is over.
  */
 const fixDj = (room) => {
     if (!listsOn(room)) return;
     const seats = room.djSeats || [];
-    const finishing = !!room.steal?.victim && room.steal.victim === room.djId;
+    const finishing = !!room.steal?.victim && room.steal.victim === room.djId && room.steal.uid === room.currentVideo?.uid;
     if (!room.users.includes(room.djId) || (!seats.includes(room.djId) && !finishing)) {
         room.djId = seats[0] || null;
     }
