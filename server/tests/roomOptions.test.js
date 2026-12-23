@@ -132,6 +132,17 @@ test('leaving a room you never entered is not announced', async () => {
     assert.deepEqual(io.emitted, []);
 });
 
+test('leaving while the join is still being handled leaves no ghost listener', async () => {
+    await rs.createRoom('quick-room', 'owner', 'Quick', 'default', {});
+    const io = fakeIo();
+    const socket = joiningSocket('hasty');
+    const joining = ctl.handleJoinRoom(io, socket, { roomId: 'quick-room' });
+    await ctl.handleLeaveRoom(io, socket, { roomId: 'quick-room' });
+    await joining;
+    assert.equal(socket.rooms.size, 0);
+    assert.ok(!(await rs.getRoom('quick-room')).users.includes('hasty'));
+});
+
 test('the broadcast room state carries no personal lists or admission list', async () => {
     await rs.createRoom('strip-room', 'owner', 'S', 'default', { visibility: 'private', personalLists: true });
     await rs.listAdd('strip-room', 'owner', videoId());

@@ -172,9 +172,16 @@ const handleJoinRoom = async (io, socket, { roomId, code } = {}) => {
     const username = socket.user?.username || 'User';
 
     // Private rooms: no code (or a wrong one) and the socket never enters
+    const attempt = Symbol(roomId);
+    socket.joining = { ...socket.joining, [roomId]: attempt };
     const joined = await joinRoom(roomId, socket.userId, username, code);
     if (joined?.denied) {
         socket.emit('join_denied', { roomId, reason: code ? 'bad_code' : 'code_required' });
+        return;
+    }
+    // Left again (or gone) while joining: joinRoom listed them, so take them out
+    if (socket.joining[roomId] !== attempt || socket.disconnected) {
+        await sanitizeRoom(io, roomId);
         return;
     }
 
@@ -205,6 +212,7 @@ const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
 };
 
 const handleLeaveRoom = async (io, socket, { roomId }) => {
+    if (socket.joining) delete socket.joining[roomId];
     if (!inRoom(socket, roomId)) return; // e.g. refused at the door of a private room
     socket.leave(roomId);
     await removeUserFromRoom(io, socket, roomId, socket.id);
