@@ -13,6 +13,7 @@ export default function LoginScreen() {
     const router = useRouter();
 
     const handleLogin = async () => {
+        if (loading) return; // Enter again while the request is on its way
         if (!username || !password) return alert("Please fill all fields");
 
         setLoading(true);
