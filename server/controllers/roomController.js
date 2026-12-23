@@ -228,7 +228,7 @@ const handleRequestDj = async (io, socket, { roomId }) => {
     const seat = await takeSeat(roomId, socket.userId);
     if (seat?.granted) {
         emitRoomState(io, roomId, seat.room);
-        systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now ${seat.room.settings.personalLists ? 'one of the DJs' : 'the DJ'}`);
+        systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now ${seat.room.settings.djCount > 1 ? 'one of the DJs' : 'the DJ'}`);
         startIfIdle(io, roomId);
         return;
     }
@@ -255,7 +255,7 @@ const handleApproveDj = async (io, socket, { roomId, targetUserId, targetSocketI
     const targetName = newRoom.usernames?.[targetId] || 'A user';
 
     emitRoomState(io, roomId, newRoom);
-    systemMessage(io, roomId, `${targetName} is now ${newRoom.settings.personalLists ? 'one of the DJs' : 'the DJ'}`);
+    systemMessage(io, roomId, `${targetName} is now ${newRoom.settings.djCount > 1 ? 'one of the DJs' : 'the DJ'}`);
     startIfIdle(io, roomId);
 };
 

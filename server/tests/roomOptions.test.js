@@ -226,6 +226,42 @@ test('DJs take turns, each playing their own list; an empty list is skipped', as
     assert.ok(room.djSeats.includes(room.djId));
 });
 
+/** A personal-lists room of `a` and `b`, with a song playing. */
+const seatedRoom = ({ djCount, djSeats, djId = 'a', seatMode = 'request' }) => ({
+    settings: { personalLists: true, djCount, seatMode },
+    users: ['a', 'b'], hostId: 'a', djId, djSeats, turnDj: djId, lists: {}, queue: [],
+    currentVideo: { uid: 'song', videoId: 'x' }
+});
+
+test('one DJ: handing the seat over mid-song hands over the controls too', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'] });
+    assert.equal(rotation.handOverSeat(room, 'a', 'b'), true);
+    assert.deepEqual(room.djSeats, ['b']);
+    assert.equal(room.djId, 'b');
+});
+
+test('lowering the DJ count or leaving a seat never leaves a DJ without a seat in control', () => {
+    const lowered = seatedRoom({ djCount: 1, djSeats: ['a', 'b'], djId: 'b' });
+    rotation.syncSeats(lowered);
+    assert.deepEqual(lowered.djSeats, ['a']);
+    assert.equal(lowered.djId, 'a');
+
+    const left = seatedRoom({ djCount: 2, djSeats: ['a', 'b'], djId: 'b' });
+    rotation.leaveSeat(left, 'b');
+    assert.equal(left.djId, 'a');
+});
+
+test('one DJ: a stolen seat changes the controls with the next song, even one the old DJ picks', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'], seatMode: 'steal' });
+    rotation.placeStealBid(room, 'b');
+    rotation.resolveSteal(room, 'song', () => 0);
+    rotation.syncSeats(room); // someone joins meanwhile
+    assert.deepEqual(room.djSeats, ['b']);
+    assert.equal(room.djId, 'a');
+    rotation.onTrackStart(room);
+    assert.equal(room.djId, 'b');
+});
+
 test('list edits: reorder, remove and the song on deck follows', async () => {
     await listsRoom('edit-room', 1);
     const ids = [videoId(), videoId(), videoId()];

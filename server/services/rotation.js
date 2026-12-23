@@ -13,7 +13,7 @@ const { allowsSteal } = require('./roomSettings');
  *   queue           shared queue; with personal lists it holds films plus one
  *                   `rotation` item at the end: the next seat's next song ("on deck"),
  *                   so preloading and mix transitions work as with a normal queue
- *   steal           { uid, bids: [{ userId, at }], resolved, winner? } for the current song
+ *   steal           { uid, bids: [{ userId, at }], resolved, winner?, victim? } for the current song
  *   stealCooldown   { userId: songs } a DJ who lost their seat can't steal it straight back
  *   pendingDjId     shared-queue rooms: a steal winner, who takes over when the next song starts
  */
@@ -69,12 +69,16 @@ const refreshOnDeck = (room) => {
         : { ...song, rotation: true, djId: seat });
 };
 
-/** Personal lists: keep the DJ in control valid when nobody's song is playing (or they left). */
+/**
+ * Personal lists: the DJ in control must hold a seat, so there is never a DJ
+ * without a seat next to the one who took it. The exception is a DJ whose
+ * seat was just stolen: they keep the controls until the next song.
+ */
 const fixDj = (room) => {
     if (!listsOn(room)) return;
     const seats = room.djSeats || [];
-    const present = room.users.includes(room.djId);
-    if (!present || (!room.currentVideo && !seats.includes(room.djId))) {
+    const finishing = !!room.steal?.victim && room.steal.victim === room.djId;
+    if (!room.users.includes(room.djId) || (!seats.includes(room.djId) && !finishing)) {
         room.djId = seats[0] || null;
     }
 };
@@ -117,6 +121,7 @@ const handOverSeat = (room, fromId, toId) => {
     if (i < 0 || seats.includes(toId) || !room.users.includes(toId)) return false;
     room.djSeats = seats.map(u => (u === fromId ? toId : u));
     if (room.turnDj === fromId) room.turnDj = toId;
+    if (room.djId === fromId) room.djId = toId;
     fixDj(room);
     refreshOnDeck(room);
     return true;
@@ -157,6 +162,7 @@ const onTrackStart = (room, item = null) => {
     }
     room.stealCooldown = cooldown;
     room.steal = null;
+    fixDj(room);
     refreshOnDeck(room);
 };
 
@@ -282,6 +288,7 @@ const resolveSteal = (room, uid, rand = Math.random) => {
             room.djSeats = [...(room.djSeats || []), winner]; // a free seat: nobody loses theirs
         } else {
             victim = stealTarget(room);
+            steal.victim = victim;
             room.djSeats = room.djSeats.map(u => (u === victim ? winner : u));
             if (room.turnDj === victim) room.turnDj = winner;
         }
