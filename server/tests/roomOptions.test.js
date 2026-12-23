@@ -21,7 +21,7 @@ const { DEFAULT_SETTINGS, sanitizeSettings } = settingsLib;
 test('default settings reproduce the original room', () => {
     assert.deepEqual(sanitizeSettings(undefined), {
         visibility: 'public',
-        theme: { palette: 'default', backgroundUrl: null },
+        theme: { style: 'classic', palette: 'default', backgroundUrl: null },
         content: 'all',
         genre: 'any',
         hideVideo: false,
@@ -34,14 +34,14 @@ test('default settings reproduce the original room', () => {
 test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to personal lists', () => {
     const s = sanitizeSettings({
         visibility: 'private', content: 'music', genre: 'rock', personalLists: true, djCount: 3, seatMode: 'both',
-        theme: { palette: 'ocean', backgroundUrl: '/api/uploads/0123456789abcdef0123456789abcdef.png' }
+        theme: { style: 'den', palette: 'ocean', backgroundUrl: '/api/uploads/0123456789abcdef0123456789abcdef.png' }
     });
     assert.equal(s.visibility, 'private');
     assert.equal(s.djCount, 3);
     assert.equal(s.theme.backgroundUrl, '/api/uploads/0123456789abcdef0123456789abcdef.png');
 
-    const bad = sanitizeSettings({ visibility: 'secret', content: 'podcasts', genre: 'polka', djCount: 99, seatMode: 'fight', theme: { palette: 'x', backgroundUrl: 'javascript:alert(1)' } });
-    assert.deepEqual(bad, { ...DEFAULT_SETTINGS, theme: { palette: 'default', backgroundUrl: null } });
+    const bad = sanitizeSettings({ visibility: 'secret', content: 'podcasts', genre: 'polka', djCount: 99, seatMode: 'fight', theme: { style: 'brutalist', palette: 'x', backgroundUrl: 'javascript:alert(1)' } });
+    assert.deepEqual(bad, { ...DEFAULT_SETTINGS, theme: { style: 'classic', palette: 'default', backgroundUrl: null } });
 
     // More than one DJ only with personal lists; a films room has no lists
     assert.equal(sanitizeSettings({ djCount: 4 }).djCount, 1);
@@ -52,6 +52,9 @@ test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to pers
     const updated = sanitizeSettings({ genre: 'jazz' }, s);
     assert.equal(updated.genre, 'jazz');
     assert.equal(updated.theme.palette, 'ocean');
+    assert.equal(updated.theme.style, 'den');
+    // An older client saves the look without a style
+    assert.equal(sanitizeSettings({ theme: { palette: 'gold' } }, s).theme.style, 'den');
     assert.equal(updated.personalLists, true);
 });
 
