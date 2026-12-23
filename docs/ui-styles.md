@@ -13,20 +13,22 @@ surfaces of the room screen. It never changes what the room can do.
    for web and tablets, since a phone goes full screen when it is turned.
 3. **Styles and colours are separate.** The 8 palettes and the background image
    keep working next to the style.
-4. **Switching is free.** Changing the style never reloads the player, moves
-   the playhead or drops a song from the queue.
+4. **Switching is free.** Changing the style never moves the playhead or drops a
+   song from the queue. On phones, going to or from *Group chat* reloads the
+   player once (it moves out of the scrolling page); it rejoins at the room's
+   position.
 5. **Phones can minimize the queue** in every style, and the next song's title
    stays visible while it is.
 
 ## Styles
 
-| Style | Idea |
-| --- | --- |
-| Classic | The current look. |
-| Cozy den | The room as a place: wooden radio, window, cat, notebook chat. |
-| Record sleeve | The current song fills the screen; the rest is one tap away. |
-| Line-up | Who is on, what plays next and at what time. |
-| Group chat | Songs are part of the conversation; the player is pinned on top. |
+| Style | Idea | Status |
+| --- | --- | --- |
+| Classic | The current look. | Default |
+| Cozy den | The room as a place: wooden radio, cat, notebook queue and chat. | Built |
+| Record sleeve | The current song fills the screen; the rest is one tap away. | Idea |
+| Line-up | Who is on, what plays next and at what time. | Idea |
+| Group chat | Songs are part of the conversation; the player is pinned on top. | Built |
 
 ## Controls every style keeps
 
@@ -48,11 +50,15 @@ surfaces of the room screen. It never changes what the room can do.
 - **Room options:** visibility, content, hide video, genre, palette, background
   image, personal lists, DJs at a time, how to get the seat.
 
-## Building it
+## How it works
 
-- The style is one more value in the room's theme, next to `palette`, and an
-  unknown or missing value means *Classic*. Older clients ignore it.
-- `client/app/room/[id].tsx` first splits into the room's logic and the
-  *Classic* layout, with no visible change. Each style is then its own layout
-  over the same logic and the same player, queue and chat components.
-- One style per pull request or commit, each checked against the list above.
+- The style is `theme.style` in the room settings, next to `palette`. A missing
+  or unknown value means *Classic*, and older clients ignore it.
+- `client/app/room/[id].tsx` renders the status row, the player, the tools
+  (mix, queue, lists, search) and the chat as separate parts; a style arranges
+  and frames the same parts.
+- Shared components take their colours from CSS variables behind Tailwind's
+  `white`, `gray-*`, `primary`, `dark` and `surface` (defaults in
+  `client/global.css`). The den sets them to wood and paper
+  (`client/systems/room/den.ts`). Icons take a colour rather than a class, so
+  they use `useIconColors`.

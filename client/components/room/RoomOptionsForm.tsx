@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ActivityIndicator, Alert, Image, Platform, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
-    CONTENT_OPTIONS, GENRES, MAX_DJS, PALETTES, RoomSettings, SEAT_MODES, normalizeSettings,
+    CONTENT_OPTIONS, GENRES, MAX_DJS, PALETTES, RoomSettings, SEAT_MODES, STYLES, normalizeSettings,
 } from '../../systems/room/settings';
 import { imageSource, pickImage, uploadImage } from '../../services/uploads';
 
@@ -46,6 +46,7 @@ export default function RoomOptionsForm({ value, onChange }: Props) {
     const set = (patch: Partial<RoomSettings>) => onChange(normalizeSettings({ ...value, ...patch }));
     const setTheme = (patch: Partial<RoomSettings['theme']>) => set({ theme: { ...value.theme, ...patch } });
     const content = CONTENT_OPTIONS.find(c => c.id === value.content)!;
+    const style = STYLES.find(s => s.id === value.theme.style)!;
     const seatMode = SEAT_MODES.find(m => m.id === value.seatMode)!;
     const background = imageSource(value.theme.backgroundUrl);
 
@@ -105,6 +106,14 @@ export default function RoomOptionsForm({ value, onChange }: Props) {
                     </View>
                 </Section>
             )}
+
+            <Section title="Style" hint={style.hint}>
+                <View className="flex-row flex-wrap">
+                    {STYLES.map(s => (
+                        <Chip key={s.id} label={s.name} active={value.theme.style === s.id} onPress={() => setTheme({ style: s.id })} />
+                    ))}
+                </View>
+            </Section>
 
             <Section title="Look">
                 <View className="flex-row flex-wrap mb-2">

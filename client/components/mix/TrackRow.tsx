@@ -2,6 +2,7 @@ import React, { ReactNode } from 'react';
 import { Image, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { TrackMeta } from '../../systems/mix/types';
+import { useIconColors } from '../room/roomStyle';
 import { CamelotBadge, formatDuration, SPARKLE_GREEN, thumbnailUrl } from './ui';
 
 export interface ReorderProps {
@@ -25,6 +26,7 @@ interface TrackRowProps extends ReorderProps {
  */
 export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu, dragHandle }: TrackRowProps) {
     const duration = formatDuration(meta.analysis?.duration);
+    const icons = useIconColors();
     return (
         <View className="flex-row items-center py-2">
             <View>
@@ -52,7 +54,7 @@ export function TrackRow({ videoId, title, subtitle, meta, nowPlaying, onMenu, d
             {dragHandle}
             {onMenu ? (
                 <TouchableOpacity onPress={onMenu} className="pl-3 py-2" accessibilityLabel="Track options">
-                    <Ionicons name="ellipsis-vertical" size={16} color="#9CA3AF" />
+                    <Ionicons name="ellipsis-vertical" size={16} color={icons.soft} />
                 </TouchableOpacity>
             ) : <View style={{ width: 8 }} />}
         </View>
@@ -67,6 +69,7 @@ export function CinemaRow({ title, subtitle, poster, quality, onMenu, dragHandle
     quality?: string | null;
     onMenu?: () => void;
 }) {
+    const icons = useIconColors();
     return (
         <View className="flex-row items-center py-2">
             {poster ? (
@@ -86,7 +89,7 @@ export function CinemaRow({ title, subtitle, poster, quality, onMenu, dragHandle
             {dragHandle}
             {onMenu ? (
                 <TouchableOpacity onPress={onMenu} className="pl-3 py-2" accessibilityLabel="Options">
-                    <Ionicons name="ellipsis-vertical" size={16} color="#9CA3AF" />
+                    <Ionicons name="ellipsis-vertical" size={16} color={icons.soft} />
                 </TouchableOpacity>
             ) : <View style={{ width: 8 }} />}
         </View>
@@ -103,8 +106,9 @@ interface HandoffProps {
 
 /** The "✦ Auto ›" pill between two tracks, on a connector line. */
 export function HandoffPill({ label, custom, auto, onPress }: HandoffProps) {
+    const icons = useIconColors();
     const content = (
-        <View className="flex-row items-center bg-[#2A2A2A] rounded-lg px-3 py-1.5 self-start">
+        <View className="flex-row items-center bg-handoff rounded-lg px-3 py-1.5 self-start">
             {auto || custom ? (
                 <View style={{ backgroundColor: auto ? SPARKLE_GREEN : '#3BA3E6', borderRadius: 3, width: 16, height: 16, alignItems: 'center', justifyContent: 'center' }}>
                     <Ionicons name={auto ? 'sparkles' : 'git-merge'} size={10} color="#111" />
@@ -113,7 +117,7 @@ export function HandoffPill({ label, custom, auto, onPress }: HandoffProps) {
                 <Ionicons name="git-merge-outline" size={14} color="#6B7280" />
             )}
             <Text className={`ml-2 text-sm ${custom ? 'text-white' : 'text-gray-400'}`}>{label}</Text>
-            {onPress && <Ionicons name="chevron-forward" size={14} color="#9CA3AF" style={{ marginLeft: 6 }} />}
+            {onPress && <Ionicons name="chevron-forward" size={14} color={icons.soft} style={{ marginLeft: 6 }} />}
         </View>
     );
     return (
