@@ -59,8 +59,8 @@ export const loadTrackBuffer = (videoId: string): Promise<AudioBuffer> =>
 /** The decoded buffer if it's already loaded (keeps it fresh in the LRU). */
 export const peekTrackBuffer = (videoId: string): AudioBuffer | null => cache.get(videoId) ?? null;
 
-/** Loading this track's audio failed recently (the YouTube player stands in for it). */
-export const trackBufferFailed = (videoId: string): boolean => cache.failure(videoId) !== undefined;
+/** This track's audio is loaded. */
+export const trackBufferLoaded = (videoId: string): boolean => cache.has(videoId);
 
 /** Loading finished for some track (success or failure). */
 export const onTrackBufferSettled = (listener: (videoId: string) => void) => cache.subscribe(listener);

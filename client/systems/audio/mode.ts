@@ -20,8 +20,8 @@ export const isAudioEngineSupported = (): boolean => audioContextSupported();
 /**
  * How a phone plays a room's tracks:
  * - `server`: the server's audio through the audio engine, no video (the
- *   cover is shown). A track whose audio can't be loaded falls back to the
- *   YouTube embed, still behind the cover.
+ *   cover is shown). Until a track's audio has loaded, or if it can't be, the
+ *   YouTube embed plays it behind the cover (see needsStandIn).
  * - `embed`: the YouTube embed (video and its own audio), no server audio.
  * - `hybrid`: the YouTube embed for the picture, muted, with the audio from
  *   the server. A track whose audio can't be loaded plays the embed's audio.
@@ -52,11 +52,32 @@ export const shouldUseEngine = (
 
 /**
  * The deck shows the cover instead of a YouTube player: a music room on a
- * phone whose server has the audio. A YouTube player is mounted only for a
- * track whose audio failed to load.
+ * phone whose server has the audio. A YouTube player is mounted only while it
+ * stands in for that audio (see needsStandIn).
  */
 export const playsServerAudio = (
     nativePlayback: NativePlayback | null,
     audioAvailable: boolean | undefined,
     supported: boolean = isAudioEngineSupported()
 ): boolean => nativePlayback === 'server' && !!audioAvailable && supported;
+
+/**
+ * Server-audio deck: mount the YouTube player behind the cover, so a song is
+ * never silent while its audio loads. It also warms up for the next song when
+ * that isn't loaded yet, and once mounted it stays until the engine has faded
+ * in over it.
+ */
+export const needsStandIn = (deck: {
+    mounted: boolean;
+    role: 'current' | 'outgoing' | 'preload' | 'idle';
+    /** The track's server audio is loaded. */
+    loaded: boolean;
+    /** The engine plays this deck. */
+    engine: boolean;
+    /** Level (0..1) of the player's audio around the handover to the engine. */
+    level: number;
+}): boolean => {
+    if (deck.role === 'idle') return false;
+    if (!deck.loaded && !deck.engine) return true;
+    return deck.mounted && deck.role !== 'preload' && deck.level > 0;
+};

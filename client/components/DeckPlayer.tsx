@@ -15,7 +15,8 @@ import { gainsAt } from '../systems/mix/curves';
 import { RoomTransition } from '../systems/mix/types';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
 import { listenerLevel, useListenerVolume } from '../systems/audio/listenerVolume';
-import { useTrackAudioFailed } from '../systems/audio/roomAudio';
+import { needsStandIn } from '../systems/audio/mode';
+import { useTrackAudioLoaded } from '../systems/audio/roomAudio';
 
 interface Props {
     video: RoomVideoState;
@@ -122,7 +123,10 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
     const gain = useDeckGain(role, transition);
     const youtubeLevel = useHandoverLevel(engine);
     const listener = listenerLevel(useListenerVolume());
-    const audioFailed = useTrackAudioFailed(video.videoId);
+    const loaded = useTrackAudioLoaded(video.videoId);
+    const [mounted, setMounted] = useState(false);
+    const standIn = serverAudio && needsStandIn({ mounted, role, loaded, engine, level: youtubeLevel });
+    if (standIn !== mounted) setMounted(standIn);
 
     const pending = role === 'current' && SyncManager.isPending(video);
     const shouldPause = role === 'preload' || role === 'idle' || pending;
@@ -163,7 +167,7 @@ export default function DeckPlayer({ video, role, transition, scheduled, isDJ, r
                 zIndex: isCurrent ? 2 : 1
             }}
         >
-            {serverAudio && !audioFailed ? <AudioCover video={video} /> : <MusicPlayer
+            {serverAudio && !standIn ? <AudioCover video={video} /> : <MusicPlayer
                 videoState={playerVideo}
                 isDJ={isDJ}
                 controlled={controlled}

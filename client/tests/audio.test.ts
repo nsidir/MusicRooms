@@ -20,7 +20,7 @@ import { AsyncLRU } from '../systems/audio/lru';
 import { activeTransition, automationKey, expectedPosition, planDecks } from '../systems/audio/plan';
 import { previewTimeline } from '../systems/audio/previewTimeline';
 import { RoomAudioEngine, EngineDeps } from '../systems/audio/engine';
-import { isDjMixOn, nativePlaybackFor, playsServerAudio, shouldUseEngine } from '../systems/audio/mode';
+import { isDjMixOn, nativePlaybackFor, playsServerAudio, shouldUseEngine, needsStandIn } from '../systems/audio/mode';
 import { DEFAULT_MIX_SETTINGS, MixSettings, RoomTransition } from '../systems/mix/types';
 import { BufferLike, CtxLike } from '../systems/audio/graph';
 
@@ -711,4 +711,20 @@ test('echo timing uses the outgoing tempo as sped up for the blend', () => {
     const [outgoing] = planDecks(cur, t, 1_000_000);
     near(outgoing!.blend!.bpm!, 110);
     assert.equal(outgoing!.tempo?.rate, 1.1);
+});
+
+test('phones: the YouTube player stands in until the engine has faded in', () => {
+    const deck = { mounted: false, role: 'current' as const, loaded: false, engine: false, level: 1 };
+    assert.equal(needsStandIn(deck), true, 'audio still loading: never silent');
+    assert.equal(needsStandIn({ ...deck, mounted: true, loaded: true }), true, 'loaded, engine about to take over');
+    assert.equal(needsStandIn({ ...deck, mounted: true, loaded: true, engine: true, level: 0.4 }), true, 'fading out');
+    assert.equal(needsStandIn({ ...deck, mounted: true, loaded: true, engine: true, level: 0 }), false);
+    assert.equal(needsStandIn({ ...deck, loaded: true }), false, 'already loaded: no player needed');
+});
+
+test('phones: the next song gets a warm player only while its audio is missing', () => {
+    const next = { mounted: true, role: 'preload' as const, loaded: false, engine: false, level: 1 };
+    assert.equal(needsStandIn(next), true);
+    assert.equal(needsStandIn({ ...next, loaded: true }), false);
+    assert.equal(needsStandIn({ ...next, role: 'idle' }), false);
 });

@@ -14,6 +14,7 @@ import { DeckRole } from '../systems/sync/useSyncPlayer';
 import { clock } from '../systems/sync/Clock';
 import { MixSettings, QueueItem, RoomTransition } from '../systems/mix/types';
 import { resolveTransition, wantsPreload } from '../systems/mix/resolve';
+import { DeckSlots, slotsFor } from '../systems/sync/deckSlots';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
 import { useAutoTransition } from '../systems/mix/useAutoTransition';
 import { roomAudio, unlockRoomAudio, useRoomAudio } from '../systems/audio/roomAudio';
@@ -71,7 +72,7 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  * The server tells us which deck the current track is on. The other deck:
  *  - plays the outgoing track while a transition blends out,
  *  - otherwise warms up the next queued track (paused, silent) so the next
- *    mix or gapless switch starts instantly,
+ *    mix or gapless switch (on phones, any next song) starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
 export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, nativePlayback, fullscreen = false, onDuration }: Props) {
@@ -101,7 +102,14 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
 
     const deckRefA = useRef<any>(null);
     const deckRefB = useRef<any>(null);
-    const deckRefs = useMemo(() => [deckRefA, deckRefB], []);
+    // Phones: the player that has the next song ready takes over on a hard switch
+    const [slotState, setSlotState] = useState<DeckSlots>({ uid: currentVideo.uid, deck: currentVideo.deck ?? 0, flipped: false });
+    const decks = slotsFor(slotState, currentVideo.uid, currentVideo.deck ?? 0);
+    const flipped = decks.flipped;
+    // By server deck
+    const straight = useMemo(() => [deckRefA, deckRefB], []);
+    const crossed = useMemo(() => [deckRefB, deckRefA], []);
+    const deckRefs = flipped ? crossed : straight;
 
     // With the player's own progress bar covered, the transport bar needs the length
     useEffect(() => {
@@ -131,7 +139,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     let spare: DeckSlot | null = null;
     if (transitionActive && ours) {
         spare = { video: ours.from, role: 'outgoing' };
-    } else if (wantsPreload(mixSettings, next)) {
+    } else if (next && (nativePlayback || wantsPreload(mixSettings, next))) {
         const introSkip = resolveTransition(mixSettings, currentVideo, next)?.introSkip ?? 0;
         spare = {
             video: { videoId: next.videoId, title: next.title, uid: next.uid, position: introSkip, startedAt: 0, paused: true },
@@ -139,9 +147,14 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
         };
     }
 
-    const keptA = useKeptVideo(cur === 0 ? currentVideo : spare?.video ?? null);
-    const keptB = useKeptVideo(cur === 1 ? currentVideo : spare?.video ?? null);
-    const kept = [keptA, keptB];
+    const warm = nativePlayback && spare?.role === 'preload' ? spare.video.uid : undefined;
+    if (decks !== slotState || decks.warm !== warm) setSlotState({ ...decks, warm });
+
+    // By player: `curPlayer` is the one holding the current server deck
+    const curPlayer = flipped ? other : cur;
+    const keptA = useKeptVideo(curPlayer === 0 ? currentVideo : spare?.video ?? null);
+    const keptB = useKeptVideo(curPlayer === 1 ? currentVideo : spare?.video ?? null);
+    const kept = flipped ? [keptB, keptA] : [keptA, keptB];
 
     const slots: (DeckSlot | null)[] = [null, null];
     slots[cur] = { video: currentVideo, role: 'current' };
@@ -180,25 +193,30 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
             style={{ height }}
             onLayout={onLayout}
         >
-            {slots.map((slot, i) => slot && (
-                <DeckPlayer
-                    key={i}
-                    video={slot.video}
-                    role={slot.role}
-                    transition={transitionActive ? ours : null}
-                    scheduled={slot.role === 'current' && !!ours}
-                    isDJ={isDJ}
-                    roomId={roomId}
-                    playerRef={deckRefs[i]}
-                    engine={audio.active[i]}
-                    hideVideo={hideVideo}
-                    transportOnly={transportOnly}
-                    serverAudio={serverAudio}
-                    duck={audio.duck}
-                    width={playerWidth}
-                    height={playerHeight}
-                />
-            ))}
+            {/* By player, so a swap never moves a mounted player in the view tree */}
+            {[0, 1].map(player => {
+                const i = flipped ? 1 - player : player;
+                const slot = slots[i];
+                return slot && (
+                    <DeckPlayer
+                        key={player}
+                        video={slot.video}
+                        role={slot.role}
+                        transition={transitionActive ? ours : null}
+                        scheduled={slot.role === 'current' && !!ours}
+                        isDJ={isDJ}
+                        roomId={roomId}
+                        playerRef={deckRefs[i]}
+                        engine={audio.active[i]}
+                        hideVideo={hideVideo}
+                        transportOnly={transportOnly}
+                        serverAudio={serverAudio}
+                        duck={audio.duck}
+                        width={playerWidth}
+                        height={playerHeight}
+                    />
+                );
+            })}
             {gestures && <DeckGestures video={currentVideo} roomId={roomId} getDuration={currentDuration} />}
             {audio.needsUnlock && <TapToListen onPress={unlockRoomAudio} />}
         </View>
