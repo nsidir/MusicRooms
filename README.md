@@ -32,6 +32,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Rooms** — create rooms, browse the live room list with listener counts (filter by content and genre), join with one tap.
 - **Room options** — chosen when creating a room (the ⚙ button next to *Create*) and changeable later by the owner. The defaults give the original room, so the quick *+* button still creates one:
   - **Public or private:** private rooms are left out of the list and joined with a 6-character invite code or link.
+  - **Style:** *Classic* (the original room), *Cozy den* (a wooden radio, a cat, a notebook for the queue and chat) or *Group chat* (the conversation gets the space, songs show up in it, and phones keep the player on top). Every control stays in every style.
   - **Look:** 8 colour palettes, plus a background image (uploaded or an https URL).
   - **Content:** *Everything*, *Music* (no Cinema), *YouTube* (any video; no DJ mix or Cinema) or *Movies* (Cinema only).
   - **Hide video** (*Music* rooms): the video is covered by the cover art and title, so the room only hears the audio. The DJ drives play, pause, seek and skip from the bar under it.

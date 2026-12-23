@@ -3,6 +3,7 @@ import { GestureResponderEvent, Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { dropIndex, edgeScrollSpeed, makeRoomOffset, moveItem, stackRows } from '../../systems/mix/reorder';
 import type { EdgeScroller } from './edgeScroll';
+import { useIconColors } from '../room/roomStyle';
 
 interface DragHandleProps {
     onStart: (pageY: number) => void;
@@ -12,6 +13,7 @@ interface DragHandleProps {
 
 /** The ≡ grip: press and drag it to move the row. */
 function DragHandle({ onStart, onMove, onEnd }: DragHandleProps) {
+    const icons = useIconColors();
     const pageY = (e: GestureResponderEvent) => e.nativeEvent.pageY;
 
     return (
@@ -31,7 +33,7 @@ function DragHandle({ onStart, onMove, onEnd }: DragHandleProps) {
                 Platform.OS === 'web' ? ({ cursor: 'grab', touchAction: 'none', userSelect: 'none' } as any) : null,
             ]}
         >
-            <Ionicons name="reorder-three" size={20} color="#9CA3AF" />
+            <Ionicons name="reorder-three" size={20} color={icons.soft} />
         </View>
     );
 }

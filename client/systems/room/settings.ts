@@ -8,7 +8,10 @@ export type Visibility = 'public' | 'private';
 export type ContentType = 'all' | 'music' | 'youtube' | 'movies';
 export type SeatMode = 'request' | 'steal' | 'both';
 
+export type RoomStyle = 'classic' | 'den' | 'chat';
+
 export interface RoomTheme {
+    style: RoomStyle;
     palette: string;
     /** An uploaded image (/api/uploads/…) or an https URL. */
     backgroundUrl: string | null;
@@ -30,7 +33,7 @@ export const MAX_DJS = 5;
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
     visibility: 'public',
-    theme: { palette: 'default', backgroundUrl: null },
+    theme: { style: 'classic', palette: 'default', backgroundUrl: null },
     content: 'all',
     genre: 'any',
     hideVideo: false,
@@ -61,8 +64,22 @@ export const PALETTES: Palette[] = [
     { id: 'neon', name: 'Neon', primary: '#39FF14', dark: '#08080F', surface: '#14142A' },
 ];
 
+/** Every themed colour in its original value (as in global.css). */
+export const CLASSIC_COLORS = {
+    primary: '#FF3366', dark: '#121212', surface: '#1E1E1E',
+    white: '#FFFFFF', 'gray-200': '#E5E7EB', 'gray-300': '#D1D5DB', 'gray-400': '#9CA3AF', 'gray-500': '#6B7280',
+    'gray-600': '#4B5563', 'gray-700': '#374151', 'gray-800': '#1F2937',
+    'green-400': '#4ADE80', pill: '#2B2D31', handoff: '#2A2A2A',
+};
+
 export const paletteById = (id: string | undefined): Palette =>
     PALETTES.find(p => p.id === id) || PALETTES[0];
+
+export const STYLES: { id: RoomStyle; name: string; hint: string }[] = [
+    { id: 'classic', name: 'Classic', hint: 'The original room' },
+    { id: 'den', name: 'Cozy den', hint: 'A wooden radio, a cat and a notebook' },
+    { id: 'chat', name: 'Group chat', hint: 'The conversation first, songs in it' },
+];
 
 export const CONTENT_OPTIONS: { id: ContentType; label: string; hint: string }[] = [
     { id: 'all', label: 'Everything', hint: 'Songs, YouTube videos and films' },
@@ -114,6 +131,8 @@ export const normalizeSettings = (s: Partial<RoomSettings> | undefined): RoomSet
         ...(s || {}),
         theme: { ...DEFAULT_ROOM_SETTINGS.theme, ...(s?.theme || {}) },
     };
+    // A style this client doesn't know (a newer server) is the original look
+    if (!STYLES.some(s => s.id === merged.theme.style)) merged.theme.style = 'classic';
     const lists = merged.personalLists && merged.content !== 'movies';
     return {
         ...merged,
@@ -123,15 +142,13 @@ export const normalizeSettings = (s: Partial<RoomSettings> | undefined): RoomSet
     };
 };
 
-/** The three theme colours as space-separated RGB channels, for Tailwind's `rgb(var(--x) / alpha)`. */
-export const paletteVars = (palette: Palette): Record<string, string> => {
-    const rgb = (hex: string) => {
+/** Colours as space-separated RGB channels, for Tailwind's `rgb(var(--x) / alpha)`. */
+export const colorVars = (colors: Record<string, string>): Record<string, string> =>
+    Object.fromEntries(Object.entries(colors).map(([name, hex]) => {
         const n = parseInt(hex.slice(1), 16);
-        return `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`;
-    };
-    return {
-        '--color-primary': rgb(palette.primary),
-        '--color-dark': rgb(palette.dark),
-        '--color-surface': rgb(palette.surface),
-    };
-};
+        return [`--color-${name}`, `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`];
+    }));
+
+/** The palette's three theme colours. */
+export const paletteVars = ({ primary, dark, surface }: Palette): Record<string, string> =>
+    colorVars({ primary, dark, surface });
