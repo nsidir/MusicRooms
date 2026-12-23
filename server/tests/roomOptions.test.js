@@ -105,6 +105,44 @@ test('private rooms are unlisted and need the invite code', async () => {
     assert.equal(await rs.findRoomByCode(room.inviteCode), null);
 });
 
+/** A socket that records the Socket.IO rooms it joins. */
+const joiningSocket = (userId) => {
+    const rooms = new Set();
+    return { ...fakeSocket(userId), rooms, join: (id) => rooms.add(id), leave: (id) => rooms.delete(id) };
+};
+
+test('register_room on a taken id does not let a stranger into the room', async () => {
+    await rs.createRoom('taken-room', 'owner', 'Taken', 'default', { visibility: 'private' });
+    const stranger = joiningSocket('stranger');
+    await ctl.handleCreateRoom(fakeIo(), stranger, { roomId: 'taken-room', name: 'Mine now' });
+    assert.equal(stranger.rooms.size, 0);
+    assert.equal((await rs.getRoom('taken-room')).ownerId, 'owner');
+});
+
+test("another user's personal channel can't be joined as a room", async () => {
+    const eve = joiningSocket('eve');
+    await ctl.handleJoinRoom(fakeIo(), eve, { roomId: ctl.personalRoom('victim') });
+    assert.equal(eve.rooms.size, 0);
+});
+
+test('leaving a room you never entered is not announced', async () => {
+    await rs.createRoom('door-room', 'owner', 'Door', 'default', { visibility: 'private' });
+    const io = fakeIo();
+    await ctl.handleLeaveRoom(io, joiningSocket('stranger'), { roomId: 'door-room' });
+    assert.deepEqual(io.emitted, []);
+});
+
+test('leaving while the join is still being handled leaves no ghost listener', async () => {
+    await rs.createRoom('quick-room', 'owner', 'Quick', 'default', {});
+    const io = fakeIo();
+    const socket = joiningSocket('hasty');
+    const joining = ctl.handleJoinRoom(io, socket, { roomId: 'quick-room' });
+    await ctl.handleLeaveRoom(io, socket, { roomId: 'quick-room' });
+    await joining;
+    assert.equal(socket.rooms.size, 0);
+    assert.ok(!(await rs.getRoom('quick-room')).users.includes('hasty'));
+});
+
 test('the broadcast room state carries no personal lists or admission list', async () => {
     await rs.createRoom('strip-room', 'owner', 'S', 'default', { visibility: 'private', personalLists: true });
     await rs.listAdd('strip-room', 'owner', videoId());
@@ -197,6 +235,51 @@ test('DJs take turns, each playing their own list; an empty list is skipped', as
     room = await rs.playNext('rot-room');
     assert.equal(room.currentVideo, null);
     assert.ok(room.djSeats.includes(room.djId));
+});
+
+/** A personal-lists room of `a` and `b`, with a song playing. */
+const seatedRoom = ({ djCount, djSeats, djId = 'a', seatMode = 'request' }) => ({
+    settings: { personalLists: true, djCount, seatMode },
+    users: ['a', 'b'], hostId: 'a', djId, djSeats, turnDj: djId, lists: {}, queue: [],
+    currentVideo: { uid: 'song', videoId: 'x' }
+});
+
+test('one DJ: handing the seat over mid-song hands over the controls too', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'] });
+    assert.equal(rotation.handOverSeat(room, 'a', 'b'), true);
+    assert.deepEqual(room.djSeats, ['b']);
+    assert.equal(room.djId, 'b');
+});
+
+test('lowering the DJ count or leaving a seat never leaves a DJ without a seat in control', () => {
+    const lowered = seatedRoom({ djCount: 1, djSeats: ['a', 'b'], djId: 'b' });
+    rotation.syncSeats(lowered);
+    assert.deepEqual(lowered.djSeats, ['a']);
+    assert.equal(lowered.djId, 'a');
+
+    const left = seatedRoom({ djCount: 2, djSeats: ['a', 'b'], djId: 'b' });
+    rotation.leaveSeat(left, 'b');
+    assert.equal(left.djId, 'a');
+});
+
+test('one DJ: a stolen seat changes the controls with the next song, even one the old DJ picks', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'], seatMode: 'steal' });
+    rotation.placeStealBid(room, 'b');
+    rotation.resolveSteal(room, 'song', () => 0);
+    rotation.syncSeats(room); // someone joins meanwhile
+    assert.deepEqual(room.djSeats, ['b']);
+    assert.equal(room.djId, 'a');
+    rotation.onTrackStart(room);
+    assert.equal(room.djId, 'b');
+});
+
+test('a DJ whose seat was stolen loses the controls once a film replaces the song', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'], seatMode: 'steal' });
+    rotation.placeStealBid(room, 'b');
+    rotation.resolveSteal(room, 'song', () => 0);
+    room.currentVideo = { uid: 'film', kind: 'cinema' };
+    rotation.syncSeats(room);
+    assert.equal(room.djId, 'b');
 });
 
 test('list edits: reorder, remove and the song on deck follows', async () => {

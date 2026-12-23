@@ -10,6 +10,8 @@ import { deleteSavedList, fetchSavedLists, ListSong, SavedList, saveList } from 
 interface Props {
     roomId: string;
     items: ListSong[];
+    /** You hold a DJ seat, so your songs get played. */
+    isSeated: boolean;
     /** Registered accounts can save lists (guests expire). */
     canSave: boolean;
     onDragActive: (active: boolean) => void;
@@ -25,7 +27,7 @@ type Panel = 'save' | 'load' | null;
  * turn as DJ, its first song plays. Lists can be saved to your account and
  * loaded again in any room.
  */
-export default function MyListPanel({ roomId, items, canSave, onDragActive, scroller, onError }: Props) {
+export default function MyListPanel({ roomId, items, isSeated, canSave, onDragActive, scroller, onError }: Props) {
     const [panel, setPanel] = useState<Panel>(null);
     const [name, setName] = useState('');
     const [busy, setBusy] = useState(false);
@@ -74,7 +76,11 @@ export default function MyListPanel({ roomId, items, canSave, onDragActive, scro
             <View className="flex-row justify-between items-center mb-1">
                 <View className="flex-1">
                     <Text className="text-gray-300 font-bold">My list ({items.length})</Text>
-                    <Text className="text-gray-600 text-[11px]">Only you see this. Your next song plays on your turn as DJ.</Text>
+                    <Text className="text-gray-600 text-[11px]">
+                        {isSeated
+                            ? 'Only you see this. Your next song plays on your turn as DJ.'
+                            : "Only you see this. You're not a DJ now: these songs wait until you get a DJ seat."}
+                    </Text>
                 </View>
                 {canSave && action('folder-open-outline', 'Load', openLoad, panel === 'load')}
                 {canSave && items.length > 0 && action('save-outline', 'Save', () => setPanel(panel === 'save' ? null : 'save'), panel === 'save')}
@@ -147,7 +153,7 @@ export default function MyListPanel({ roomId, items, canSave, onDragActive, scro
                                 <Image source={{ uri: thumbnailUrl(item.videoId) }} style={{ width: 40, height: 40, borderRadius: 4, backgroundColor: '#222' }} />
                                 <View className="flex-1 ml-3 mr-2">
                                     <Text className="text-white text-sm" numberOfLines={1}>{item.title}</Text>
-                                    <Text className="text-gray-500 text-[11px]">{index === 0 ? 'Plays on your next turn' : `#${index + 1}`}</Text>
+                                    <Text className="text-gray-500 text-[11px]">{index === 0 && isSeated ? 'Plays on your next turn' : `#${index + 1}`}</Text>
                                 </View>
                                 <TouchableOpacity
                                     onPress={() => socket.emit('list_remove', { roomId, uid: item.uid })}
