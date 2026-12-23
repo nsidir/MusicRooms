@@ -160,6 +160,9 @@ export default function Room() {
     // Cinema mode: the picker, and a torrent the server is resolving for the room
     const [cinemaOpen, setCinemaOpen] = useState(false);
     const [cinemaLoading, setCinemaLoading] = useState<{ title: string; poster: string | null } | null>(null);
+    // This viewer's layout: chat hidden (not in the phone app), and (desktop) theater mode for a larger video
+    const [chatHidden, setChatHidden] = useState(false);
+    const [theater, setTheater] = useState(false);
     const flatListRef = useRef<FlatList>(null);
     // The desktop player column; on mobile the queue scrolls with the chat list
     const playerScrollRef = useRef<ScrollView>(null);
@@ -577,6 +580,7 @@ export default function Room() {
     // Phones keep the one-column layout when turned sideways (the video is full screen then)
     const isDesktop = isWeb ? width > 600 : Math.min(width, windowHeight) > PHONE_MAX_SHORT_SIDE;
     const queueMinimized = queueFolded && !isDesktop;
+    const largeVideo = isDesktop && theater;
     const Container = isWeb ? View : SafeAreaView;
     // Mobile: the chat input sits right above the keyboard
     const keyboardPadding = useKeyboardPadding();
@@ -916,7 +920,7 @@ export default function Room() {
             <View className={fullscreen ? '' : 'mb-3'}>
                 {cinemaVideo ? (
                     <PlayerBoundary>
-                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} fullscreen={fullscreen} />
+                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} fullscreen={fullscreen} large={largeVideo} />
                     </PlayerBoundary>
                 ) : roomState.currentVideo ? (
                     <PlayerBoundary>
@@ -933,6 +937,7 @@ export default function Room() {
                             nativePlayback={nativePlayback}
                             fullscreen={fullscreen}
                             onDuration={onDuration}
+                            large={largeVideo}
                         />
                     </PlayerBoundary>
                 ) : (
@@ -1105,6 +1110,24 @@ export default function Room() {
                         </View>
                     </View>
                     <View className="flex-row gap-2">
+                        {isDesktop && (
+                            <TouchableOpacity
+                                className={`px-3 py-2 rounded-full border ${theater ? 'bg-primary/20 border-primary' : 'bg-surface border-gray-700'}`}
+                                onPress={() => setTheater(t => !t)}
+                                accessibilityLabel={theater ? 'Exit theater mode' : 'Theater mode'}
+                            >
+                                <Ionicons name={theater ? 'contract-outline' : 'expand-outline'} size={14} color="white" />
+                            </TouchableOpacity>
+                        )}
+                        {(isWeb || isDesktop) && (
+                            <TouchableOpacity
+                                className={`px-3 py-2 rounded-full border ${chatHidden ? 'bg-primary/20 border-primary' : 'bg-surface border-gray-700'}`}
+                                onPress={() => setChatHidden(h => !h)}
+                                accessibilityLabel={chatHidden ? 'Show chat' : 'Hide chat'}
+                            >
+                                <Ionicons name={chatHidden ? 'chatbubbles-outline' : 'chatbubbles'} size={14} color="white" />
+                            </TouchableOpacity>
+                        )}
                         {isOwner && (
                             <TouchableOpacity
                                 className="bg-surface px-3 py-2 rounded-full border border-gray-700"
@@ -1143,11 +1166,11 @@ export default function Room() {
                                 className="flex-[2]"
                                 scrollEnabled={!queueDragging}
                                 showsVerticalScrollIndicator={false}
-                                contentContainerStyle={{ maxWidth: 880, width: '100%', paddingBottom: 16 }}
+                                contentContainerStyle={{ maxWidth: theater ? undefined : 880, width: '100%', paddingBottom: 16 }}
                             >
                                 {renderPlayerSection()}
                             </ScrollView>
-                            <View className="flex-1 h-full">
+                            {!chatHidden && <View className="flex-1 h-full">
                                 <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full">
                                     <FlatList
                                         ref={flatListRef}
@@ -1158,23 +1181,23 @@ export default function Room() {
                                     />
                                     {renderChatInput()}
                                 </View>
-                            </View>
+                            </View>}
                         </View>
                     ) : (
                         <View className="flex-1">
                             <View className={fullscreen ? "flex-1 bg-black overflow-hidden" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"}>
                                 <FlatList
                                     ref={flatListRef}
-                                    data={fullscreen ? [] : messages}
+                                    data={fullscreen || chatHidden ? [] : messages}
                                     keyExtractor={item => item.id}
                                     {...chatEdgeScroll.listeners}
                                     className={fullscreen ? "flex-1" : "flex-1 p-2"}
                                     scrollEnabled={!queueDragging && !fullscreen}
-                                    ListHeaderComponent={<View className={fullscreen ? "" : "mb-4"}>{renderPlayerSection()}{!fullscreen && <Text className="text-gray-300 font-bold px-1">Chat</Text>}</View>}
+                                    ListHeaderComponent={<View className={fullscreen ? "" : "mb-4"}>{renderPlayerSection()}{!fullscreen && !chatHidden && <Text className="text-gray-300 font-bold px-1">Chat</Text>}</View>}
                                     renderItem={renderChatMessage}
                                 />
                                 {/* Hidden, not unmounted: a half-typed message survives turning the phone */}
-                                <View style={fullscreen ? HIDDEN : undefined}>{renderChatInput()}</View>
+                                {!chatHidden && <View style={fullscreen ? HIDDEN : undefined}>{renderChatInput()}</View>}
                             </View>
                         </View>
                     )}

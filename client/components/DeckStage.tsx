@@ -5,7 +5,8 @@
 // their props and freeze them.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { Platform, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import DeckPlayer from './DeckPlayer';
 import TapToListen from './TapToListen';
 import DeckGestures from './DeckGestures';
@@ -20,6 +21,7 @@ import { useAutoTransition } from '../systems/mix/useAutoTransition';
 import { roomAudio, unlockRoomAudio, useRoomAudio } from '../systems/audio/roomAudio';
 import { NativePlayback, playsServerAudio, shouldUseEngine } from '../systems/audio/mode';
 import { useBackgroundAudio } from '../systems/audio/background';
+import { videoHeight } from '../systems/room/videoSize';
 
 interface Props {
     currentVideo: RoomVideoState;
@@ -40,6 +42,8 @@ interface Props {
     fullscreen?: boolean;
     /** Audio-only room: the current player's track length (s), for the transport bar. */
     onDuration: (videoId: string, duration: number) => void;
+    /** Theater mode: the video may take most of the window height. */
+    large?: boolean;
 }
 
 /** Height of the player frame when the video is hidden. */
@@ -75,7 +79,7 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  *    mix or gapless switch (on phones, any next song) starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
-export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, nativePlayback, fullscreen = false, onDuration }: Props) {
+export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, transportOnly, nativePlayback, fullscreen = false, onDuration, large }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     // The stage's measured size (the window's can leave out where hidden system bars were)
     const [stage, setStage] = useState({ width: 0, height: 0 });
@@ -85,12 +89,26 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     }, []);
     const containerWidth = stage.width;
 
-    // 16:9, but never taller than half the window so the queue and
+    // Web fullscreen of the whole frame, so both decks and the overlays come along
+    const frameRef = useRef<any>(null);
+    const [webFullscreen, setWebFullscreen] = useState(false);
+    useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const onChange = () => setWebFullscreen(!!document.fullscreenElement && document.fullscreenElement === frameRef.current);
+        document.addEventListener('fullscreenchange', onChange);
+        return () => document.removeEventListener('fullscreenchange', onChange);
+    }, []);
+    const toggleFullscreen = () => {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else frameRef.current?.requestFullscreen?.();
+    };
+    const canFullscreen = Platform.OS === 'web' && !hideVideo
+        && typeof document !== 'undefined' && !!document.fullscreenEnabled;
+
+    // 16:9, but by default never taller than half the window so the queue and
     // track input below the player stay on screen; full screen, all of it
-    const height = fullscreen ? windowHeight : hideVideo ? AUDIO_ONLY_HEIGHT : Math.min(
-        containerWidth > 0 ? containerWidth * 9 / 16 : 220,
-        Math.max(220, windowHeight * 0.5)
-    );
+    const height = fullscreen ? windowHeight : hideVideo ? AUDIO_ONLY_HEIGHT
+        : videoHeight(containerWidth, windowHeight, webFullscreen ? 'fullscreen' : large ? 'large' : 'normal');
     // The player: 16:9, fitted inside the stage. Full screen, the stage is the
     // whole screen, whatever its shape: bars at the sides on wide phones, at
     // the top and bottom on narrower screens, never cropped.
@@ -187,9 +205,10 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
 
     return (
         <View
+            ref={frameRef}
             className={fullscreen
                 ? "w-full bg-black overflow-hidden items-center"
-                : "w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center"}
+                : "w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center justify-center"}
             style={{ height }}
             onLayout={onLayout}
         >
@@ -219,6 +238,16 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
             })}
             {gestures && <DeckGestures video={currentVideo} roomId={roomId} getDuration={currentDuration} />}
             {audio.needsUnlock && <TapToListen onPress={unlockRoomAudio} />}
+            {canFullscreen && (
+                <TouchableOpacity
+                    onPress={toggleFullscreen}
+                    accessibilityLabel={webFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                    className="absolute top-2 right-2 bg-black/60 p-2 rounded-full"
+                    style={{ zIndex: 3 }}
+                >
+                    <Ionicons name={webFullscreen ? 'contract' : 'expand'} size={14} color="#ccc" />
+                </TouchableOpacity>
+            )}
         </View>
     );
 }

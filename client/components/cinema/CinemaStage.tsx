@@ -15,6 +15,7 @@ import { useCinemaSync } from '../../systems/cinema/useCinemaSync';
 import { CinemaInfo, cinemaApi, formatBytes, streamUrl, TorrentStats } from '../../services/cinema';
 import { socket } from '../../services/socket';
 import { autoPick, shiftVtt, SubtitleOption } from '../../systems/cinema/subtitles';
+import { videoHeight } from '../../systems/room/videoSize';
 
 // The viewer's subtitle language, so the next film / episode picks it up
 let preferredLang: string | null = null;
@@ -25,6 +26,8 @@ interface Props {
     roomId: string;
     /** The phone is sideways: the film fills the screen. */
     fullscreen?: boolean;
+    /** Theater mode: the video grows with the column, up to most of the window height. */
+    large?: boolean;
 }
 
 const formatTime = (s: number | null): string => {
@@ -42,7 +45,7 @@ const formatTime = (s: number | null): string => {
  * everyone else follows. Volume and subtitles are each viewer's own.
  * Mounted per film (keyed by videoId), so its state starts fresh.
  */
-export default function CinemaStage({ video, isDJ, roomId, fullscreen = false }: Props) {
+export default function CinemaStage({ video, isDJ, roomId, fullscreen = false, large }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const playerRef = useRef<CinemaPlayerHandle | null>(null);
     const { ready, needsTap, stalled, onReady: onSyncReady, onEvent, tapToJoin } = useCinemaSync(video, isDJ, roomId, playerRef);
@@ -156,7 +159,9 @@ export default function CinemaStage({ video, isDJ, roomId, fullscreen = false }:
         <View>
             <View
                 className={fullscreen ? "w-full bg-black overflow-hidden" : "w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800"}
-                style={fullscreen ? { height: windowHeight } : undefined}
+                // An unbounded width gives the largest 16:9 frame the window height allows
+                style={fullscreen ? { height: windowHeight }
+                    : large ? { maxWidth: videoHeight(Infinity, windowHeight, 'large') * 16 / 9, alignSelf: 'center' } : undefined}
             >
                 <CinemaPlayer
                     key={video.videoId}
