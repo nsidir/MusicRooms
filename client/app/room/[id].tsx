@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
+import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
+import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, LayoutChangeEvent, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -15,6 +15,7 @@ import { MetaBadges } from '../../components/mix/ui';
 import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
 import { DraggableList } from '../../components/mix/DraggableList';
 import { useEdgeScroll } from '../../components/mix/edgeScroll';
+import { phoneRoom } from '../../systems/layout/phoneRoom';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
@@ -36,6 +37,21 @@ import RoomOptionsModal from '../../components/room/RoomOptionsModal';
 import MyListPanel from '../../components/room/MyListPanel';
 import DjSeatsBar from '../../components/room/DjSeatsBar';
 import StealButton, { StealRound } from '../../components/room/StealButton';
+import { DenRadio, DenWall, PAPER_STYLE, RADIO_STYLE } from '../../components/room/DenDecor';
+import { DenShelf } from '../../components/room/DenShelf';
+import { DenAir, Hanging } from '../../components/room/DenAmbience';
+import { DecorPanel } from '../../components/room/DecorPicker';
+import { isDecorated, roomDecor } from '../../systems/room/decor';
+import { WORLDS, isWorld, worldVars } from '../../systems/room/worlds';
+import type { Garden } from '../../systems/room/worlds/play';
+import { WorldScene } from '../../components/room/worlds';
+import { WorldAir } from '../../components/room/worlds/WorldAir';
+import { WorldFrame, WorldPage, frameStyle, worldChat } from '../../components/room/worlds/WorldFrame';
+import { CHAT_STYLE, ChristmasLights, ChristmasScene, Garland, HEARTH_STYLE, LABEL_STYLE, Snowfall, treeSpace } from '../../components/room/ChristmasDecor';
+import { PaperContext, RoomStyleProvider } from '../../components/room/roomStyle';
+import { useStyleFonts } from '../../hooks/use-style-fonts';
+import { INK, INK_SOFT, WALL, woodVars } from '../../systems/room/den';
+import { WINE, christmasVars } from '../../systems/room/christmas';
 import JoinCodePrompt from '../../components/room/JoinCodePrompt';
 import {
     RoomSettings, allowsMix, allowsRequest, allowsSteal, allowsTracks, genreLabel, normalizeSettings, paletteById, paletteVars,
@@ -54,6 +70,8 @@ interface SearchResult {
 
 interface RoomState {
     name?: string;
+    /** What the garden style keeps. */
+    garden?: Garden;
     currentVideo: RoomVideoState | null;
     djId: string | null;
     ownerId?: string;
@@ -147,23 +165,27 @@ export default function Room() {
     // Cinema mode: the picker, and a torrent the server is resolving for the room
     const [cinemaOpen, setCinemaOpen] = useState(false);
     const [cinemaLoading, setCinemaLoading] = useState<{ title: string; poster: string | null } | null>(null);
-    // This viewer's layout: chat hidden, and (desktop) theater mode for a larger video
+    // This viewer's layout: chat hidden (not in the phone app), and (desktop) theater mode for a larger video
     const [chatHidden, setChatHidden] = useState(false);
     const [theater, setTheater] = useState(false);
     const flatListRef = useRef<FlatList>(null);
-    // The desktop player column; on mobile the queue scrolls with the chat list
+    // The player and the queue (group chat on phones: the queue and mix under the player)
     const playerScrollRef = useRef<ScrollView>(null);
     const playerEdgeScroll = useEdgeScroll(playerScrollRef);
-    const chatEdgeScroll = useEdgeScroll(flatListRef);
-    const chatEnd = useStickToEnd(flatListRef, chatEdgeScroll.listeners);
+    const chatEnd = useStickToEnd(flatListRef);
     // While the DJ drags a queue row, the page must not scroll under the finger
     const [queueDragging, setQueueDragging] = useState(false);
+    // Group chat: the song search above the message box, and (phones) the queue and mix under the player
+    const [addOpen, setAddOpen] = useState(false);
+    const [toolsOpen, setToolsOpen] = useState(false);
     const msgCounter = useRef(0);
     // Personal-lists rooms: my own list (the server sends it only to me)
     const [myList, setMyList] = useState<ListSong[]>([]);
     // Private room refused us: no code yet, or a wrong one
     const [joinDenied, setJoinDenied] = useState<'code_required' | 'bad_code' | null>(null);
     const [optionsOpen, setOptionsOpen] = useState(false);
+    // The style's decorations as the owner has them while decorating (null = not decorating)
+    const [decorDraft, setDecorDraft] = useState<string[] | null>(null);
     const [isGuest, setIsGuest] = useState(true);
     // Audio-only rooms: the current track's length, as its player reports it
     const [playerDuration, setPlayerDuration] = useState<{ videoId: string; duration: number } | null>(null);
@@ -172,9 +194,31 @@ export default function Room() {
 
     const settings = normalizeSettings(roomState.settings);
     const palette = paletteById(settings.theme.palette);
+    const style = settings.theme.style;
+    const den = style === 'den';
+    const chatFirst = style === 'chat';
+    const christmas = style === 'christmas';
+    const world = isWorld(style) ? style : null;
+    const decorStyle = isDecorated(style) ? style : null;
+    const decorIds = decorStyle ? roomDecor(decorStyle, decorDraft || settings.theme.decor[decorStyle]).map(d => d.id) : [];
+    const decorKey = decorIds.join();
+    const decor = useMemo(() => {
+        const items = decorStyle ? roomDecor(decorStyle, decorKey.split(',')) : [];
+        return {
+            shelf: items.filter(d => d.place === 'shelf'),
+            view: items.find(d => d.place === 'view')?.id,
+            movers: items.filter(d => d.place === 'mover'),
+            hanging: items.find(d => d.place === 'hanging'),
+            air: items.find(d => d.place === 'air')?.id,
+        };
+    }, [decorStyle, decorKey]);
+    const somethingPlays = !!roomState.currentVideo && !roomState.currentVideo.paused;
+    const fonts = useStyleFonts(style);
     const background = imageSource(settings.theme.backgroundUrl);
     const lists = settings.personalLists;
     const tracksOn = allowsTracks(settings);
+    // DJ Mix (transitions, BPM / key) only exists in music and mixed rooms
+    const mixOn = allowsMix(settings);
     const seats = roomState.djSeats || [];
     const severalDjs = settings.djCount > 1;
     // Who may steal: anyone without a seat (or who isn't the DJ), during a song
@@ -515,7 +559,20 @@ export default function Room() {
         socket.emit('message', { roomId, image });
     };
 
+    const toggleDecorating = () => {
+        setDecorDraft(draft => (draft ? null : decorIds));
+        if (decorDraft) return;
+        // What it changes is at the top: show it
+        if (!pinnedPlayer) playerScrollRef.current?.scrollTo({ y: 0, animated: true });
+    };
+
+    const handleDecorate = (next: string[]) => {
+        setDecorDraft(next);
+        socket.emit('update_room_settings', { roomId, settings: { theme: { decor: { [style]: next } } } });
+    };
+
     const handleSaveSettings = (name: string, next: RoomSettings) => {
+        setDecorDraft(null);
         socket.emit('update_room_settings', { roomId, name, settings: next });
         setOptionsOpen(false);
     };
@@ -550,16 +607,38 @@ export default function Room() {
 
     // --- Layout ---
     const isWeb = Platform.OS === 'web';
-    const { width } = useWindowDimensions();
+    const { width, height: windowHeight } = useWindowDimensions();
     const isDesktop = width > 600;
+    // Group chat on phones: the player stays on top, and one row opens everything else
+    const pinnedPlayer = chatFirst && !isDesktop;
+    // Group chat gives the conversation the wide column, unless the video is made large
+    const chatLarge = chatFirst && !chatHidden && !theater;
+    const inputInChat = chatFirst && !chatHidden;
     const largeVideo = isDesktop && theater;
     // The chat list is a new one after these change: open it on the latest message
     useEffect(() => {
         if (!chatHidden) chatEnd.stick();
-    }, [chatHidden, isDesktop, chatEnd]);
+    }, [chatHidden, isDesktop, pinnedPlayer, chatEnd]);
     const Container = isWeb ? View : SafeAreaView;
     const Wrapper = isWeb ? View : KeyboardAvoidingView;
-    const wrapperProps = isWeb ? { style: { flex: 1 } } : { behavior: 'padding' as const, style: { flex: 1 } };
+    const wrapperProps = isWeb ? {} : { behavior: 'padding' as const };
+    const hangingSpace = christmas ? 32 : decor.hanging ? Math.max(56, decor.hanging.height) - 12 : 0;
+    // Phones: the heights of what shares the screen, as they are laid out
+    const [heights, setHeights] = useState<Record<string, number>>({});
+    const measured = (block: string) => (e: LayoutChangeEvent) => {
+        const { height } = e.nativeEvent.layout;
+        setHeights(prev => (prev[block] === height ? prev : { ...prev, [block]: height }));
+    };
+    const phone = phoneRoom(heights.space ?? windowHeight - 170, {
+        scene: heights.scene ?? 0,
+        player: heights.player ?? width * 9 / 16,
+        under: [heights.status ?? 0, heights.input ?? 0],
+    });
+    // A screen too small for the scene and the player opens on the player; the scene is a swipe away
+    const firstLook = phone.sceneFits ? 0 : heights.scene ?? 0;
+    useEffect(() => {
+        if (!isDesktop && !pinnedPlayer) playerScrollRef.current?.scrollTo({ y: firstLook, animated: false });
+    }, [firstLook, isDesktop, pinnedPlayer]);
 
     const renderDjRequestBanner = () => djRequest && (
         <View className="bg-surface border border-primary/60 rounded-xl p-3 mb-3 flex-row items-center justify-between">
@@ -582,7 +661,7 @@ export default function Room() {
 
     // The handoff into a queued track ("✦ Auto ›"). The DJ taps it to open the editor.
     const renderTransitionRow = (item: QueueItem, index: number) => {
-        if (!isMixable(index)) return null;
+        if (!mixOn || !isMixable(index)) return null;
         const custom = mixSettings.mixEnabled && item.transition ? item.transition : null;
         const mixing = mixSettings.mode !== 'off' || !!custom;
         if (!isDJ && !mixing) return null;
@@ -602,25 +681,31 @@ export default function Room() {
         );
     };
 
+    // In the den the queue is a page of the notebook
+    const paperIcon = den ? { soft: INK_SOFT, button: INK } : { soft: '#9CA3AF', button: '#ccc' };
+
+    const renderSkip = () => isDJ && (roomState.currentVideo || roomState.queue.length > 0) && (
+        <TouchableOpacity onPress={handleSkip} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
+            <Ionicons name="play-skip-forward" size={12} color={paperIcon.button} />
+            <Text className="text-gray-300 text-xs ml-1 font-bold">
+                {roomState.currentVideo ? 'Skip' : 'Play next'}
+            </Text>
+        </TouchableOpacity>
+    );
+
     const renderQueue = () => (
-        <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3">
+        <PaperContext.Provider value={den}>
+        <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3" style={den ? PAPER_STYLE : undefined}>
             <View className="flex-row justify-between items-center mb-2">
                 <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
                 <View className="flex-row items-center gap-2">
                     {isDJ && roomState.queue.some(item => !item.rotation) && (
                         <TouchableOpacity onPress={handleClearQueue} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
-                            <Ionicons name="trash-outline" size={12} color="#ccc" />
+                            <Ionicons name="trash-outline" size={12} color={paperIcon.button} />
                             <Text className="text-gray-300 text-xs ml-1 font-bold">Clear</Text>
                         </TouchableOpacity>
                     )}
-                    {isDJ && (roomState.currentVideo || roomState.queue.length > 0) && (
-                        <TouchableOpacity onPress={handleSkip} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
-                            <Ionicons name="play-skip-forward" size={12} color="#ccc" />
-                            <Text className="text-gray-300 text-xs ml-1 font-bold">
-                                {roomState.currentVideo ? 'Skip' : 'Play next'}
-                            </Text>
-                        </TouchableOpacity>
-                    )}
+                    {renderSkip()}
                 </View>
             </View>
             {cinemaVideo && (
@@ -638,7 +723,8 @@ export default function Room() {
                     subtitle="Now playing"
                     meta={roomState.currentVideo}
                     nowPlaying
-                    onMenu={isDJ && roomState.currentVideo.uid ? () => setMenuUid(roomState.currentVideo!.uid!) : undefined}
+                    // Its only action is BPM & key
+                    onMenu={isDJ && mixOn && roomState.currentVideo.uid ? () => setMenuUid(roomState.currentVideo!.uid!) : undefined}
                 />
             )}
             {roomState.queue.length === 0 ? (
@@ -649,7 +735,7 @@ export default function Room() {
                             ? holdsSeat
                                 ? 'Nothing up next: add songs to your list below.'
                                 : 'Nothing up next: waiting for a DJ to add songs.'
-                            : 'Queue is empty — search or paste a link below to add a track.'}
+                            : 'Queue is empty — search or paste a link to add a track.'}
                 </Text>
             ) : (
                 <DraggableList
@@ -659,7 +745,7 @@ export default function Room() {
                     enabled={isDJ && !lists && roomState.queue.every(item => !!item.uid)}
                     onMove={(item, _from, to) => handleMoveInQueue(item.uid!, to)}
                     onDragActive={setQueueDragging}
-                    scroller={isDesktop ? playerEdgeScroll.scroller : chatEdgeScroll.scroller}
+                    scroller={playerEdgeScroll.scroller}
                     renderItem={(item, index, handle) => (
                         <View>
                             {renderTransitionRow(item, index)}
@@ -689,6 +775,7 @@ export default function Room() {
                 />
             )}
         </View>
+        </PaperContext.Provider>
     );
 
     const renderSeatControls = () => {
@@ -699,9 +786,99 @@ export default function Room() {
         ) : null;
     };
 
-    const renderPlayerSection = () => (
-        <View className={isDesktop ? "w-full" : "w-full mb-4"}>
-            {renderDjRequestBanner()}
+    // Search by name or paste a link; the DJ can play instantly, everyone can queue
+    const renderTrackInput = () => tracksOn && (
+        <View className="mb-4">
+            <View className="flex-row">
+                <TextInput
+                    className={`flex-1 min-w-0 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
+                    placeholder="Search a song, or paste a YouTube link"
+                    placeholderTextColor="#666"
+                    value={videoInput}
+                    onChangeText={setVideoInput}
+                    onSubmitEditing={isDJ ? handlePlayNow : handleAddToQueue}
+                    autoCapitalize="none"
+                />
+                {isDJ && (
+                    <TouchableOpacity
+                        className="bg-primary px-4 justify-center"
+                        onPress={handlePlayNow}
+                    >
+                        <Text className="text-white font-bold">Play</Text>
+                    </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                    className={`bg-gray-700 px-4 justify-center rounded-r-xl ${isDJ ? '' : 'bg-primary'}`}
+                    onPress={handleAddToQueue}
+                >
+                    <Text className="text-white font-bold">{lists ? 'Add' : 'Queue'}</Text>
+                </TouchableOpacity>
+            </View>
+
+            {/* Search results: tap + to queue (list stays open for adding several) */}
+            {(searching || searchResults.length > 0) && (
+                <View className="bg-surface border border-gray-700 rounded-xl mt-2 overflow-hidden">
+                    <View className="flex-row justify-between items-center px-3 py-2 border-b border-gray-800">
+                        <Text className="text-gray-400 text-xs font-bold">
+                            {searching ? 'Searching…' : `Results (${searchResults.length})`}
+                        </Text>
+                        {!searching && (
+                            <TouchableOpacity onPress={clearSearch} className="p-1">
+                                <Ionicons name="close" size={16} color="#666" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                    {searching ? (
+                        <View className="py-4 items-center">
+                            <ActivityIndicator color="#E11D48" />
+                        </View>
+                    ) : (
+                        searchResults.map((result) => (
+                            <View
+                                key={result.videoId}
+                                className="flex-row items-center px-3 py-2 border-b border-gray-800/50"
+                            >
+                                {result.thumbnail ? (
+                                    <Image
+                                        source={{ uri: result.thumbnail }}
+                                        style={{ width: 40, height: 40, borderRadius: 6 }}
+                                    />
+                                ) : (
+                                    <View className="w-10 h-10 rounded-md bg-gray-800 items-center justify-center">
+                                        <Ionicons name="musical-note" size={16} color="#666" />
+                                    </View>
+                                )}
+                                <View className="flex-1 ml-3 mr-2">
+                                    <Text className="text-white text-sm" numberOfLines={1}>{result.title}</Text>
+                                    <Text className="text-gray-500 text-xs" numberOfLines={1}>
+                                        {result.artists}{result.duration ? `  ·  ${result.duration}` : ''}
+                                    </Text>
+                                </View>
+                                {isDJ && (
+                                    <TouchableOpacity
+                                        onPress={() => handlePlayResult(result)}
+                                        className="bg-primary w-8 h-8 rounded-full items-center justify-center mr-2"
+                                    >
+                                        <Ionicons name="play" size={14} color="white" />
+                                    </TouchableOpacity>
+                                )}
+                                <TouchableOpacity
+                                    onPress={() => handleQueueResult(result)}
+                                    className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
+                                >
+                                    <Ionicons name="add" size={16} color="white" />
+                                </TouchableOpacity>
+                            </View>
+                        ))
+                    )}
+                </View>
+            )}
+        </View>
+    );
+
+    const renderStatus = () => (
+            <View style={christmas && isDesktop ? LABEL_STYLE : world && isDesktop ? { ...LABEL_STYLE, backgroundColor: `${WORLDS[world].colors.dark}C7`, marginBottom: 8 } : undefined}>
+            {(isDesktop || pinnedPlayer) && renderDjRequestBanner()}
 
             {/* Status row */}
             <View className="flex-row justify-between items-center mb-2 px-1">
@@ -713,6 +890,16 @@ export default function Room() {
                             : <Text>{severalDjs ? 'DJ now' : 'DJ'}: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
                     </Text>
                 </View>
+                {isOwner && decorStyle && !isDesktop && (
+                    <TouchableOpacity
+                        onPress={toggleDecorating}
+                        accessibilityLabel="Decorate the room"
+                        className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full border border-gray-600 mr-2"
+                    >
+                        <Ionicons name="brush-outline" size={12} color="white" />
+                        <Text className="text-xs text-gray-200 ml-1 font-bold">Decorate</Text>
+                    </TouchableOpacity>
+                )}
                 {roomState.cinemaAvailable && (
                     <TouchableOpacity
                         onPress={() => setCinemaOpen(true)}
@@ -755,7 +942,7 @@ export default function Room() {
                     {!cinemaVideo && (
                         <MetaBadges
                             meta={roomState.currentVideo}
-                            onPress={isDJ && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
+                            onPress={isDJ && mixOn && roomState.currentVideo.uid ? () => setEditingMetaUid(roomState.currentVideo!.uid!) : undefined}
                         />
                     )}
                 </View>
@@ -775,8 +962,32 @@ export default function Room() {
                     <ActivityIndicator color="#E11D48" />
                 </View>
             )}
+            </View>
+    );
 
-            <View className="mb-3">
+    /** What stands on the player's frame. */
+    const renderScene = () => (
+            <>
+            {den && <DenShelf view={decor.view} items={decor.shelf} playing={somethingPlays} />}
+            {world && (
+                <WorldScene
+                    world={world}
+                    roomId={roomId}
+                    view={decor.view}
+                    standing={decor.shelf}
+                    movers={decor.movers}
+                    playing={somethingPlays}
+                    garden={roomState.garden}
+                />
+            )}
+            </>
+    );
+
+    const renderPlayer = () => (
+            <View className="mb-3" style={den ? RADIO_STYLE : christmas ? HEARTH_STYLE : world ? frameStyle(world, isDesktop) : undefined}>
+                {den && <DenRadio />}
+                {christmas && <Garland />}
+                {world && <WorldFrame world={world} desktop={isDesktop} playing={somethingPlays} />}
                 {cinemaVideo ? (
                     <PlayerBoundary>
                         <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} large={largeVideo} />
@@ -812,17 +1023,25 @@ export default function Room() {
                     </View>
                 )}
                 {roomState.currentVideo && !cinemaVideo && (
-                    <TransportBar
-                        currentVideo={roomState.currentVideo}
-                        isDJ={isDJ}
-                        roomId={roomId}
-                        hideVideo={settings.hideVideo}
-                        playerDuration={playerDuration}
-                    />
+                    <View className={den || world ? 'bg-dark rounded-2xl mt-3 px-2 pb-2' : ''}>
+                        <TransportBar
+                            currentVideo={roomState.currentVideo}
+                            isDJ={isDJ}
+                            roomId={roomId}
+                            hideVideo={settings.hideVideo}
+                            playerDuration={playerDuration}
+                        />
+                    </View>
                 )}
             </View>
+    );
 
-            {!cinemaVideo && allowsMix(settings) && <MixPanel
+    const renderTools = () => (
+            <View>
+            {/* Phones: adding a song comes first, right under the player */}
+            {!isDesktop && !inputInChat && <View onLayout={measured('input')}>{renderTrackInput()}</View>}
+
+            {!cinemaVideo && mixOn && <MixPanel
                 settings={mixSettings}
                 isDJ={isDJ}
                 queueLength={roomState.queue.length}
@@ -841,98 +1060,61 @@ export default function Room() {
                     isSeated={holdsSeat}
                     canSave={!isGuest}
                     onDragActive={setQueueDragging}
-                    scroller={isDesktop ? playerEdgeScroll.scroller : chatEdgeScroll.scroller}
+                    scroller={playerEdgeScroll.scroller}
                     onError={(message) => showAlert('Lists', message)}
                 />
             )}
 
-            {/* Track input: search by name or paste a link; DJ can play instantly, everyone can queue */}
-            {tracksOn && <View className="mb-4">
-                <View className="flex-row">
-                    <TextInput
-                        className={`flex-1 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
-                        placeholder="Search a song, or paste a YouTube link"
-                        placeholderTextColor="#666"
-                        value={videoInput}
-                        onChangeText={setVideoInput}
-                        onSubmitEditing={isDJ ? handlePlayNow : handleAddToQueue}
-                        autoCapitalize="none"
-                    />
-                    {isDJ && (
-                        <TouchableOpacity
-                            className="bg-primary px-4 justify-center"
-                            onPress={handlePlayNow}
-                        >
-                            <Text className="text-white font-bold">Play</Text>
-                        </TouchableOpacity>
-                    )}
-                    <TouchableOpacity
-                        className={`bg-gray-700 px-4 justify-center rounded-r-xl ${isDJ ? '' : 'bg-primary'}`}
-                        onPress={handleAddToQueue}
-                    >
-                        <Text className="text-white font-bold">{lists ? 'Add' : 'Queue'}</Text>
-                    </TouchableOpacity>
-                </View>
+            {isDesktop && !inputInChat && renderTrackInput()}
+            </View>
+    );
 
-                {/* Search results: tap + to queue (list stays open for adding several) */}
-                {(searching || searchResults.length > 0) && (
-                    <View className="bg-surface border border-gray-700 rounded-xl mt-2 overflow-hidden">
-                        <View className="flex-row justify-between items-center px-3 py-2 border-b border-gray-800">
-                            <Text className="text-gray-400 text-xs font-bold">
-                                {searching ? 'Searching…' : `Results (${searchResults.length})`}
-                            </Text>
-                            {!searching && (
-                                <TouchableOpacity onPress={clearSearch} className="p-1">
-                                    <Ionicons name="close" size={16} color="#666" />
-                                </TouchableOpacity>
-                            )}
-                        </View>
-                        {searching ? (
-                            <View className="py-4 items-center">
-                                <ActivityIndicator color="#E11D48" />
-                            </View>
-                        ) : (
-                            searchResults.map((result) => (
-                                <View
-                                    key={result.videoId}
-                                    className="flex-row items-center px-3 py-2 border-b border-gray-800/50"
-                                >
-                                    {result.thumbnail ? (
-                                        <Image
-                                            source={{ uri: result.thumbnail }}
-                                            style={{ width: 40, height: 40, borderRadius: 6 }}
-                                        />
-                                    ) : (
-                                        <View className="w-10 h-10 rounded-md bg-gray-800 items-center justify-center">
-                                            <Ionicons name="musical-note" size={16} color="#666" />
-                                        </View>
-                                    )}
-                                    <View className="flex-1 ml-3 mr-2">
-                                        <Text className="text-white text-sm" numberOfLines={1}>{result.title}</Text>
-                                        <Text className="text-gray-500 text-xs" numberOfLines={1}>
-                                            {result.artists}{result.duration ? `  ·  ${result.duration}` : ''}
-                                        </Text>
-                                    </View>
-                                    {isDJ && (
-                                        <TouchableOpacity
-                                            onPress={() => handlePlayResult(result)}
-                                            className="bg-primary w-8 h-8 rounded-full items-center justify-center mr-2"
-                                        >
-                                            <Ionicons name="play" size={14} color="white" />
-                                        </TouchableOpacity>
-                                    )}
-                                    <TouchableOpacity
-                                        onPress={() => handleQueueResult(result)}
-                                        className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
-                                    >
-                                        <Ionicons name="add" size={16} color="white" />
-                                    </TouchableOpacity>
-                                </View>
-                            ))
-                        )}
-                    </View>
+    const renderPlayerSection = () => (
+        <View className="w-full">
+            {renderStatus()}
+            {renderScene()}
+            {renderPlayer()}
+            {renderTools()}
+        </View>
+    );
+
+    // Group chat on phones: everything but the conversation, above it
+    const renderPinnedPlayer = () => (
+        <View className="px-1">
+            {renderStatus()}
+            {renderScene()}
+            {renderPlayer()}
+            <View className="bg-surface rounded-xl border border-gray-800 mb-3">
+                <View className="flex-row items-center px-3">
+                    <TouchableOpacity
+                        onPress={() => setToolsOpen(open => !open)}
+                        className="flex-1 flex-row items-center py-3 mr-2"
+                        accessibilityRole="button"
+                        accessibilityLabel={toolsOpen ? 'Hide the queue and mix' : 'Show the queue and mix'}
+                        accessibilityState={{ expanded: toolsOpen }}
+                    >
+                        <Text className="text-white font-bold mr-2">Next</Text>
+                        <Text className="text-gray-400 flex-1" numberOfLines={1}>
+                            {roomState.queue.length === 0 ? 'Nothing yet'
+                                : roomState.queue[0].title + (roomState.queue.length > 1 ? ` (+${roomState.queue.length - 1})` : '')}
+                        </Text>
+                        <Ionicons name={toolsOpen ? 'chevron-up' : 'chevron-down'} size={18} color="#9CA3AF" />
+                    </TouchableOpacity>
+                    {!toolsOpen && renderSkip()}
+                </View>
+                {toolsOpen && (
+                    <ScrollView
+                        ref={playerScrollRef}
+                        {...playerEdgeScroll.listeners}
+                        scrollEnabled={!queueDragging}
+                        style={{ maxHeight: windowHeight * 0.38 }}
+                        className="px-2"
+                        keyboardShouldPersistTaps="handled"
+                    >
+                        {renderTools()}
+                    </ScrollView>
                 )}
-            </View>}
+            </View>
         </View>
     );
 
@@ -946,22 +1128,52 @@ export default function Room() {
         />
     );
 
-    const renderChatInput = () => (
+    const composer = (
         <ChatComposer
             onSendText={handleSendMessage}
             onSendGif={handleSendGif}
             onSendImage={handleSendImage}
             onError={(message) => showAlert('Image', message)}
+            pickerHeight={isDesktop ? undefined : phone.picker}
         />
     );
 
+    const renderChatInput = () => (
+        <PaperContext.Provider value={den}>
+            {inputInChat && tracksOn && addOpen && (
+                <ScrollView style={{ maxHeight: windowHeight * 0.4, flexGrow: 0 }} className="px-2 pt-2" keyboardShouldPersistTaps="handled">
+                    {renderTrackInput()}
+                </ScrollView>
+            )}
+            {inputInChat && tracksOn ? (
+                <View className="flex-row items-end">
+                    <TouchableOpacity
+                        onPress={() => setAddOpen(open => !open)}
+                        accessibilityLabel={addOpen ? 'Close the song search' : 'Add a song'}
+                        className="bg-primary w-10 h-10 rounded-full items-center justify-center ml-2 mb-2"
+                    >
+                        <Ionicons name={addOpen ? 'close' : 'add'} size={22} color="white" />
+                    </TouchableOpacity>
+                    <View className="flex-1">{composer}</View>
+                </View>
+            ) : composer}
+        </PaperContext.Provider>
+    );
+
     return (
-        // The room's palette: Tailwind's primary / dark / surface read these variables
-        <View style={[{ flex: 1, backgroundColor: palette.dark }, vars(paletteVars(palette))]}>
+        // The room's palette and style: Tailwind's colours read these variables
+        <RoomStyleProvider style={style} handwriting={fonts.handwriting} titleFont={fonts.title}>
+        <View style={[
+            { flex: 1, backgroundColor: den ? WALL : christmas && palette.id === 'default' ? WINE : world ? WORLDS[world].page : palette.dark },
+            vars(den ? woodVars(palette) : christmas ? christmasVars(palette) : world ? worldVars(world, palette) : paletteVars(palette)),
+        ]}>
+        {den && <DenWall palette={palette} hasBackground={!!background} />}
+        {christmas && <ChristmasScene palette={palette} hasBackground={!!background} />}
+        {world && <WorldPage world={world} palette={palette} hasBackground={!!background} air={decor.air} />}
         {background && (
             <Image
                 source={{ uri: background }}
-                style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.3 }}
+                style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: den || world ? 0.6 : 0.3 }}
                 resizeMode="cover"
                 accessibilityIgnoresInvertColors
             />
@@ -1004,9 +1216,9 @@ export default function Room() {
                             ...moveActions,
                             { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
                         ] : [
-                            { label: 'BPM & key', icon: 'speedometer-outline', onPress: () => setEditingMetaUid(menuUid) },
+                            ...(mixOn ? [{ label: 'BPM & key', icon: 'speedometer-outline' as const, onPress: () => setEditingMetaUid(menuUid) }] : []),
                             ...(index >= 0 ? [
-                                { label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) },
+                                ...(mixOn ? [{ label: 'Edit transition into this track', icon: 'git-merge-outline' as const, onPress: () => setEditingTransitionUid(menuUid) }] : []),
                                 ...moveActions,
                                 { label: 'Remove from queue', icon: 'trash-outline' as const, destructive: true, onPress: () => handleRemoveFromQueue(index) }
                             ] : [])
@@ -1026,16 +1238,19 @@ export default function Room() {
             )}
             <View className="flex-1 p-4" style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
 
+                {christmas && <ChristmasLights />}
+                {decorStyle && decor.hanging && <Hanging style={decorStyle} item={decor.hanging} />}
+
                 {/* Header */}
-                <View className="flex-row justify-between items-center mb-4">
-                    <View className="flex-1 mr-2">
-                        <Text className="text-white text-xl font-bold" numberOfLines={1}>
+                <View className="flex-row justify-between items-center mb-4" style={{ marginTop: hangingSpace }}>
+                    <View className={(den || christmas || world) && isDesktop ? 'mr-2 flex-shrink bg-dark/80 rounded-2xl px-4 py-2' : 'flex-1 mr-2'} style={christmas && !isDesktop ? LABEL_STYLE : undefined}>
+                        <Text className={`text-white text-xl ${fonts.title ? '' : 'font-bold'}`} style={fonts.title ? { fontFamily: fonts.title, ...(fonts.titleSize ? { fontSize: fonts.titleSize } : null) } : undefined} numberOfLines={1}>
                             {settings.visibility === 'private' && <Ionicons name="lock-closed" size={16} color="#9CA3AF" />}
                             {settings.visibility === 'private' ? ' ' : ''}{roomState.name || roomId}
                         </Text>
                         <View className="flex-row items-center">
                             <View className={`w-2 h-2 rounded-full mr-2 ${connected ? 'bg-green-500' : 'bg-red-500'}`} />
-                            <Text className="text-gray-400 text-xs">
+                            <Text className="text-gray-400 text-xs shrink" numberOfLines={1}>
                                 {connected ? `${roomState.users.length} listening` : 'Reconnecting…'}
                             </Text>
                             {settings.genre !== 'any' && settings.content !== 'movies' && (
@@ -1055,13 +1270,24 @@ export default function Room() {
                                 <Ionicons name={theater ? 'contract-outline' : 'expand-outline'} size={14} color="white" />
                             </TouchableOpacity>
                         )}
-                        <TouchableOpacity
-                            className={`px-3 py-2 rounded-full border ${chatHidden ? 'bg-primary/20 border-primary' : 'bg-surface border-gray-700'}`}
-                            onPress={() => setChatHidden(h => !h)}
-                            accessibilityLabel={chatHidden ? 'Show chat' : 'Hide chat'}
-                        >
-                            <Ionicons name={chatHidden ? 'chatbubbles-outline' : 'chatbubbles'} size={14} color="white" />
-                        </TouchableOpacity>
+                        {(isWeb || isDesktop) && (
+                            <TouchableOpacity
+                                className={`px-3 py-2 rounded-full border ${chatHidden ? 'bg-primary/20 border-primary' : 'bg-surface border-gray-700'}`}
+                                onPress={() => setChatHidden(h => !h)}
+                                accessibilityLabel={chatHidden ? 'Show chat' : 'Hide chat'}
+                            >
+                                <Ionicons name={chatHidden ? 'chatbubbles-outline' : 'chatbubbles'} size={14} color="white" />
+                            </TouchableOpacity>
+                        )}
+                        {isOwner && decorStyle && isDesktop && (
+                            <TouchableOpacity
+                                className={`px-3 py-2 rounded-full border ${decorDraft ? 'bg-primary/20 border-primary' : 'bg-surface border-gray-700'}`}
+                                onPress={toggleDecorating}
+                                accessibilityLabel="Decorate the room"
+                            >
+                                <Ionicons name="brush-outline" size={14} color="white" />
+                            </TouchableOpacity>
+                        )}
                         {isOwner && (
                             <TouchableOpacity
                                 className="bg-surface px-3 py-2 rounded-full border border-gray-700"
@@ -1074,9 +1300,10 @@ export default function Room() {
                         {isOwner && (
                             <TouchableOpacity
                                 className="bg-rose-600 px-4 py-2 rounded-full border border-rose-400"
+                                accessibilityLabel="Close Room"
                                 onPress={handleDeleteRoom}
                             >
-                                <Text className="text-white font-bold text-xs">Close Room</Text>
+                                <Text className="text-white font-bold text-xs">{isDesktop ? 'Close Room' : 'Close'}</Text>
                             </TouchableOpacity>
                         )}
                         <TouchableOpacity
@@ -1088,23 +1315,24 @@ export default function Room() {
                     </View>
                 </View>
 
-                <Wrapper {...(wrapperProps as any)}>
+                <Wrapper {...wrapperProps} style={{ flex: 1, paddingLeft: christmas && !background && !theater ? treeSpace(width, windowHeight) : 0 }}>
                     {isDesktop ? (
-                        <View className="flex-1 flex-row gap-4 h-full">
+                        <View className={`flex-1 ${chatFirst ? 'flex-row-reverse' : 'flex-row'} gap-4 h-full`}>
                             {/* Scrollable player column: queue + track input must stay reachable
                                 even when the video pushes them past the viewport */}
                             <ScrollView
                                 ref={playerScrollRef}
                                 {...playerEdgeScroll.listeners}
-                                className="flex-[2]"
+                                className={chatLarge ? 'flex-1' : 'flex-[2]'}
+                                style={chatLarge ? { minWidth: 320 } : undefined}
                                 scrollEnabled={!queueDragging}
                                 showsVerticalScrollIndicator={false}
                                 contentContainerStyle={{ maxWidth: theater ? undefined : 880, width: '100%', paddingBottom: 16 }}
                             >
                                 {renderPlayerSection()}
                             </ScrollView>
-                            {!chatHidden && <View className="flex-1 h-full">
-                                <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full">
+                            {!chatHidden && <View className={`${chatLarge ? 'flex-[2]' : 'flex-1'} h-full`}>
+                                <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full" style={den ? PAPER_STYLE : christmas ? CHAT_STYLE : world ? worldChat(world) : undefined}>
                                     <FlatList
                                         ref={flatListRef}
                                         data={messages}
@@ -1118,24 +1346,56 @@ export default function Room() {
                             </View>}
                         </View>
                     ) : (
-                        <View className="flex-1">
-                            <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden">
-                                <FlatList
-                                    ref={flatListRef}
-                                    data={chatHidden ? [] : messages}
-                                    keyExtractor={item => item.id}
-                                    {...chatEnd.listeners}
-                                    className="flex-1 p-2"
-                                    scrollEnabled={!queueDragging}
-                                    ListHeaderComponent={
-                                        // Using the player section: it may grow (search results), and must not scroll away
-                                        <View className="mb-4" onStartShouldSetResponderCapture={() => { chatEnd.release(); return false; }}>
-                                            {renderPlayerSection()}
+                        <View className="flex-1" onLayout={measured('space')}>
+                            {pinnedPlayer && renderPinnedPlayer()}
+                            <View className={den ? "flex-1 rounded-2xl overflow-hidden" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"} style={christmas ? CHAT_STYLE : world ? worldChat(world) : undefined}>
+                                {!pinnedPlayer && (
+                                    // The player stays at the top while the queue scrolls under it
+                                    <ScrollView
+                                        ref={playerScrollRef}
+                                        {...playerEdgeScroll.listeners}
+                                        style={chatHidden ? { flex: 1 } : { flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: Math.min(phone.top, heights.player ?? phone.top) }}
+                                        className={den ? '' : 'px-2'}
+                                        stickyHeaderIndices={[1]}
+                                        scrollEnabled={!queueDragging}
+                                        keyboardShouldPersistTaps="handled"
+                                    >
+                                        <View onLayout={measured('scene')}>
+                                            {renderDjRequestBanner()}
+                                            {renderScene()}
                                         </View>
-                                    }
-                                    renderItem={renderChatMessage}
-                                />
-                                {!chatHidden && renderChatInput()}
+                                        <View
+                                            onLayout={measured('player')}
+                                            className={world ? '' : den ? 'overflow-hidden' : 'pt-2'}
+                                            // What scrolls under the player must not show around it
+                                            style={{ backgroundColor: den ? WALL : christmas ? '#380910' : world ? WORLDS[world].colors.surface : palette.surface }}
+                                        >
+                                            {den && <DenWall palette={palette} hasBackground={!!background} />}
+                                            {renderPlayer()}
+                                        </View>
+                                        <View>
+                                            <View onLayout={measured('status')}>{renderStatus()}</View>
+                                            {renderTools()}
+                                        </View>
+                                    </ScrollView>
+                                )}
+                                {!chatHidden && (
+                                    <View
+                                        className={pinnedPlayer ? 'flex-1' : 'shrink rounded-t-2xl border-t border-gray-700 overflow-hidden'}
+                                        style={den ? PAPER_STYLE : undefined}
+                                    >
+                                        <FlatList
+                                            ref={flatListRef}
+                                            data={messages}
+                                            keyExtractor={item => item.id}
+                                            {...chatEnd.listeners}
+                                            contentContainerStyle={{ padding: 8 }}
+                                            style={pinnedPlayer ? { flex: 1 } : { height: phone.list, flexGrow: 0, flexShrink: 1 }}
+                                            renderItem={renderChatMessage}
+                                        />
+                                        {renderChatInput()}
+                                    </View>
+                                )}
                             </View>
                         </View>
                     )}
@@ -1157,6 +1417,9 @@ export default function Room() {
                 onPick={(emoji) => reactingTo && handleReact(reactingTo.id, emoji)}
                 onClose={() => setReactingTo(null)}
             />
+            {decorDraft && isOwner && decorStyle && (
+                <DecorPanel style={decorStyle} value={decorIds} onChange={handleDecorate} onClose={() => setDecorDraft(null)} />
+            )}
             {optionsOpen && isOwner && (
                 <RoomOptionsModal
                     visible
@@ -1182,6 +1445,10 @@ export default function Room() {
                 />
             )}
         </Container>
+        {christmas && <Snowfall />}
+        {den && decor.air && <DenAir id={decor.air} />}
+        {world && decor.air && <WorldAir world={world} id={decor.air} />}
         </View>
+        </RoomStyleProvider>
     );
 }

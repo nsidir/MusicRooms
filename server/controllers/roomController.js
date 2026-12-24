@@ -29,6 +29,7 @@ const {
     fetchPlaylist,
     publicRoomState,
     updateSettings,
+    playInRoom,
     regenerateInviteCode,
     listAdd,
     listAddMany,
@@ -43,6 +44,7 @@ const {
     resolveSteal
 } = require('../services/roomService');
 const { allowsTracks, allowsCinema, allowsMix, allowsRequest } = require('../services/roomSettings');
+const { KEPT, parseAct, styleOf } = require('../services/roomPlay');
 const { STEAL_WINDOW_MS } = require('../services/rotation');
 const savedListRepository = require('../repositories/savedListRepository');
 const cinemaCatalog = require('../services/cinema/catalogService');
@@ -107,8 +109,11 @@ const emitRoomState = (io, roomId, room) => {
 const sendMyList = async (io, roomId, userId) =>
     io.to(personalRoom(userId)).emit('my_list', { roomId, items: await getMyList(roomId, userId) });
 
-const systemMessage =(io, roomId, text) => {
-    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, timestamp: Date.now() });
+const trackCard = ({ videoId, title }) => ({ videoId, title });
+
+/** `track`: the song the notice is about, for clients that show it as a card. */
+const systemMessage = (io, roomId, text, track) => {
+    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, track, timestamp: Date.now() });
 };
 
 // Kick off audio analysis (BPM, key, silence bounds, waveform) for the
@@ -319,6 +324,8 @@ const handleUpdateRoomSettings = async (io, socket, { roomId, name, settings } =
         return;
     }
     emitRoomState(io, roomId, result.room);
+    // Decorating the den is one update per tap: everyone sees it, the chat needn't say so
+    if (result.decorOnly) return;
     systemMessage(io, roomId, 'The owner updated the room options');
     broadcastRoomList(io);
     if (result.room.settings.personalLists) sendMyList(io, roomId, socket.userId);
@@ -441,7 +448,7 @@ const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
     }
 
     emitRoomState(io, roomId, result.room);
-    systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`);
+    systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`, trackCard(result.room.currentVideo));
     analyzeUpcoming(io, roomId);
 };
 
@@ -553,7 +560,7 @@ const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
     emitRoomState(io, roomId, room);
     systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued ${result.added} tracks from a playlist`);
     if (room.currentVideo && !result.room.currentVideo) {
-        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`, trackCard(room.currentVideo));
     }
     analyzeUpcoming(io, roomId);
 };
@@ -627,7 +634,7 @@ const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt,
     if (!room) return;
 
     emitRoomState(io, roomId, room);
-    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`);
+    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`, trackCard(room.currentVideo));
     analyzeUpcoming(io, roomId);
 };
 
@@ -788,7 +795,7 @@ const advance = async (io, roomId, socket = null) => {
             if (await startCinema(io, roomId, room.nextCinema.request)) return;
             continue;
         }
-        if (room.currentVideo) systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        if (room.currentVideo) systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`, trackCard(room.currentVideo));
         analyzeUpcoming(io, roomId);
         return;
     }
@@ -869,6 +876,36 @@ const handleReact = async (io, socket, { roomId, messageId, emoji } = {}) => {
     if (result) io.to(roomId).emit('message_reactions', result);
 };
 
+/** Shortest time between two acts of one person, ms. */
+const PLAY_GAP_MS = 100;
+/** The rocket and the owl take this long before they can go again, ms. */
+const FLIGHT_MS = { launch: 3000, owl: 5000 };
+const flying = new Set();
+
+/** Something to do in the room's world: { roomId, act, …the act's fields } (see roomPlay.js). Everyone in the room gets it. */
+const handleRoomPlay = async (io, socket, { roomId, ...input } = {}) => {
+    const now = Date.now();
+    if (!inRoom(socket, roomId) || now - (socket.playedAt || 0) < PLAY_GAP_MS) return;
+    const act = parseAct(input);
+    if (!act) return;
+    socket.playedAt = now;
+    const username = socket.user?.username || 'Someone';
+
+    if ((await getRoom(roomId))?.settings.theme.style !== styleOf(act.act)) return;
+    if (FLIGHT_MS[act.act]) {
+        const flight = `${act.act} ${roomId}`;
+        if (flying.has(flight)) return;
+        flying.add(flight);
+        setTimeout(() => flying.delete(flight), FLIGHT_MS[act.act]).unref();
+    }
+    if (KEPT.includes(act.act)) {
+        const room = await playInRoom(roomId, act);
+        if (!room) return;
+        emitRoomState(io, roomId, room);
+    }
+    io.to(roomId).emit('room_play', { ...act, userId: socket.userId, username });
+};
+
 module.exports = {
     personalRoom,
     handleCreateRoom,
@@ -899,6 +936,7 @@ module.exports = {
     handleSetTempo,
     handleSendMessage,
     handleReact,
+    handleRoomPlay,
     handleCinemaPlay,
     handleCinemaQueue,
     handleCinemaStop,

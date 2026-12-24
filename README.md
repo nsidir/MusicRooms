@@ -32,6 +32,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Rooms** — create rooms, browse the live room list with listener counts (filter by content and genre), join with one tap.
 - **Room options** — chosen when creating a room (the ⚙ button next to *Create*) and changeable later by the owner. The defaults give the original room, so the quick *+* button still creates one:
   - **Public or private:** private rooms are left out of the list and joined with a 6-character invite code or link.
+  - **Style:** *Classic* (the original room), *Cozy den* (a wooden radio and a notebook for the queue and chat, with 41 decorations to pick from: pets, plants, lights, garlands, falling leaves, and a window that shows the season outside; the cat wakes up when music plays), *Christmas* (the original room with string lights, a garland and falling snow) or *Group chat* (the conversation gets the space, songs show up in it, and phones keep the player on top). Every control stays in every style. Six more are worlds, each with a living scene over the player and its own 29–40 decorations: *Under the sea*, *Space station*, *Neon arcade*, *Garden*, *Live stage* and *Black Lodge*. The scenes have no buttons and no text; there are things to find by tapping what is in them, and everyone in the room sees them happen, inside the scene.
   - **Look:** 8 colour palettes, plus a background image (uploaded or an https URL).
   - **Content:** *Everything*, *Music* (no Cinema), *YouTube* (any video; no DJ mix or Cinema) or *Movies* (Cinema only).
   - **Hide video** (*Music* rooms): the video is covered by the cover art and title, so the room only hears the audio. The DJ drives play, pause, seek and skip from the bar under it.
@@ -307,6 +308,7 @@ MusicRooms/
 | `start_transition` | `{ roomId, fromVideoId, startAt, transition }` | DJ | Schedule a blend into the next queued track |
 | `message` | `{ roomId, text?, gif?, gifQuery?, image? }` | room member | Room chat; `gif` is a KLIPY result from the picker (only `static.klipy.com` media is accepted); `image` is `{ url, width, height }` from `POST /api/uploads` |
 | `react` | `{ roomId, messageId, emoji }` | room member | Toggle your emoji reaction on a message |
+| `room_play` | `{ roomId, act, …fields }` | room member | Do something in the room's world style: `feed {x}`, `link {a, b}`, `launch`, `coins`, `plant {plot, seed}`, `water {plot}`, `harvest {plot}`, `confetti`, `flames`, `phones`, `wave`, `light {color}`, `candle {candle, spark}`, `owl`. Never touches playback; see `server/services/roomPlay.js` |
 | `set_tempo` | `{ roomId, uid, at, length, rate }` | DJ | Tempo ramp on the current track ahead of a beat-matched mix |
 | `cinema_play` | `{ roomId, title, type, imdbId, season?, episode?, poster?, background?, stream: { infoHash, fileIdx?, sources?, filename?, quality? } }` | DJ | Resolve a torrent and put it on screen for the room (paused) |
 | `cinema_queue` | same as `cinema_play` | room member | Queue a film / episode (plays at once if the DJ queues into an idle room) |
@@ -314,7 +316,7 @@ MusicRooms/
 | `sync_time` | `{}` + ack | anyone | Clock calibration |
 | `delete_room` | `{ roomId }` | owner | Close the room for everyone |
 
-Server broadcasts: `room_state` (full room snapshot, incl. `cinemaAvailable`, `settings`, `inviteCode`, `djSeats`, `steal`; never anyone's personal list), `my_list` (`{ roomId, items }`, only to the list's owner), `join_denied` (`{ roomId, reason: 'code_required' | 'bad_code' }`), `cinema_loading` (`{ title, poster }` while a torrent is resolved, then `null`), `room_list_update`, `message` (with an `id` and `reactions`), `message_reactions` (`{ messageId, reactions }`), `chat_history` (to a joiner: the last 100 messages), `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
+Server broadcasts: `room_state` (full room snapshot, incl. `cinemaAvailable`, `settings`, `inviteCode`, `djSeats`, `steal`; never anyone's personal list), `room_play` (`{ act, …fields, userId, username }`, one act in the room's world), `my_list` (`{ roomId, items }`, only to the list's owner), `join_denied` (`{ roomId, reason: 'code_required' | 'bad_code' }`), `cinema_loading` (`{ title, poster }` while a torrent is resolved, then `null`), `room_list_update`, `message` (with an `id` and `reactions`), `message_reactions` (`{ messageId, reactions }`), `chat_history` (to a joiner: the last 100 messages), `dj_request`, `dj_denied`, `room_closed`, `auth_success`.
 
 HTTP endpoints added with room options:
 - `POST /api/uploads`: raw image bytes, signed in. PNG, JPEG, GIF or WebP up to 5 MB, recognised by content. Returns `{ url }`, served at `GET /api/uploads/:name`, stored under `UPLOAD_DIR` (a named volume in Docker Compose).

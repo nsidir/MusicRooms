@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { sanitizeDecor } = require('./roomDecor');
 
 /*
  * Room options chosen at creation (and editable by the owner later).
@@ -7,7 +8,7 @@ const crypto = require('crypto');
  *
  * settings: {
  *   visibility: 'public' | 'private',   // private: hidden from the list, joined with the invite code
- *   theme: { palette, backgroundUrl },  // see PALETTES; backgroundUrl: uploaded (/api/uploads/…) or https
+ *   theme: { style, palette, backgroundUrl, decor },  // see STYLES, PALETTES, roomDecor.js; backgroundUrl: uploaded (/api/uploads/…) or https
  *   content: 'all' | 'music' | 'youtube' | 'movies',
  *   genre: one of GENRES ('any' = no label),
  *   hideVideo: boolean,                 // music rooms: cover the video, listeners only hear it
@@ -17,6 +18,7 @@ const crypto = require('crypto');
  * }
  */
 
+const STYLES = ['classic', 'den', 'chat', 'christmas', 'reef', 'orbit', 'arcade', 'garden', 'stage', 'lodge'];
 const PALETTES = ['default', 'ocean', 'forest', 'sunset', 'violet', 'gold', 'mono', 'neon'];
 const CONTENT_TYPES = ['all', 'music', 'youtube', 'movies'];
 const GENRES = [
@@ -28,7 +30,7 @@ const MAX_DJS = 5;
 
 const DEFAULT_SETTINGS = Object.freeze({
     visibility: 'public',
-    theme: Object.freeze({ palette: 'default', backgroundUrl: null }),
+    theme: Object.freeze({ style: 'classic', palette: 'default', backgroundUrl: null, decor: Object.freeze({}) }),
     content: 'all',
     genre: 'any',
     hideVideo: false,
@@ -70,10 +72,12 @@ const sanitizeSettings = (input, prev = DEFAULT_SETTINGS) => {
     return {
         visibility: pick(src.visibility, ['public', 'private'], pick(base.visibility, ['public', 'private'], 'public')),
         theme: {
+            style: pick(theme.style, STYLES, pick(prevTheme.style, STYLES, 'classic')),
             palette: pick(theme.palette, PALETTES, pick(prevTheme.palette, PALETTES, 'default')),
             backgroundUrl: 'backgroundUrl' in theme
                 ? sanitizeImageUrl(theme.backgroundUrl)
-                : sanitizeImageUrl(prevTheme.backgroundUrl)
+                : sanitizeImageUrl(prevTheme.backgroundUrl),
+            decor: sanitizeDecor(theme.decor, prevTheme.decor)
         },
         content,
         genre: pick(src.genre, GENRES, pick(base.genre, GENRES, 'any')),
@@ -117,6 +121,7 @@ const normalizeInviteCode = (value) => {
 };
 
 module.exports = {
+    STYLES,
     PALETTES,
     CONTENT_TYPES,
     GENRES,

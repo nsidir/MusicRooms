@@ -28,6 +28,7 @@ const {
     handleSetTempo,
     handleSendMessage,
     handleReact,
+    handleRoomPlay,
     handleCinemaPlay,
     handleCinemaQueue,
     handleCinemaStop,
@@ -197,6 +198,9 @@ const setupSocket = (io) => {
         // --- Chat ---
         on('message', handleSendMessage);
         on('react', handleReact);
+
+        // --- World styles: shared things to do, never playback ---
+        on('room_play', handleRoomPlay);
     });
 };
 

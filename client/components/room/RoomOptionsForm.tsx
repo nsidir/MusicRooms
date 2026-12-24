@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import { ActivityIndicator, Alert, Image, Platform, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
-    CONTENT_OPTIONS, GENRES, MAX_DJS, PALETTES, RoomSettings, SEAT_MODES, normalizeSettings,
+    CONTENT_OPTIONS, GENRES, MAX_DJS, PALETTES, RoomSettings, SEAT_MODES, STYLES, normalizeSettings,
 } from '../../systems/room/settings';
+import { isDecorated, roomDecor } from '../../systems/room/decor';
+import DecorPicker, { DecorShortcuts } from './DecorPicker';
 import { imageSource, pickImage, uploadImage } from '../../services/uploads';
 
 interface Props {
@@ -45,7 +47,10 @@ export default function RoomOptionsForm({ value, onChange }: Props) {
     const [uploading, setUploading] = useState(false);
     const set = (patch: Partial<RoomSettings>) => onChange(normalizeSettings({ ...value, ...patch }));
     const setTheme = (patch: Partial<RoomSettings['theme']>) => set({ theme: { ...value.theme, ...patch } });
+    const decorStyle = value.theme.style;
+    const setDecor = (ids: string[]) => setTheme({ decor: { ...value.theme.decor, [decorStyle]: ids } });
     const content = CONTENT_OPTIONS.find(c => c.id === value.content)!;
+    const style = STYLES.find(s => s.id === value.theme.style)!;
     const seatMode = SEAT_MODES.find(m => m.id === value.seatMode)!;
     const background = imageSource(value.theme.backgroundUrl);
 
@@ -103,6 +108,21 @@ export default function RoomOptionsForm({ value, onChange }: Props) {
                             <Chip key={g.id} label={g.label} active={value.genre === g.id} onPress={() => set({ genre: g.id })} />
                         ))}
                     </View>
+                </Section>
+            )}
+
+            <Section title="Style" hint={style.hint}>
+                <View className="flex-row flex-wrap">
+                    {STYLES.map(s => (
+                        <Chip key={s.id} label={s.name} active={value.theme.style === s.id} onPress={() => setTheme({ style: s.id })} />
+                    ))}
+                </View>
+            </Section>
+
+            {isDecorated(decorStyle) && (
+                <Section title="Decorations" hint="Tap to add or take away. You can also do this in the room, with the brush button.">
+                    <View className="mb-3"><DecorShortcuts style={decorStyle} onChange={setDecor} /></View>
+                    <DecorPicker style={decorStyle} value={roomDecor(decorStyle, value.theme.decor[decorStyle]).map(d => d.id)} onChange={setDecor} />
                 </Section>
             )}
 
