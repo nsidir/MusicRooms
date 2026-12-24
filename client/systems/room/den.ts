@@ -3,7 +3,7 @@
  * in Classic: they read these through the CSS variables behind Tailwind's
  * white / gray / primary / dark / surface (defaults in global.css).
  */
-import { Palette, colorVars } from './settings';
+import { Palette, colorVars } from './palette';
 
 /** Outlines, and the ink on paper. */
 export const INK = '#3A2019';

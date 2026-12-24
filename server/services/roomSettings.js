@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { sanitizeDecor } = require('./roomDecor');
 
 /*
  * Room options chosen at creation (and editable by the owner later).
@@ -7,7 +8,7 @@ const crypto = require('crypto');
  *
  * settings: {
  *   visibility: 'public' | 'private',   // private: hidden from the list, joined with the invite code
- *   theme: { style, palette, backgroundUrl, decor },  // see STYLES, PALETTES, DECORATIONS; backgroundUrl: uploaded (/api/uploads/…) or https
+ *   theme: { style, palette, backgroundUrl, decor },  // see STYLES, PALETTES, roomDecor.js; backgroundUrl: uploaded (/api/uploads/…) or https
  *   content: 'all' | 'music' | 'youtube' | 'movies',
  *   genre: one of GENRES ('any' = no label),
  *   hideVideo: boolean,                 // music rooms: cover the video, listeners only hear it
@@ -19,15 +20,6 @@ const crypto = require('crypto');
 
 const STYLES = ['classic', 'den', 'chat', 'christmas', 'reef', 'orbit', 'arcade', 'garden', 'stage'];
 const PALETTES = ['default', 'ocean', 'forest', 'sunset', 'violet', 'gold', 'mono', 'neon'];
-// Cozy den decorations (mirrors client/systems/room/decor.ts)
-const DECORATIONS = [
-    'window', 'window-spring', 'window-summer', 'window-autumn', 'window-winter',
-    'gramophone', 'bonsai', 'books', 'kitten', 'snake', 'clock', 'cactus', 'teapot', 'mug', 'candles',
-    'puppy', 'monstera', 'lava', 'records', 'fishbowl', 'succulent', 'photo', 'camera', 'pothos', 'globe',
-    'snowglobe', 'lavender', 'pumpkin', 'flowers', 'plant', 'lamp', 'cat', 'fairy', 'bunting', 'lanterns',
-    'stars', 'ivy', 'fireflies', 'leaves', 'petals', 'snow'
-];
-const DEFAULT_DECOR = Object.freeze(['window', 'plant', 'cat']);
 const CONTENT_TYPES = ['all', 'music', 'youtube', 'movies'];
 const GENRES = [
     'any', 'pop', 'rock', 'hiphop', 'rnb', 'electronic', 'house', 'techno', 'jazz', 'classical',
@@ -38,7 +30,7 @@ const MAX_DJS = 5;
 
 const DEFAULT_SETTINGS = Object.freeze({
     visibility: 'public',
-    theme: Object.freeze({ style: 'classic', palette: 'default', backgroundUrl: null, decor: DEFAULT_DECOR }),
+    theme: Object.freeze({ style: 'classic', palette: 'default', backgroundUrl: null, decor: Object.freeze({}) }),
     content: 'all',
     genre: 'any',
     hideVideo: false,
@@ -59,10 +51,6 @@ const sanitizeImageUrl = (value) => {
         return null;
     }
 };
-
-/** Known decorations, each once; an empty list is a bare room. */
-const sanitizeDecor = (value, fallback) =>
-    (Array.isArray(value) ? DECORATIONS.filter(id => value.includes(id)) : [...fallback]);
 
 const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
 
@@ -89,7 +77,7 @@ const sanitizeSettings = (input, prev = DEFAULT_SETTINGS) => {
             backgroundUrl: 'backgroundUrl' in theme
                 ? sanitizeImageUrl(theme.backgroundUrl)
                 : sanitizeImageUrl(prevTheme.backgroundUrl),
-            decor: sanitizeDecor(theme.decor, sanitizeDecor(prevTheme.decor, DEFAULT_DECOR))
+            decor: sanitizeDecor(theme.decor, prevTheme.decor)
         },
         content,
         genre: pick(src.genre, GENRES, pick(base.genre, GENRES, 'any')),
@@ -135,7 +123,6 @@ const normalizeInviteCode = (value) => {
 module.exports = {
     STYLES,
     PALETTES,
-    DECORATIONS,
     CONTENT_TYPES,
     GENRES,
     SEAT_MODES,

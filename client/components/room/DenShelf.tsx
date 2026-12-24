@@ -1,7 +1,8 @@
 import React, { memo, useEffect, useState } from 'react';
 import { Image, ImageSourcePropType, StyleSheet, View } from 'react-native';
 import Animated, { CSSAnimationKeyframes, useReducedMotion } from 'react-native-reanimated';
-import { Decoration, shelfLayout } from '../../systems/room/decor';
+import type { Decoration } from '../../systems/room/decoration';
+import { shelfLayout } from '../../systems/room/decor';
 import { DenWindow, WINDOW } from './DenWindow';
 import { CAT_ART, DECOR_ART, STEAM_ART } from './decorArt';
 
@@ -131,7 +132,7 @@ export const DenShelf = memo(function DenShelf({ items, playing, view }: { items
             onLayout={e => setWidth(e.nativeEvent.layout.width)}
             style={{
                 flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-end', marginHorizontal: 24, zIndex: 1,
-                height: Math.max(view ? WINDOW.height * windowScale : 0, ...items.map(d => d.height! * scale)) - SINK, marginTop: 6, marginBottom: -SINK,
+                height: Math.max(view ? WINDOW.height * windowScale : 0, ...items.map(d => d.height * scale)) - SINK, marginTop: 6, marginBottom: -SINK,
                 opacity: width ? 1 : 0,
             }}
         >
@@ -143,7 +144,7 @@ export const DenShelf = memo(function DenShelf({ items, playing, view }: { items
                     {d.id === 'cat' ? <DenCat awake={playing} scale={scale} /> : (
                         <Image
                             source={DECOR_ART[d.id]}
-                            style={{ width: d.width! * scale, height: d.height! * scale }}
+                            style={{ width: d.width * scale, height: d.height * scale }}
                             resizeMode="contain"
                             accessibilityLabel={d.name}
                         />

@@ -6,13 +6,15 @@ interface RoomStyleValue {
     style: RoomStyle;
     /** Den: handwriting, once its font is there. */
     handwriting?: string;
+    /** The style's font for titles, once it is there. */
+    titleFont?: string;
 }
 
 const RoomStyleContext = createContext<RoomStyleValue>({ style: 'classic' });
 
 /** The room's style, for the shared components that look different in it. */
-export function RoomStyleProvider({ style, handwriting, children }: RoomStyleValue & { children: ReactNode }) {
-    const value = useMemo(() => ({ style, handwriting }), [style, handwriting]);
+export function RoomStyleProvider({ style, handwriting, titleFont, children }: RoomStyleValue & { children: ReactNode }) {
+    const value = useMemo(() => ({ style, handwriting, titleFont }), [style, handwriting, titleFont]);
     return <RoomStyleContext.Provider value={value}>{children}</RoomStyleContext.Provider>;
 }
 

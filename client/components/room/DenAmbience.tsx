@@ -1,21 +1,20 @@
 import React, { memo, useMemo } from 'react';
 import { Image, StyleSheet, View, useWindowDimensions } from 'react-native';
 import Animated, { CSSAnimationKeyframes, useReducedMotion } from 'react-native-reanimated';
+import type { Decoration } from '../../systems/room/decoration';
+import { DecorStyle } from '../../systems/room/decor';
+import { isWorld } from '../../systems/room/worlds';
 import { snowflakes } from '../../systems/room/christmas';
 import { Snowfall, Tiles, TwinklingTiles } from './ChristmasDecor';
 import { DECOR_ART, DRIFT_ART, FAIRY_GLOW } from './decorArt';
-
-/** Height of what hangs across the top, px; the header moves down for it. */
-export const HANGING_HEIGHT = 56;
+import { WORLD_ART } from './worlds/art';
 
 /** Hung along the top of the page. */
-export const DenHanging = memo(function DenHanging({ id }: { id: string }) {
+export const Hanging = memo(function Hanging({ style, item: { id, height } }: { style: DecorStyle; item: Decoration }) {
     const { width } = useWindowDimensions();
-    // Bulbs and flags are drawn 48 high, the rest 56
-    const height = id === 'fairy' || id === 'bunting' ? 48 : 56;
     return (
         <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height, overflow: 'hidden' }}>
-            <Tiles source={DECOR_ART[id]} width={240} height={height} span={width} />
+            <Tiles source={isWorld(style) ? WORLD_ART[style][id] : DECOR_ART[id]} width={240} height={height} span={width} />
             {id === 'fairy' && FAIRY_GLOW.map((source, i) => (
                 <TwinklingTiles key={i} source={source} delay={i * -1.8} width={240} height={height} span={width} />
             ))}
