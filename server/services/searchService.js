@@ -68,4 +68,10 @@ const searchTracks = async (query) => {
     return results.slice(0, MAX_RESULTS);
 };
 
-module.exports = { searchTracks };
+/** YouTube Music's songs for a query, as it returns them: { videoId, name, artist, duration (s) }. */
+const searchSongs = async (query) => {
+    const yt = await getClient();
+    return withTimeout(yt.searchSongs(query), SEARCH_TIMEOUT_MS);
+};
+
+module.exports = { searchTracks, searchSongs };
