@@ -166,7 +166,12 @@ export default function RoomOptionsForm({ value, onChange }: Props) {
             )}
 
             {value.personalLists && (
-                <Section title="DJs at a time" hint="The DJs take turns: one song each, in rotation. A DJ with an empty list is skipped.">
+                <Section
+                    title="DJs at a time"
+                    hint={value.djCount === 1
+                        ? "One DJ: only their list plays. Everyone else's list waits until they get the seat."
+                        : 'The DJs take turns: one song each, in rotation. A DJ with an empty list is skipped.'}
+                >
                     <View className="flex-row items-center">
                         <TouchableOpacity
                             onPress={() => set({ djCount: value.djCount - 1 })}

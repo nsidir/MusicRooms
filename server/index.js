@@ -10,6 +10,10 @@ const { pool } = require('./db'); // establish the PostgreSQL pool early
 const { getAllUsers } = require('./services/userService');
 
 
+// Work started in the background (track analysis, starting an idle room) can
+// fail during a Redis / Postgres hiccup: log it, Node would end the process
+process.on('unhandledRejection', (err) => console.error('[Server] background task failed:', err));
+
 const app = express();
 
 // Behind a reverse proxy in production (nginx / Render / Koyeb edge) — trust

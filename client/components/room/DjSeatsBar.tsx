@@ -14,14 +14,14 @@ interface Props {
     canRequest: boolean;
 }
 
-/** Personal-lists rooms: the DJ rotation, and taking / leaving a seat. */
+/** Personal-lists rooms with several DJs: the rotation, and taking / leaving a seat. */
 export default function DjSeatsBar({ roomId, userId, seats, djCount, djId, usernames, canRequest }: Props) {
     const mine = !!userId && seats.includes(userId);
     const free = seats.length < djCount;
 
     return (
         <View className="flex-row items-center flex-wrap mb-2 px-1">
-            <Text className="text-gray-400 text-xs mr-2">DJs {seats.length}/{djCount}</Text>
+            <Text className="text-gray-400 text-xs mr-2">DJs taking turns ({seats.length}/{djCount})</Text>
             {seats.map(seat => {
                 const playing = seat === djId;
                 return (

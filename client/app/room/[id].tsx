@@ -23,6 +23,7 @@ import { socket, initializeSocket } from '../../services/socket';
 import ChatMessageItem from '../../components/chat/ChatMessageItem';
 import ChatComposer from '../../components/chat/ChatComposer';
 import ReactionPicker from '../../components/chat/ReactionPicker';
+import { useStickToEnd } from '../../components/chat/useStickToEnd';
 import type { ChatImage, ChatMessage, Reactions } from '../../systems/chat/types';
 import { applyReactions, reactionPills } from '../../systems/chat/reactions';
 import type { GifResult } from '../../services/gifs';
@@ -116,7 +117,7 @@ const extractPlaylistId = (input: string): string | null => {
 };
 
 export default function Room() {
-    const { id, username: usernameParam, code: codeParam } = useLocalSearchParams();
+    const { id, code: codeParam } = useLocalSearchParams();
     const roomId = id as string;
     const router = useRouter();
 
@@ -154,6 +155,7 @@ export default function Room() {
     const playerScrollRef = useRef<ScrollView>(null);
     const playerEdgeScroll = useEdgeScroll(playerScrollRef);
     const chatEdgeScroll = useEdgeScroll(flatListRef);
+    const chatEnd = useStickToEnd(flatListRef, chatEdgeScroll.listeners);
     // While the DJ drags a queue row, the page must not scroll under the finger
     const [queueDragging, setQueueDragging] = useState(false);
     const msgCounter = useRef(0);
@@ -174,6 +176,7 @@ export default function Room() {
     const lists = settings.personalLists;
     const tracksOn = allowsTracks(settings);
     const seats = roomState.djSeats || [];
+    const severalDjs = settings.djCount > 1;
     // Who may steal: anyone without a seat (or who isn't the DJ), during a song
     const holdsSeat = !!userId && (lists ? seats.includes(userId) : roomState.djId === userId);
 
@@ -211,7 +214,8 @@ export default function Room() {
             const fromLink = typeof codeParam === 'string' ? codeParam : null;
             if (fromLink) await AsyncStorage.setItem(roomCodeKey(roomId), fromLink).catch(() => {});
             const code = fromLink || await AsyncStorage.getItem(roomCodeKey(roomId)).catch(() => null);
-            socket.emit('join_room', { roomId, code: code || undefined });
+            // Left while the code was being read: joining now would leave a ghost listener
+            if (mounted) socket.emit('join_room', { roomId, code: code || undefined });
         };
 
         const onConnect = () => {
@@ -248,7 +252,6 @@ export default function Room() {
             msgCounter.current += 1;
             const message = { ...msg, id: msg.id || `local-${msgCounter.current}` };
             setMessages(prev => (prev.some(m => m.id === message.id) ? prev : [...prev.slice(-(MAX_MESSAGES - 1)), message]));
-            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
         };
 
         // Recent history on (re)join: stored messages, then anything newer already shown
@@ -260,7 +263,6 @@ export default function Room() {
                 const newer = prev.filter(m => !ids.has(m.id) && m.timestamp > last);
                 return [...history, ...newer].slice(-MAX_MESSAGES);
             });
-            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 100);
         };
 
         const onMessageReactions = ({ messageId, reactions }: { messageId: string; reactions: Reactions }) => {
@@ -309,7 +311,7 @@ export default function Room() {
             if (socket.connected) {
                 joinRoom();
             } else {
-                await initializeSocket((usernameParam as string) || undefined);
+                await initializeSocket();
             }
         })();
 
@@ -498,15 +500,20 @@ export default function Room() {
 
     const handleSendMessage = (text: string) => {
         if (!text.trim()) return;
+        chatEnd.stick();
         socket.emit('message', { roomId, text });
     };
 
     const handleSendGif = (gif: GifResult, query: string) => {
         const { slug, title, url, width, height, preview } = gif;
+        chatEnd.stick();
         socket.emit('message', { roomId, gif: { slug, title, url, width, height, preview }, gifQuery: query });
     };
 
-    const handleSendImage = (image: ChatImage) => socket.emit('message', { roomId, image });
+    const handleSendImage = (image: ChatImage) => {
+        chatEnd.stick();
+        socket.emit('message', { roomId, image });
+    };
 
     const handleSaveSettings = (name: string, next: RoomSettings) => {
         socket.emit('update_room_settings', { roomId, name, settings: next });
@@ -546,6 +553,10 @@ export default function Room() {
     const { width } = useWindowDimensions();
     const isDesktop = width > 600;
     const largeVideo = isDesktop && theater;
+    // The chat list is a new one after these change: open it on the latest message
+    useEffect(() => {
+        if (!chatHidden) chatEnd.stick();
+    }, [chatHidden, isDesktop, chatEnd]);
     const Container = isWeb ? View : SafeAreaView;
     const Wrapper = isWeb ? View : KeyboardAvoidingView;
     const wrapperProps = isWeb ? { style: { flex: 1 } } : { behavior: 'padding' as const, style: { flex: 1 } };
@@ -635,7 +646,9 @@ export default function Room() {
                     {!tracksOn
                         ? 'Queue is empty: open Cinema to pick a film.'
                         : lists
-                            ? 'Nothing up next: the DJs add songs to their own lists below.'
+                            ? holdsSeat
+                                ? 'Nothing up next: add songs to your list below.'
+                                : 'Nothing up next: waiting for a DJ to add songs.'
                             : 'Queue is empty — search or paste a link below to add a track.'}
                 </Text>
             ) : (
@@ -696,8 +709,8 @@ export default function Room() {
                     <Ionicons name="headset" size={18} color={isDJ ? "#E11D48" : "#9CA3AF"} />
                     <Text className="text-gray-300 ml-2 font-medium" numberOfLines={1}>
                         {isDJ
-                            ? <Text className="text-primary font-bold">You are the DJ</Text>
-                            : <Text>DJ: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
+                            ? <Text className="text-primary font-bold">{severalDjs ? 'Your turn as DJ' : 'You are the DJ'}</Text>
+                            : <Text>{severalDjs ? 'DJ now' : 'DJ'}: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
                     </Text>
                 </View>
                 {roomState.cinemaAvailable && (
@@ -709,7 +722,7 @@ export default function Room() {
                         <Text className="text-xs text-gray-200 ml-1 font-bold">Cinema</Text>
                     </TouchableOpacity>
                 )}
-                {!isDJ && connected && !lists && (allowsRequest(settings) || !roomState.djId) && (
+                {!isDJ && !holdsSeat && connected && !severalDjs && (allowsRequest(settings) || !roomState.djId) && (
                     <TouchableOpacity
                         onPress={handleRequestDj}
                         className="bg-gray-800 px-3 py-1 rounded-full border border-gray-600"
@@ -720,7 +733,7 @@ export default function Room() {
                 {connected && renderSeatControls()}
             </View>
 
-            {lists && (
+            {severalDjs && (
                 <DjSeatsBar
                     roomId={roomId}
                     userId={userId}
@@ -789,8 +802,8 @@ export default function Room() {
                         <Text className="text-gray-500 mt-2 font-medium">{tracksOn ? 'No music playing' : 'No film showing'}</Text>
                         {!tracksOn ? (
                             <Text className="text-gray-600 text-xs mt-1">{isDJ ? 'Open Cinema to pick a film' : 'Waiting for the DJ…'}</Text>
-                        ) : lists ? (
-                            <Text className="text-gray-600 text-xs mt-1">Add songs to your list: the DJs play theirs in turn</Text>
+                        ) : lists && holdsSeat ? (
+                            <Text className="text-gray-600 text-xs mt-1">Add songs to your list to start</Text>
                         ) : isDJ ? (
                             <Text className="text-primary mt-1 text-sm">Paste a YouTube link below to start!</Text>
                         ) : (
@@ -825,6 +838,7 @@ export default function Room() {
                 <MyListPanel
                     roomId={roomId}
                     items={myList}
+                    isSeated={holdsSeat}
                     canSave={!isGuest}
                     onDragActive={setQueueDragging}
                     scroller={isDesktop ? playerEdgeScroll.scroller : chatEdgeScroll.scroller}
@@ -1095,6 +1109,7 @@ export default function Room() {
                                         ref={flatListRef}
                                         data={messages}
                                         keyExtractor={item => item.id}
+                                        {...chatEnd.listeners}
                                         className="flex-1 p-2"
                                         renderItem={renderChatMessage}
                                     />
@@ -1109,10 +1124,15 @@ export default function Room() {
                                     ref={flatListRef}
                                     data={chatHidden ? [] : messages}
                                     keyExtractor={item => item.id}
-                                    {...chatEdgeScroll.listeners}
+                                    {...chatEnd.listeners}
                                     className="flex-1 p-2"
                                     scrollEnabled={!queueDragging}
-                                    ListHeaderComponent={<View className="mb-4">{renderPlayerSection()}</View>}
+                                    ListHeaderComponent={
+                                        // Using the player section: it may grow (search results), and must not scroll away
+                                        <View className="mb-4" onStartShouldSetResponderCapture={() => { chatEnd.release(); return false; }}>
+                                            {renderPlayerSection()}
+                                        </View>
+                                    }
                                     renderItem={renderChatMessage}
                                 />
                                 {!chatHidden && renderChatInput()}

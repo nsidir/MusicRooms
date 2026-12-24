@@ -6,6 +6,7 @@
  */
 import { API_URL } from '../../services/api';
 import { getAudioContext } from './context';
+import { loudnessGain, measureLoudness } from './loudness';
 import { AsyncLRU } from './lru';
 
 export class AudioUnavailableError extends Error {
@@ -17,7 +18,10 @@ export class AudioUnavailableError extends Error {
 
 const MB = 1024 * 1024;
 
-const cache = new AsyncLRU<string, AudioBuffer>({
+/** Decoded audio plus the level it plays at (see loudness.ts). */
+type TrackBuffer = AudioBuffer & { level: number };
+
+const cache = new AsyncLRU<string, TrackBuffer>({
     maxEntries: 5,
     maxSize: 600 * MB,
     sizeOf: b => b.length * b.numberOfChannels * 4,
@@ -29,7 +33,7 @@ let disabledUntil = 0;
 
 export const audioUrl = (videoId: string) => `${API_URL}/api/audio/${encodeURIComponent(videoId)}`;
 
-const fetchAndDecode = async (videoId: string): Promise<AudioBuffer> => {
+const fetchAndDecode = async (videoId: string): Promise<TrackBuffer> => {
     const ctx = getAudioContext();
     if (!ctx) throw new AudioUnavailableError('Audio engine not supported', null, 10 * 60_000);
     if (Date.now() < disabledUntil) throw new AudioUnavailableError('Audio service disabled', 503, 0);
@@ -46,18 +50,19 @@ const fetchAndDecode = async (videoId: string): Promise<AudioBuffer> => {
     }
     const data = await res.arrayBuffer();
     try {
-        return await ctx.decodeAudioData(data);
+        const buffer = await ctx.decodeAudioData(data);
+        return Object.assign(buffer, { level: loudnessGain(await measureLoudness(buffer)) });
     } catch (e) {
         throw new AudioUnavailableError(`Audio decode failed: ${String(e)}`, null, 10 * 60_000);
     }
 };
 
 /** Load (or join the in-flight load of) a track's decoded audio. Rejects when unavailable. */
-export const loadTrackBuffer = (videoId: string): Promise<AudioBuffer> =>
+export const loadTrackBuffer = (videoId: string): Promise<TrackBuffer> =>
     cache.load(videoId, () => fetchAndDecode(videoId));
 
 /** The decoded buffer if it's already loaded (keeps it fresh in the LRU). */
-export const peekTrackBuffer = (videoId: string): AudioBuffer | null => cache.get(videoId) ?? null;
+export const peekTrackBuffer = (videoId: string): TrackBuffer | null => cache.get(videoId) ?? null;
 
 /** Loading finished for some track (success or failure). */
 export const onTrackBufferSettled = (listener: (videoId: string) => void) => cache.subscribe(listener);
