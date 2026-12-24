@@ -40,6 +40,8 @@ const KINDS: Record<string, Kind> = {
     notes: { path: 'rise', every: 85, slow: 1.3, draw: (f, i) => <Text style={{ color: PARTY[i % PARTY.length], fontSize: 13 + f.size, opacity: 0.85 }}>{i % 2 ? '♪' : '♫'}</Text> },
     dandelions: { path: 'rise', every: 80, slow: 2, draw: f => <Text style={{ color: '#FFFFF4', fontSize: 11 + f.size, opacity: 0.8 }}>❋</Text> },
     glitter: { path: 'fall', every: 34, slow: 1.3, draw: (f, i) => <View style={{ width: 3 + f.size * 0.3, height: 5 + f.size * 0.4, backgroundColor: ['#FFE9A0', '#FFFFFF', '#FFB8DC'][i % 3], opacity: 0.85 }} /> },
+    embers: { path: 'rise', every: 48, slow: 1.3, draw: (f, i) => dot(2 + f.size * 0.35, ['#FFB04A', '#FF7A2C', '#FFD98A'][i % 3], 'rgba(255, 110, 30, 0.6)') },
+    mist: { path: 'cross', every: 220, slow: 6, draw: () => <View style={{ width: 1, height: 1, boxShadow: '0 0 90px 70px rgba(214, 224, 230, 0.09)' }} /> },
     soap: { path: 'rise', every: 80, slow: 1.4, draw: (f, i) => bubble(10 + f.size * 2.4, ['rgba(255, 190, 240, 0.8)', 'rgba(170, 235, 255, 0.8)'][i % 2], 'rgba(255, 255, 255, 0.07)') },
 };
 
@@ -93,6 +95,35 @@ function Meteors({ width, height }: { width: number; height: number }) {
     ));
 }
 
+const LOOK: CSSAnimationKeyframes = {
+    '0%': { opacity: 0, transform: [{ scaleY: 0 }] }, '6%': { opacity: 1, transform: [{ scaleY: 1 }] }, '16%': { opacity: 1, transform: [{ scaleY: 1 }] }, '17%': { opacity: 1, transform: [{ scaleY: 0.05 }] },
+    '18%': { opacity: 1, transform: [{ scaleY: 1 }] }, '30%': { opacity: 1, transform: [{ scaleY: 1 }] }, '33%': { opacity: 0, transform: [{ scaleY: 0 }] }, '100%': { opacity: 0, transform: [{ scaleY: 0 }] },
+};
+
+/** Owls that look for a while from the sides of the page, blink, and are gone. */
+function Eyes({ width, height }: { width: number; height: number }) {
+    const still = useReducedMotion();
+    return snowflakes(9).map((f, i) => {
+        const size = 11 + (i % 3) * 4;
+        const side = f.x * Math.max(20, width * 0.07);
+        return (
+            <Animated.View
+                key={i}
+                style={[
+                    { position: 'absolute', top: height * (0.08 + f.start * 0.84), [i % 2 ? 'right' : 'left']: side, flexDirection: 'row', gap: size * 0.35 },
+                    still ? { opacity: i % 2 } : loop(LOOK, 13 + i * 1.7, { alternate: false, delay: -f.start * 15 }),
+                ]}
+            >
+                {[0, 1].map(eye => (
+                    <View key={eye} style={{ width: size, height: size, borderRadius: size, backgroundColor: '#FFC21F', alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 12px 3px rgba(255, 170, 30, 0.45)' }}>
+                        <View style={{ width: size * 0.5, height: size * 0.5, borderRadius: size, backgroundColor: '#120608' }} />
+                    </View>
+                ))}
+            </Animated.View>
+        );
+    });
+}
+
 function ScanLine({ height }: { height: number }) {
     const still = useReducedMotion();
     const path = useMemo((): CSSAnimationKeyframes => ({ from: { transform: [{ translateY: -40 }] }, to: { transform: [{ translateY: height + 40 }] } }), [height]);
@@ -119,6 +150,7 @@ export const WorldAir = memo(function WorldAir({ world, id }: { world: WorldId; 
     return (
         <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={LAYER}>
             {id === 'meteors' ? <Meteors width={width} height={height} />
+                : id === 'eyes' ? <Eyes width={width} height={height} />
                 : id === 'scan' ? <ScanLine height={height} />
                     : <Particles kind={KINDS[id]} width={width} height={height} />}
         </View>

@@ -60,6 +60,7 @@ export const STYLES: { id: RoomStyle; name: string; hint: string }[] = [
     { id: 'arcade', name: 'Neon arcade', hint: 'Neon, pixels and machines' },
     { id: 'garden', name: 'Garden', hint: 'Flower beds the whole room looks after' },
     { id: 'stage', name: 'Live stage', hint: 'An animal band and a crowd' },
+    { id: 'lodge', name: 'Black Lodge', hint: 'The red room, and those who live in it' },
 ];
 
 export const CONTENT_OPTIONS: { id: ContentType; label: string; hint: string }[] = [

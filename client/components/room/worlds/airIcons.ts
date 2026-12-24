@@ -17,5 +17,8 @@ export const AIR_ICONS: Record<string, { name: ComponentProps<typeof Ionicons>['
     dandelions: { name: 'snow-outline', color: '#FFFBEA' },
     glitter: { name: 'sparkles', color: '#FFE14D' },
     spots: { name: 'flashlight', color: '#FF4FA3' },
+    eyes: { name: 'eye', color: '#FFC94A' },
+    embers: { name: 'flame', color: '#FF8A2C' },
+    mist: { name: 'cloud', color: '#D5DEE2' },
     soap: { name: 'ellipse-outline', color: '#FFC4F0' },
 };

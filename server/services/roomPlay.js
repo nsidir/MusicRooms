@@ -1,8 +1,8 @@
 /*
  * What people do in a room's world style (`room_play` events): feeding fish,
- * joining stars, throwing confetti, looking after the garden. It never
- * touches playback or the queue. Most acts are only passed on; the garden is
- * kept in the room.
+ * joining stars, throwing confetti, looking after the garden, lighting candles
+ * in the Lodge. It never touches playback or the queue. Most acts are only
+ * passed on; the garden is kept in the room.
  */
 const PLOTS = 6;
 const SEEDS = ['sunflower', 'tulip', 'strawberry', 'pumpkin', 'bluebell'];
@@ -12,6 +12,8 @@ const BLOOM = 3;
 const WET_MS = 6000;
 const STARS = 24;
 const LIGHTS = 5;
+const CANDLES = 12;
+const MAX_SPARK = 99;
 
 const int = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
 
@@ -28,7 +30,9 @@ const ACTS = {
     flames: { style: 'stage', valid: () => true, fields: [] },
     phones: { style: 'stage', valid: () => true, fields: [] },
     wave: { style: 'stage', valid: () => true, fields: [] },
-    light: { style: 'stage', valid: ({ color }) => int(color, LIGHTS - 1), fields: ['color'] }
+    light: { style: 'stage', valid: ({ color }) => int(color, LIGHTS - 1), fields: ['color'] },
+    candle: { style: 'lodge', valid: ({ candle, spark }) => int(candle, CANDLES - 1) && int(spark, MAX_SPARK), fields: ['candle', 'spark'] },
+    owl: { style: 'lodge', valid: () => true, fields: [] }
 };
 
 /** Acts that change the room; the others are only passed on. */

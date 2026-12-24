@@ -2,7 +2,7 @@
  * What people do together in a world: the acts of the `room_play` event and
  * what the room keeps of them (mirrors server/services/roomPlay.js).
  */
-export type Act = 'feed' | 'link' | 'launch' | 'coins' | 'plant' | 'water' | 'harvest' | 'confetti' | 'flames' | 'phones' | 'wave' | 'light';
+export type Act = 'feed' | 'link' | 'launch' | 'coins' | 'plant' | 'water' | 'harvest' | 'confetti' | 'flames' | 'phones' | 'wave' | 'light' | 'candle' | 'owl';
 
 /** An act as everyone in the room receives it. */
 export interface PlayEvent {
@@ -18,6 +18,9 @@ export interface PlayEvent {
     seed?: Seed;
     /** light: index in LIGHTS. */
     color?: number;
+    /** candle: which one, and what it was lit with (see circle.ts). */
+    candle?: number;
+    spark?: number;
 }
 
 export const SEEDS = ['sunflower', 'tulip', 'strawberry', 'pumpkin', 'bluebell'] as const;

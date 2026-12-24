@@ -32,6 +32,7 @@ surfaces of the room screen. It never changes what the room can do.
 | Neon arcade | Pixels and neon over a screen; tapping a machine pays out coins. | Built |
 | Garden | Six beds everyone plants, waters and picks by tapping them. | Built |
 | Live stage | An animal band between speakers; tapping it, the crowd or the backdrop does something, and enough of it ends in fireworks. | Built |
+| Black Lodge | A red room with a zigzag floor; twelve lit candles call a spirit. | Built |
 | Record sleeve | The current song fills the screen; the rest is one tap away. | Idea |
 | Line-up | Who is on, what plays next and at what time. | Idea |
 | Group chat | Songs are part of the conversation; the player is pinned on top. | Built |

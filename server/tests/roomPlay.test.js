@@ -8,6 +8,7 @@ test('acts are known, valid, and carry only their own fields', () => {
     for (const bad of [
         null, {}, { act: 'toString' }, { act: 'constructor' }, { act: ['feed'], x: 0 }, { act: 'feed' }, { act: 'feed', x: 2 }, { act: 'feed', x: NaN },
         { act: 'link', a: 1, b: 1 }, { act: 'link', a: -1, b: 2 }, { act: 'light', color: 9 }, { act: 'light', color: '1' },
+        { act: 'candle', candle: 12, spark: 0 }, { act: 'candle', candle: 0 },
         { act: 'plant', plot: PLOTS, seed: 'tulip' }, { act: 'plant', plot: 0, seed: 'weed' }, { act: 'score', score: 5 }
     ]) assert.equal(parseAct(bad), null, JSON.stringify(bad));
 });

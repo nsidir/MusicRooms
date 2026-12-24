@@ -14,6 +14,7 @@ const HABITS: Record<WorldId, { speed: number; rest: number; top: number; bottom
     arcade: { speed: 60, rest: 1.2, top: 0.04, bottom: 0.62, bob: 0.5 },
     garden: { speed: 70, rest: 3, top: 0.02, bottom: 0.45, bob: 0.8 },
     stage: { speed: 28, rest: 2, top: 0.02, bottom: 0.4, bob: 1.4 },
+    lodge: { speed: 22, rest: 5, top: 0.02, bottom: 0.55, bob: 2.8 },
 };
 
 /** Drawn looking left; the others look right. */

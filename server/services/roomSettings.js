@@ -18,7 +18,7 @@ const { sanitizeDecor } = require('./roomDecor');
  * }
  */
 
-const STYLES = ['classic', 'den', 'chat', 'christmas', 'reef', 'orbit', 'arcade', 'garden', 'stage'];
+const STYLES = ['classic', 'den', 'chat', 'christmas', 'reef', 'orbit', 'arcade', 'garden', 'stage', 'lodge'];
 const PALETTES = ['default', 'ocean', 'forest', 'sunset', 'violet', 'gold', 'mono', 'neon'];
 const CONTENT_TYPES = ['all', 'music', 'youtube', 'movies'];
 const GENRES = [
