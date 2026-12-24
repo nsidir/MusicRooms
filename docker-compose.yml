@@ -13,7 +13,8 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: musicrooms-db
     ports:
-      - "5432:5432"
+      # This machine only: the password above is a development one
+      - "127.0.0.1:5432:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
     restart: unless-stopped
@@ -37,7 +38,8 @@ services:
     user: root
 
     ports:
-      - "3000:3000"
+      # This machine only: visitors come through nginx (web), which passes on /api and /socket.io
+      - "127.0.0.1:3000:3000"
 
     environment:
       NODE_ENV: development
@@ -88,7 +90,8 @@ services:
     build:
       context: ./client
     ports:
-      - "4021:80"
+      # Open to the network by default; WEB_BIND=127.0.0.1 in ./.env leaves the tunnel as the only way in
+      - "${WEB_BIND:-0.0.0.0}:4021:80"
     depends_on:
       - server
     restart: unless-stopped
