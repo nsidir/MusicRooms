@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, TextInput, Platform, FlatList, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, Platform, FlatList, LayoutChangeEvent, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -21,6 +21,7 @@ import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow'
 import { DraggableList } from '../../components/mix/DraggableList';
 import { useEdgeScroll } from '../../components/mix/edgeScroll';
 import { useKeyboardPadding } from '../../hooks/use-keyboard-padding';
+import { phoneRoom } from '../../systems/layout/phoneRoom';
 import { PHONE_MAX_SHORT_SIDE, useRotateToFullscreen } from '../../hooks/use-rotate-to-fullscreen';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
@@ -182,11 +183,10 @@ export default function Room() {
     const [chatHidden, setChatHidden] = useState(false);
     const [theater, setTheater] = useState(false);
     const flatListRef = useRef<FlatList>(null);
-    // The desktop player column; on mobile the queue scrolls with the chat list
+    // The player and the queue (group chat on phones: the queue and mix under the player)
     const playerScrollRef = useRef<ScrollView>(null);
     const playerEdgeScroll = useEdgeScroll(playerScrollRef);
-    const chatEdgeScroll = useEdgeScroll(flatListRef);
-    const chatEnd = useStickToEnd(flatListRef, chatEdgeScroll.listeners);
+    const chatEnd = useStickToEnd(flatListRef);
     // While the DJ drags a queue row, the page must not scroll under the finger
     const [queueDragging, setQueueDragging] = useState(false);
     // Phones: the queue folds to its header, and stays as it was left
@@ -594,11 +594,7 @@ export default function Room() {
         setDecorDraft(draft => (draft ? null : decorIds));
         if (decorDraft) return;
         // What it changes is at the top: show it
-        if (isDesktop) playerScrollRef.current?.scrollTo({ y: 0, animated: true });
-        else if (!pinnedPlayer) {
-            chatEnd.release();
-            flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
-        }
+        if (!pinnedPlayer) playerScrollRef.current?.scrollTo({ y: 0, animated: true });
     };
 
     const handleDecorate = (next: string[]) => {
@@ -651,7 +647,6 @@ export default function Room() {
     // Group chat gives the conversation the wide column, unless the video is made large
     const chatLarge = chatFirst && !chatHidden && !theater;
     const inputInChat = chatFirst && !chatHidden;
-    const playerScroller = isDesktop || pinnedPlayer ? playerEdgeScroll.scroller : chatEdgeScroll.scroller;
     const largeVideo = isDesktop && theater;
     // The chat list is a new one after these change: open it on the latest message
     useEffect(() => {
@@ -664,8 +659,25 @@ export default function Room() {
     const videoShown = !!cinemaVideo || (!!roomState.currentVideo && !coverOnly);
     const fullscreen = useRotateToFullscreen(videoShown);
     useEffect(() => {
-        if (fullscreen) flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+        if (fullscreen) playerScrollRef.current?.scrollTo({ y: 0, animated: false });
     }, [fullscreen]);
+    const hangingSpace = christmas ? 32 : decor.hanging ? Math.max(56, decor.hanging.height) - 12 : 0;
+    // Phones: the heights of what shares the screen, as they are laid out
+    const [heights, setHeights] = useState<Record<string, number>>({});
+    const measured = (block: string) => (e: LayoutChangeEvent) => {
+        const { height } = e.nativeEvent.layout;
+        if (!fullscreen) setHeights(prev => (prev[block] === height ? prev : { ...prev, [block]: height }));
+    };
+    const phone = phoneRoom(heights.space ?? windowHeight - 170, {
+        scene: heights.scene ?? 0,
+        player: heights.player ?? width * 9 / 16,
+        under: [heights.status ?? 0, heights.input ?? 0],
+    });
+    // A screen too small for the scene and the player opens on the player; the scene is a swipe away
+    const firstLook = phone.sceneFits ? 0 : heights.scene ?? 0;
+    useEffect(() => {
+        if (!isDesktop && !pinnedPlayer && !fullscreen) playerScrollRef.current?.scrollTo({ y: firstLook, animated: false });
+    }, [firstLook, isDesktop, pinnedPlayer, fullscreen]);
 
     const renderDjRequestBanner = () => djRequest && (
         <View className="bg-surface border border-primary/60 rounded-xl p-3 mb-3 flex-row items-center justify-between">
@@ -791,7 +803,7 @@ export default function Room() {
                     enabled={isDJ && !lists && roomState.queue.every(item => !!item.uid)}
                     onMove={(item, _from, to) => handleMoveInQueue(item.uid!, to)}
                     onDragActive={setQueueDragging}
-                    scroller={playerScroller}
+                    scroller={playerEdgeScroll.scroller}
                     renderItem={(item, index, handle) => (
                         <View>
                             {renderTransitionRow(item, index)}
@@ -925,7 +937,7 @@ export default function Room() {
 
     const renderStatus = () => (
             <View style={fullscreen ? HIDDEN : christmas && isDesktop ? LABEL_STYLE : world && isDesktop ? { ...LABEL_STYLE, backgroundColor: `${WORLDS[world].colors.dark}C7`, marginBottom: 8 } : undefined}>
-            {renderDjRequestBanner()}
+            {(isDesktop || pinnedPlayer) && renderDjRequestBanner()}
 
             {/* Status row */}
             <View className="flex-row justify-between items-center mb-2 px-1">
@@ -1012,7 +1024,8 @@ export default function Room() {
             </View>
     );
 
-    const renderStage = () => (
+    /** What stands on the player's frame. */
+    const renderScene = () => (
             <>
             {den && !fullscreen && <DenShelf view={decor.view} items={decor.shelf} playing={somethingPlays} />}
             {world && !fullscreen && (
@@ -1026,6 +1039,10 @@ export default function Room() {
                     garden={roomState.garden}
                 />
             )}
+            </>
+    );
+
+    const renderPlayer = () => (
             <View className={fullscreen ? '' : 'mb-3'} style={fullscreen ? undefined : den ? RADIO_STYLE : christmas ? HEARTH_STYLE : world ? frameStyle(world, isDesktop) : undefined}>
                 {den && !fullscreen && <DenRadio />}
                 {christmas && !fullscreen && <Garland />}
@@ -1079,13 +1096,12 @@ export default function Room() {
                     </View>
                 )}
             </View>
-            </>
     );
 
     const renderTools = () => (
             <View style={fullscreen ? HIDDEN : undefined}>
             {/* Phones: adding a song comes first, right under the player */}
-            {!isDesktop && !inputInChat && renderTrackInput()}
+            {!isDesktop && !inputInChat && <View onLayout={measured('input')}>{renderTrackInput()}</View>}
 
             {!cinemaVideo && mixOn && <MixPanel
                 settings={mixSettings}
@@ -1106,7 +1122,7 @@ export default function Room() {
                     isSeated={holdsSeat}
                     canSave={!isGuest}
                     onDragActive={setQueueDragging}
-                    scroller={playerScroller}
+                    scroller={playerEdgeScroll.scroller}
                     onError={(message) => showAlert('Lists', message)}
                 />
             )}
@@ -1116,9 +1132,10 @@ export default function Room() {
     );
 
     const renderPlayerSection = () => (
-        <View className={isDesktop || fullscreen ? "w-full" : "w-full mb-4"}>
+        <View className="w-full">
             {renderStatus()}
-            {renderStage()}
+            {renderScene()}
+            {renderPlayer()}
             {renderTools()}
         </View>
     );
@@ -1127,7 +1144,8 @@ export default function Room() {
     const renderPinnedPlayer = () => (
         <View className={fullscreen ? '' : 'px-1'}>
             {renderStatus()}
-            {renderStage()}
+            {renderScene()}
+            {renderPlayer()}
             <View style={fullscreen ? HIDDEN : undefined} className="bg-surface rounded-xl border border-gray-800 mb-3">
                 <View className="flex-row items-center px-3">
                     <TouchableOpacity
@@ -1172,17 +1190,13 @@ export default function Room() {
         />
     );
 
-    // Phones, den: each note brings its strip of the page
-    const renderPaperMessage = ({ item }: { item: ChatMessage }) => (
-        <View className="px-3" style={PAPER_STYLE}>{renderChatMessage({ item })}</View>
-    );
-
     const composer = (
         <ChatComposer
             onSendText={handleSendMessage}
             onSendGif={handleSendGif}
             onSendImage={handleSendImage}
             onError={(message) => showAlert('Image', message)}
+            pickerHeight={isDesktop ? undefined : phone.picker}
         />
     );
 
@@ -1292,7 +1306,7 @@ export default function Room() {
                 {decorStyle && decor.hanging && !fullscreen && <Hanging style={decorStyle} item={decor.hanging} />}
 
                 {/* Header */}
-                {!fullscreen && <View className="flex-row justify-between items-center mb-4" style={christmas ? { marginTop: 32 } : decor.hanging ? { marginTop: Math.max(56, decor.hanging.height) - 12 } : undefined}>
+                {!fullscreen && <View className="flex-row justify-between items-center mb-4" style={{ marginTop: hangingSpace }}>
                     <View className={(den || christmas || world) && isDesktop ? 'mr-2 flex-shrink bg-dark/80 rounded-2xl px-4 py-2' : 'flex-1 mr-2'} style={christmas && !isDesktop ? LABEL_STYLE : undefined}>
                         <Text className={`text-white text-xl ${fonts.title ? '' : 'font-bold'}`} style={fonts.title ? { fontFamily: fonts.title, ...(fonts.titleSize ? { fontSize: fonts.titleSize } : null) } : undefined} numberOfLines={1}>
                             {settings.visibility === 'private' && <Ionicons name="lock-closed" size={16} color="#9CA3AF" />}
@@ -1300,7 +1314,7 @@ export default function Room() {
                         </Text>
                         <View className="flex-row items-center">
                             <View className={`w-2 h-2 rounded-full mr-2 ${connected ? 'bg-green-500' : 'bg-red-500'}`} />
-                            <Text className="text-gray-400 text-xs">
+                            <Text className="text-gray-400 text-xs shrink" numberOfLines={1}>
                                 {connected ? `${roomState.users.length} listening` : 'Reconnecting…'}
                             </Text>
                             {settings.genre !== 'any' && settings.content !== 'movies' && (
@@ -1350,9 +1364,10 @@ export default function Room() {
                         {isOwner && (
                             <TouchableOpacity
                                 className="bg-rose-600 px-4 py-2 rounded-full border border-rose-400"
+                                accessibilityLabel="Close Room"
                                 onPress={handleDeleteRoom}
                             >
-                                <Text className="text-white font-bold text-xs">Close Room</Text>
+                                <Text className="text-white font-bold text-xs">{isDesktop ? 'Close Room' : 'Close'}</Text>
                             </TouchableOpacity>
                         )}
                         <TouchableOpacity
@@ -1396,35 +1411,57 @@ export default function Room() {
                             </View>}
                         </View>
                     ) : (
-                        <View className="flex-1">
+                        <View className="flex-1" onLayout={measured('space')}>
                             {pinnedPlayer && renderPinnedPlayer()}
                             <View className={fullscreen ? "flex-1 bg-black overflow-hidden" : den ? "flex-1 rounded-2xl overflow-hidden" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"} style={pinnedPlayer && fullscreen ? HIDDEN : christmas && !fullscreen ? CHAT_STYLE : world && !fullscreen ? worldChat(world) : undefined}>
-                                <FlatList
-                                    ref={flatListRef}
-                                    data={fullscreen || chatHidden ? [] : messages}
-                                    keyExtractor={item => item.id}
-                                    {...chatEnd.listeners}
-                                    className={fullscreen || den ? "flex-1" : "flex-1 p-2"}
-                                    scrollEnabled={!queueDragging && !fullscreen}
-                                    // Den: the notebook reaches down to the message box, however few notes it has
-                                    contentContainerStyle={den ? { flexGrow: 1 } : undefined}
-                                    ListFooterComponent={den && !chatHidden && !fullscreen ? <View style={[PAPER_STYLE, { flex: 1 }]} /> : null}
-                                    ListFooterComponentStyle={{ flex: 1 }}
-                                    ListHeaderComponent={pinnedPlayer ? null :
-                                        // Using the player section: it may grow (search results), and must not scroll away
-                                        <View className={fullscreen || den ? "" : "mb-4"} onStartShouldSetResponderCapture={() => { chatEnd.release(); return false; }}>
-                                            {renderPlayerSection()}
-                                            {!fullscreen && !chatHidden && (
-                                                <View className={den ? 'px-3 pt-3 pb-2 rounded-t-2xl' : ''} style={den ? PAPER_STYLE : undefined}>
-                                                    <Text className="text-gray-300 font-bold px-1">Chat</Text>
-                                                </View>
-                                            )}
+                                {!pinnedPlayer && (
+                                    // The player stays at the top while the queue scrolls under it
+                                    <ScrollView
+                                        ref={playerScrollRef}
+                                        {...playerEdgeScroll.listeners}
+                                        style={fullscreen || chatHidden ? { flex: 1 } : { flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: Math.min(phone.top, heights.player ?? phone.top) }}
+                                        className={fullscreen || den ? '' : 'px-2'}
+                                        stickyHeaderIndices={[1]}
+                                        scrollEnabled={!queueDragging && !fullscreen}
+                                        keyboardShouldPersistTaps="handled"
+                                    >
+                                        <View style={fullscreen ? HIDDEN : undefined} onLayout={measured('scene')}>
+                                            {renderDjRequestBanner()}
+                                            {renderScene()}
                                         </View>
-                                    }
-                                    renderItem={den ? renderPaperMessage : renderChatMessage}
-                                />
+                                        <View
+                                            onLayout={measured('player')}
+                                            className={fullscreen || world ? '' : den ? 'overflow-hidden' : 'pt-2'}
+                                            // What scrolls under the player must not show around it
+                                            style={fullscreen ? undefined : { backgroundColor: den ? WALL : christmas ? '#380910' : world ? WORLDS[world].colors.surface : palette.surface }}
+                                        >
+                                            {den && !fullscreen && <DenWall palette={palette} hasBackground={!!background} />}
+                                            {renderPlayer()}
+                                        </View>
+                                        <View>
+                                            <View onLayout={measured('status')}>{renderStatus()}</View>
+                                            {renderTools()}
+                                        </View>
+                                    </ScrollView>
+                                )}
                                 {/* Hidden, not unmounted: a half-typed message survives turning the phone */}
-                                {!chatHidden && <View style={fullscreen ? HIDDEN : den ? PAPER_STYLE : undefined}>{renderChatInput()}</View>}
+                                {!chatHidden && (
+                                    <View
+                                        className={pinnedPlayer ? 'flex-1' : 'shrink rounded-t-2xl border-t border-gray-700 overflow-hidden'}
+                                        style={fullscreen ? HIDDEN : den ? PAPER_STYLE : undefined}
+                                    >
+                                        <FlatList
+                                            ref={flatListRef}
+                                            data={messages}
+                                            keyExtractor={item => item.id}
+                                            {...chatEnd.listeners}
+                                            contentContainerStyle={{ padding: 8 }}
+                                            style={pinnedPlayer ? { flex: 1 } : { height: phone.list, flexGrow: 0, flexShrink: 1 }}
+                                            renderItem={renderChatMessage}
+                                        />
+                                        {renderChatInput()}
+                                    </View>
+                                )}
                             </View>
                         </View>
                     )}
