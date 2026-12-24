@@ -7,6 +7,7 @@ import type { Decoration } from '../decoration';
 import { Palette, colorVars } from '../palette';
 import { ARCADE } from './arcade';
 import { GARDEN } from './garden';
+import { LODGE } from './lodge';
 import { ORBIT } from './orbit';
 import { REEF } from './reef';
 import { STAGE } from './stage';
@@ -23,7 +24,7 @@ export interface World {
     decorations: Decoration[];
 }
 
-export const WORLDS = { reef: REEF, orbit: ORBIT, arcade: ARCADE, garden: GARDEN, stage: STAGE };
+export const WORLDS = { reef: REEF, orbit: ORBIT, arcade: ARCADE, garden: GARDEN, stage: STAGE, lodge: LODGE };
 
 export type WorldId = keyof typeof WORLDS;
 

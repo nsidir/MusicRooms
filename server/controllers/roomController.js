@@ -878,8 +878,8 @@ const handleReact = async (io, socket, { roomId, messageId, emoji } = {}) => {
 
 /** Shortest time between two acts of one person, ms. */
 const PLAY_GAP_MS = 100;
-/** The rocket needs this long before it can start again, ms. */
-const LAUNCH_GAP_MS = 3000;
+/** The rocket and the owl take this long before they can go again, ms. */
+const FLIGHT_MS = { launch: 3000, owl: 5000 };
 const flying = new Set();
 
 /** Something to do in the room's world: { roomId, act, …the act's fields } (see roomPlay.js). Everyone in the room gets it. */
@@ -892,10 +892,11 @@ const handleRoomPlay = async (io, socket, { roomId, ...input } = {}) => {
     const username = socket.user?.username || 'Someone';
 
     if ((await getRoom(roomId))?.settings.theme.style !== styleOf(act.act)) return;
-    if (act.act === 'launch') {
-        if (flying.has(roomId)) return;
-        flying.add(roomId);
-        setTimeout(() => flying.delete(roomId), LAUNCH_GAP_MS).unref();
+    if (FLIGHT_MS[act.act]) {
+        const flight = `${act.act} ${roomId}`;
+        if (flying.has(flight)) return;
+        flying.add(flight);
+        setTimeout(() => flying.delete(flight), FLIGHT_MS[act.act]).unref();
     }
     if (KEPT.includes(act.act)) {
         const room = await playInRoom(roomId, act);

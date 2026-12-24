@@ -10,20 +10,22 @@ import { loop } from './motion';
 
 /** Room beside the player for the stage's speakers, on wide pages, px. */
 const SPEAKERS = 74;
+/** And for the Lodge's curtains. */
+const CURTAINS = 44;
 
 /** The cabinet around the player, under the scene. */
 export const frameStyle = (world: WorldId, desktop: boolean) => {
     const { fill, edge, radius } = CABINET[world];
-    const side = !desktop ? 10 : world === 'stage' ? SPEAKERS : world === 'orbit' ? 34 : world === 'reef' ? 24 : 16;
+    const side = !desktop ? 10 : world === 'stage' ? SPEAKERS : world === 'lodge' ? CURTAINS : world === 'orbit' ? 34 : world === 'reef' ? 24 : 16;
     return {
-        padding: 14, paddingHorizontal: side, paddingBottom: world === 'garden' ? 40 : 18, borderWidth: 4, borderTopWidth: 0, borderColor: edge,
+        padding: 14, paddingHorizontal: side, paddingBottom: world === 'garden' ? 40 : world === 'lodge' ? 30 : 18, borderWidth: 4, borderTopWidth: 0, borderColor: edge,
         borderBottomLeftRadius: radius, borderBottomRightRadius: radius, backgroundColor: fill,
         boxShadow: world === 'arcade' ? '0 0 24px 2px rgba(255, 47, 143, 0.55)' : '0 8px 24px rgba(0, 0, 0, 0.35)',
     };
 };
 
 /** The chat: the page shows a little through it. */
-export const worldChat = (world: WorldId) => ({ backgroundColor: `${WORLDS[world].colors.surface}EB`, borderColor: `${WORLDS[world].colors.primary}80`, borderRadius: world === 'arcade' ? 4 : 16 });
+export const worldChat = (world: WorldId) => ({ backgroundColor: `${WORLDS[world].colors.surface}EB`, borderColor: `${WORLDS[world].colors.primary}80`, borderRadius: world === 'arcade' || world === 'lodge' ? 4 : 16 });
 
 const PULSE: CSSAnimationKeyframes = { from: { transform: [{ scale: 0.94 }] }, to: { transform: [{ scale: 1.06 }] } };
 const LEVEL: CSSAnimationKeyframes = { '0%': { transform: [{ scaleY: 0.2 }] }, '30%': { transform: [{ scaleY: 0.95 }] }, '55%': { transform: [{ scaleY: 0.4 }] }, '80%': { transform: [{ scaleY: 0.75 }] }, '100%': { transform: [{ scaleY: 0.25 }] } };
@@ -142,6 +144,22 @@ function Speakers({ desktop, playing }: { desktop: boolean; playing: boolean }) 
     ));
 }
 
+/** Curtains beside the screen, and the zigzag floor under it. */
+function RedRoom({ desktop }: { desktop: boolean }) {
+    return (
+        <>
+            {desktop && (['left', 'right'] as const).map(side => (
+                <View key={side} style={{ position: 'absolute', [side]: 0, top: 0, bottom: 20, width: CURTAINS - 8, overflow: 'hidden' }}>
+                    <Image source={WORLD_ART.lodge.drape} style={{ width: 200, height: '100%' }} resizeMode="stretch" />
+                </View>
+            ))}
+            <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 20, flexDirection: 'row', overflow: 'hidden', borderTopWidth: 2, borderColor: '#120103' }}>
+                {Array.from({ length: 14 }, (_, i) => <Image key={i} source={WORLD_ART.lodge.zigzag} style={{ width: 90, height: 18, flexShrink: 0 }} />)}
+            </View>
+        </>
+    );
+}
+
 export const WorldFrame = memo(function WorldFrame({ world, desktop, playing }: { world: WorldId; desktop: boolean; playing: boolean }) {
     return (
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -149,7 +167,8 @@ export const WorldFrame = memo(function WorldFrame({ world, desktop, playing }: 
                 : world === 'orbit' ? <Console desktop={desktop} playing={playing} />
                     : world === 'arcade' ? <Neon playing={playing} />
                         : world === 'garden' ? <Trellis />
-                            : <Speakers desktop={desktop} playing={playing} />}
+                            : world === 'lodge' ? <RedRoom desktop={desktop} />
+                                : <Speakers desktop={desktop} playing={playing} />}
         </View>
     );
 });

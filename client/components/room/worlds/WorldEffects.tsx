@@ -7,6 +7,7 @@ import { DRIFT_ART } from '../decorArt';
 import { WORLD_ART } from './art';
 import { PARTY } from './looks';
 import { loop, once } from './motion';
+import { LodgeEffects } from './LodgeEffects';
 import { useHype } from './useHype';
 import { usePassing, useRoomPlay } from './usePlay';
 
@@ -126,6 +127,7 @@ export const WorldEffects = memo(function WorldEffects({ world, width, height }:
             {!still && shows.map(s => SHELLS.map((shell, i) => (
                 <Shell key={`${s.key}-${i}`} x={shell.x * width} y={shell.y * height} color={PARTY[i % PARTY.length]} delay={i * 0.33} />
             )))}
+            {world === 'lodge' && <LodgeEffects width={width} height={height} />}
         </View>
     );
 });

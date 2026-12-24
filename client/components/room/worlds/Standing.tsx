@@ -14,6 +14,11 @@ const JIG: CSSAnimationKeyframes = {
     '50%': { transform: [{ translateY: 0 }, { rotate: '3deg' }] }, '75%': { transform: [{ translateY: -4 }, { rotate: '0deg' }] },
     '100%': { transform: [{ translateY: 0 }, { rotate: '-3deg' }] },
 };
+/** A slow, wrong kind of dance: a step, a stop, a step back. */
+const SHUFFLE: CSSAnimationKeyframes = {
+    '0%': { transform: [{ translateX: 0 }, { rotate: '0deg' }] }, '12%': { transform: [{ translateX: 5 }, { rotate: '5deg' }] }, '40%': { transform: [{ translateX: 5 }, { rotate: '4deg' }] },
+    '52%': { transform: [{ translateX: -5 }, { rotate: '-5deg' }] }, '85%': { transform: [{ translateX: -5 }, { rotate: '-4deg' }] }, '100%': { transform: [{ translateX: 0 }, { rotate: '0deg' }] },
+};
 const THUMP: CSSAnimationKeyframes = { from: { transform: [{ scaleX: 1 }, { scaleY: 1 }] }, to: { transform: [{ scaleX: 0.985 }, { scaleY: 1.045 }] } };
 
 /** What moves to the music, by the picker's section. */
@@ -24,6 +29,7 @@ const DANCE: Record<string, { move: CSSAnimationKeyframes; seconds: number; alte
     'Neon & toys': { move: SWAY, seconds: 0.8, alternate: true },
     Friends: { move: JIG, seconds: 1.6, alternate: false },
     'The band': { move: JIG, seconds: 1, alternate: false },
+    Spirits: { move: SHUFFLE, seconds: 2.6, alternate: false },
     Stage: { move: THUMP, seconds: 0.5, alternate: true },
 };
 

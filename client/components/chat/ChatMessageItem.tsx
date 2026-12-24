@@ -37,6 +37,7 @@ const WORLD_BUBBLE: Record<WorldId, string> = {
     arcade: 'rounded-none p-2 border-2 border-primary/50',
     garden: 'rounded-2xl rounded-bl-none px-3 py-2 border border-gray-700',
     stage: 'rounded-xl p-2 border-b-2 border-primary/60',
+    lodge: 'rounded-sm p-2 border border-gray-700 border-t-2 border-t-primary/60',
 };
 
 /**

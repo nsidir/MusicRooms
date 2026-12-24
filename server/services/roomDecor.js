@@ -39,6 +39,13 @@ const DECORATIONS = {
         'singer', 'drummer', 'dj', 'bassist', 'firepot', 'saxophonist', 'bigstar', 'fan', 'blimp', 'drone',
         'balloon', 'beachball', 'dove', 'gem', 'top-truss', 'top-disco', 'top-pennants', 'top-curtain',
         'glitter', 'spots', 'soap'
+    ],
+    lodge: [
+        'view-room', 'view-woods', 'view-falls', 'view-diner', 'view-sea', 'sign', 'percolator', 'saturn',
+        'chair', 'arm', 'evolved', 'turntable', 'giant', 'venus', 'doppel', 'lamp', 'jumper', 'bob',
+        'horse', 'mike', 'woodsman', 'traffic', 'log', 'recorder', 'donuts', 'coffee', 'pie', 'owl', 'ring',
+        'heart', 'orb', 'frogmoth', 'corn', 'top-drapes', 'top-firs', 'top-owls', 'top-wires', 'eyes',
+        'embers', 'mist'
     ]
 };
 

@@ -108,6 +108,10 @@ test('things to do in a world: for people in the room, in its style, and only wh
     await rs.updateSettings('play-room', 'owner', { settings: { theme: { style: 'orbit' } } });
     assert.deepEqual(await act({ act: 'launch' }), ['room_play']);
     assert.deepEqual(await act({ act: 'launch' }), [], 'one rocket at a time');
+    await rs.updateSettings('play-room', 'owner', { settings: { theme: { style: 'lodge' } } });
+    assert.deepEqual(await act({ act: 'candle', candle: 3, spark: 50 }), ['room_play']);
+    assert.deepEqual(await act({ act: 'owl' }), ['room_play']);
+    assert.deepEqual(await act({ act: 'owl' }), [], 'one owl at a time');
     assert.ok((await rs.getRoom('play-room')).garden.plots[1], 'the garden stays for when the style comes back');
 });
 
