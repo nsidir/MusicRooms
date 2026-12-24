@@ -42,6 +42,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **Synchronized playback** — everyone's player follows the DJ within ~1 second, with automatic drift correction.
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip, remove and reorder (drag a row by its ≡ grip to any position, or *Move to top / bottom* from its menu). When a track ends, the next one auto-plays for everyone. Everyone also has their own volume slider under the player, which only changes what they hear (a level on top of the mix, shared with Cinema mode).
+- **Spotify playlists** — paste a public Spotify playlist or album link into the song box: each song (the first 100) is looked up on YouTube Music by artist, title and length, and queued in order. Songs without a match are left out, and you are told how many. It reads Spotify's public embed page, so it needs no account or key; it stops working if Spotify changes that page.
 - **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker, a GIF picker powered by [KLIPY](https://klipy.com) and image uploads. Recent messages (with reactions) are kept for late joiners.
@@ -230,7 +231,7 @@ npm run ios        # iOS simulator/device
 
 ### Try it
 
-Open two browser tabs → create a room in one, join it from the other → search for a song (or paste any YouTube link) → pause, seek, and skip as the DJ and watch the other tab follow.
+Open two browser tabs → create a room in one, join it from the other → search for a song (or paste a YouTube link, or a Spotify playlist) → pause, seek, and skip as the DJ and watch the other tab follow.
 
 ---
 
@@ -299,6 +300,7 @@ MusicRooms/
 | `pause_video` / `resume_video` / `seek_video` | `{ roomId, position }` | DJ | Control the shared playhead |
 | `video_ended` / `play_next` | `{ roomId }` | DJ | Advance to the next queued track |
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
+| `add_playlist_to_queue` | `{ roomId, playlistId }` | room member | Append up to 100 songs; `playlistId` is a YouTube playlist ID, or `spotify:playlist:<id>` / `spotify:album:<id>` (also in `list_add_playlist`) |
 | `remove_from_queue` | `{ roomId, index }` | DJ | Curate the queue |
 | `move_in_queue` | `{ roomId, uid, toIndex }` | DJ | Move a queued item (clamped to the queue) |
 | `clear_queue` | `{ roomId }` | DJ | Remove every queued item (not the song on deck from a DJ's list) |
