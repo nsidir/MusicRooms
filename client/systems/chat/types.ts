@@ -25,6 +25,8 @@ export interface ChatMessage {
     sender?: string;
     senderId?: string;
     system?: boolean;
+    /** On a now-playing notice: the song. */
+    track?: { videoId: string; title: string };
     text: string;
     gif?: ChatGif;
     image?: ChatImage;

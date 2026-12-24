@@ -21,7 +21,7 @@ const { DEFAULT_SETTINGS, sanitizeSettings } = settingsLib;
 test('default settings reproduce the original room', () => {
     assert.deepEqual(sanitizeSettings(undefined), {
         visibility: 'public',
-        theme: { palette: 'default', backgroundUrl: null },
+        theme: { style: 'classic', palette: 'default', backgroundUrl: null, decor: {} },
         content: 'all',
         genre: 'any',
         hideVideo: false,
@@ -34,14 +34,14 @@ test('default settings reproduce the original room', () => {
 test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to personal lists', () => {
     const s = sanitizeSettings({
         visibility: 'private', content: 'music', genre: 'rock', personalLists: true, djCount: 3, seatMode: 'both',
-        theme: { palette: 'ocean', backgroundUrl: '/api/uploads/0123456789abcdef0123456789abcdef.png' }
+        theme: { style: 'den', palette: 'ocean', backgroundUrl: '/api/uploads/0123456789abcdef0123456789abcdef.png' }
     });
     assert.equal(s.visibility, 'private');
     assert.equal(s.djCount, 3);
     assert.equal(s.theme.backgroundUrl, '/api/uploads/0123456789abcdef0123456789abcdef.png');
 
-    const bad = sanitizeSettings({ visibility: 'secret', content: 'podcasts', genre: 'polka', djCount: 99, seatMode: 'fight', theme: { palette: 'x', backgroundUrl: 'javascript:alert(1)' } });
-    assert.deepEqual(bad, { ...DEFAULT_SETTINGS, theme: { palette: 'default', backgroundUrl: null } });
+    const bad = sanitizeSettings({ visibility: 'secret', content: 'podcasts', genre: 'polka', djCount: 99, seatMode: 'fight', theme: { style: 'brutalist', palette: 'x', backgroundUrl: 'javascript:alert(1)' } });
+    assert.deepEqual(bad, { ...DEFAULT_SETTINGS, theme: { style: 'classic', palette: 'default', backgroundUrl: null, decor: {} } });
 
     // More than one DJ only with personal lists; a films room has no lists
     assert.equal(sanitizeSettings({ djCount: 4 }).djCount, 1);
@@ -52,7 +52,67 @@ test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to pers
     const updated = sanitizeSettings({ genre: 'jazz' }, s);
     assert.equal(updated.genre, 'jazz');
     assert.equal(updated.theme.palette, 'ocean');
+    assert.equal(updated.theme.style, 'den');
+    // An older client saves the look without a style
+    assert.equal(sanitizeSettings({ theme: { palette: 'gold' } }, s).theme.style, 'den');
     assert.equal(updated.personalLists, true);
+    assert.equal(sanitizeSettings({ theme: { style: 'christmas' } }).theme.style, 'christmas');
+});
+
+test('decorations: known ones once, by style; none is allowed, and other changes keep them', () => {
+    const s = sanitizeSettings({ theme: { style: 'reef', decor: { reef: ['whale', 'coral', 'whale', 'dragon', 7], moon: ['x'], orbit: 'ufo' } } });
+    assert.deepEqual(s.theme.decor, { reef: ['coral', 'whale'] });
+    assert.deepEqual(sanitizeSettings({ theme: { palette: 'gold' } }, s).theme.decor, { reef: ['coral', 'whale'] });
+    assert.deepEqual(sanitizeSettings({ theme: { decor: 'cat' } }, s).theme.decor, { reef: ['coral', 'whale'] });
+    assert.deepEqual(sanitizeSettings({ theme: { decor: { den: [] } } }, s).theme.decor, { den: [], reef: ['coral', 'whale'] });
+    // Rooms and clients from before the other styles have the den's as a plain list
+    const old = sanitizeSettings({}, { theme: { style: 'den', decor: ['cat', 'mug'] } });
+    assert.deepEqual(old.theme.decor, { den: ['mug', 'cat'] });
+    assert.deepEqual(sanitizeSettings({ theme: { decor: ['kitten'] } }, old).theme.decor, { den: ['kitten'] });
+});
+
+test('decorating reaches the room without a chat notice; other option changes have one', async () => {
+    await rs.createRoom('decor-room', 'owner', 'Decor', 'default', { theme: { style: 'den' } });
+    const update = async (userId, change) => {
+        const io = fakeIo();
+        await ctl.handleUpdateRoomSettings(io, fakeSocket(userId), { roomId: 'decor-room', ...change });
+        return io.emitted.map(e => e.event);
+    };
+    const tapped = await update('owner', { settings: { theme: { decor: { den: ['kitten'] } } } });
+    assert.ok(tapped.includes('room_state'));
+    assert.ok(!tapped.includes('message'));
+    assert.deepEqual((await rs.getRoom('decor-room')).settings.theme.decor.den, ['kitten']);
+    assert.ok((await update('owner', { settings: { genre: 'jazz' } })).includes('message'));
+    await update('guest', { settings: { theme: { decor: { den: [] } } } });
+    assert.deepEqual((await rs.getRoom('decor-room')).settings.theme.decor.den, ['kitten'], 'only the owner');
+});
+
+test('things to do in a world: for people in the room, in its style, and only what changes something', async () => {
+    await rs.createRoom('play-room', 'owner', 'Play', 'default', { theme: { style: 'garden' } });
+    const act = async (fields, socket = joiningSocket('ann', ['play-room'])) => {
+        const io = fakeIo();
+        await ctl.handleRoomPlay(io, socket, { roomId: 'play-room', ...fields });
+        return io.emitted.map(e => e.event);
+    };
+    assert.deepEqual(await act({ act: 'plant', plot: 1, seed: 'tulip' }, joiningSocket('eve')), [], 'not in the room');
+    assert.deepEqual(await act({ act: 'feed', x: 0.5 }), [], 'another style');
+    const planted = await act({ act: 'plant', plot: 1, seed: 'tulip' });
+    assert.ok(planted.includes('room_state') && planted.includes('room_play'));
+    assert.deepEqual(await act({ act: 'plant', plot: 1, seed: 'tulip' }), [], 'taken');
+    assert.equal((await rs.getRoom('play-room')).garden.plots[1].seed, 'tulip');
+
+    await rs.updateSettings('play-room', 'owner', { settings: { theme: { style: 'stage' } } });
+    const ann = joiningSocket('ann', ['play-room']);
+    assert.deepEqual(await act({ act: 'confetti' }, ann), ['room_play']);
+    assert.deepEqual(await act({ act: 'confetti' }, ann), [], 'too fast');
+    await rs.updateSettings('play-room', 'owner', { settings: { theme: { style: 'orbit' } } });
+    assert.deepEqual(await act({ act: 'launch' }), ['room_play']);
+    assert.deepEqual(await act({ act: 'launch' }), [], 'one rocket at a time');
+    await rs.updateSettings('play-room', 'owner', { settings: { theme: { style: 'lodge' } } });
+    assert.deepEqual(await act({ act: 'candle', candle: 3, spark: 50 }), ['room_play']);
+    assert.deepEqual(await act({ act: 'owl' }), ['room_play']);
+    assert.deepEqual(await act({ act: 'owl' }), [], 'one owl at a time');
+    assert.ok((await rs.getRoom('play-room')).garden.plots[1], 'the garden stays for when the style comes back');
 });
 
 test('only a music room can hide the video', () => {
@@ -103,6 +163,44 @@ test('private rooms are unlisted and need the invite code', async () => {
 
     assert.deepEqual(await rs.findRoomByCode(renewed.inviteCode), { roomId: 'secret-room', name: 'Secret', code: renewed.inviteCode });
     assert.equal(await rs.findRoomByCode(room.inviteCode), null);
+});
+
+/** A socket that records the Socket.IO rooms it joins. */
+const joiningSocket = (userId, inside = []) => {
+    const rooms = new Set(inside);
+    return { ...fakeSocket(userId), rooms, join: (id) => rooms.add(id), leave: (id) => rooms.delete(id) };
+};
+
+test('register_room on a taken id does not let a stranger into the room', async () => {
+    await rs.createRoom('taken-room', 'owner', 'Taken', 'default', { visibility: 'private' });
+    const stranger = joiningSocket('stranger');
+    await ctl.handleCreateRoom(fakeIo(), stranger, { roomId: 'taken-room', name: 'Mine now' });
+    assert.equal(stranger.rooms.size, 0);
+    assert.equal((await rs.getRoom('taken-room')).ownerId, 'owner');
+});
+
+test("another user's personal channel can't be joined as a room", async () => {
+    const eve = joiningSocket('eve');
+    await ctl.handleJoinRoom(fakeIo(), eve, { roomId: ctl.personalRoom('victim') });
+    assert.equal(eve.rooms.size, 0);
+});
+
+test('leaving a room you never entered is not announced', async () => {
+    await rs.createRoom('door-room', 'owner', 'Door', 'default', { visibility: 'private' });
+    const io = fakeIo();
+    await ctl.handleLeaveRoom(io, joiningSocket('stranger'), { roomId: 'door-room' });
+    assert.deepEqual(io.emitted, []);
+});
+
+test('leaving while the join is still being handled leaves no ghost listener', async () => {
+    await rs.createRoom('quick-room', 'owner', 'Quick', 'default', {});
+    const io = fakeIo();
+    const socket = joiningSocket('hasty');
+    const joining = ctl.handleJoinRoom(io, socket, { roomId: 'quick-room' });
+    await ctl.handleLeaveRoom(io, socket, { roomId: 'quick-room' });
+    await joining;
+    assert.equal(socket.rooms.size, 0);
+    assert.ok(!(await rs.getRoom('quick-room')).users.includes('hasty'));
 });
 
 test('the broadcast room state carries no personal lists or admission list', async () => {
@@ -197,6 +295,51 @@ test('DJs take turns, each playing their own list; an empty list is skipped', as
     room = await rs.playNext('rot-room');
     assert.equal(room.currentVideo, null);
     assert.ok(room.djSeats.includes(room.djId));
+});
+
+/** A personal-lists room of `a` and `b`, with a song playing. */
+const seatedRoom = ({ djCount, djSeats, djId = 'a', seatMode = 'request' }) => ({
+    settings: { personalLists: true, djCount, seatMode },
+    users: ['a', 'b'], hostId: 'a', djId, djSeats, turnDj: djId, lists: {}, queue: [],
+    currentVideo: { uid: 'song', videoId: 'x' }
+});
+
+test('one DJ: handing the seat over mid-song hands over the controls too', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'] });
+    assert.equal(rotation.handOverSeat(room, 'a', 'b'), true);
+    assert.deepEqual(room.djSeats, ['b']);
+    assert.equal(room.djId, 'b');
+});
+
+test('lowering the DJ count or leaving a seat never leaves a DJ without a seat in control', () => {
+    const lowered = seatedRoom({ djCount: 1, djSeats: ['a', 'b'], djId: 'b' });
+    rotation.syncSeats(lowered);
+    assert.deepEqual(lowered.djSeats, ['a']);
+    assert.equal(lowered.djId, 'a');
+
+    const left = seatedRoom({ djCount: 2, djSeats: ['a', 'b'], djId: 'b' });
+    rotation.leaveSeat(left, 'b');
+    assert.equal(left.djId, 'a');
+});
+
+test('one DJ: a stolen seat changes the controls with the next song, even one the old DJ picks', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'], seatMode: 'steal' });
+    rotation.placeStealBid(room, 'b');
+    rotation.resolveSteal(room, 'song', () => 0);
+    rotation.syncSeats(room); // someone joins meanwhile
+    assert.deepEqual(room.djSeats, ['b']);
+    assert.equal(room.djId, 'a');
+    rotation.onTrackStart(room);
+    assert.equal(room.djId, 'b');
+});
+
+test('a DJ whose seat was stolen loses the controls once a film replaces the song', () => {
+    const room = seatedRoom({ djCount: 1, djSeats: ['a'], seatMode: 'steal' });
+    rotation.placeStealBid(room, 'b');
+    rotation.resolveSteal(room, 'song', () => 0);
+    room.currentVideo = { uid: 'film', kind: 'cinema' };
+    rotation.syncSeats(room);
+    assert.equal(room.djId, 'b');
 });
 
 test('list edits: reorder, remove and the song on deck follows', async () => {

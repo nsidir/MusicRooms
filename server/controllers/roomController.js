@@ -29,6 +29,7 @@ const {
     fetchPlaylist,
     publicRoomState,
     updateSettings,
+    playInRoom,
     regenerateInviteCode,
     listAdd,
     listAddMany,
@@ -43,6 +44,7 @@ const {
     resolveSteal
 } = require('../services/roomService');
 const { allowsTracks, allowsCinema, allowsMix, allowsRequest } = require('../services/roomSettings');
+const { KEPT, parseAct, styleOf } = require('../services/roomPlay');
 const { STEAL_WINDOW_MS } = require('../services/rotation');
 const savedListRepository = require('../repositories/savedListRepository');
 const cinemaCatalog = require('../services/cinema/catalogService');
@@ -52,6 +54,11 @@ const { rememberMagnet } = require('./cinemaController');
 const analysisService = require('../services/analysisService');
 const chatService = require('../services/chatService');
 const gifService = require('../services/gifService');
+
+// The Socket.IO room carrying one user's directed messages. Prefixed so that
+// it can't be entered as a listening room (see handleJoinRoom).
+const PERSONAL_PREFIX = 'user:';
+const personalRoom = (userId) => `${PERSONAL_PREFIX}${userId}`;
 
 // Reconcile the persisted room with the sockets actually connected to it.
 // `excludeSocketId` lets us drop a socket that is mid-disconnect (still listed
@@ -95,15 +102,18 @@ const emitRoomState = (io, roomId, room) => {
         cinemaAvailable: cinemaCatalog.isEnabled() && allowsCinema(room.settings)
     });
     for (const userId of room?.listChanged || []) {
-        io.to(userId).emit('my_list', { roomId, items: (room.lists && room.lists[userId]) || [] });
+        io.to(personalRoom(userId)).emit('my_list', { roomId, items: (room.lists && room.lists[userId]) || [] });
     }
 };
 
 const sendMyList = async (io, roomId, userId) =>
-    io.to(userId).emit('my_list', { roomId, items: await getMyList(roomId, userId) });
+    io.to(personalRoom(userId)).emit('my_list', { roomId, items: await getMyList(roomId, userId) });
 
-const systemMessage =(io, roomId, text) => {
-    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, timestamp: Date.now() });
+const trackCard = ({ videoId, title }) => ({ videoId, title });
+
+/** `track`: the song the notice is about, for clients that show it as a card. */
+const systemMessage = (io, roomId, text, track) => {
+    io.to(roomId).emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, track, timestamp: Date.now() });
 };
 
 // Kick off audio analysis (BPM, key, silence bounds, waveform) for the
@@ -127,7 +137,9 @@ const analyzeUpcoming = async (io, roomId) => {
 
 const handleCreateRoom = async (io, socket, { roomId, name, style, settings } = {}) => {
     if (typeof roomId !== 'string' || !/^[\w-]{1,64}$/.test(roomId)) return;
-    await createRoom(roomId, socket.userId, typeof name === 'string' ? name.trim().slice(0, 60) : '', style, settings);
+    const room = await createRoom(roomId, socket.userId, typeof name === 'string' ? name.trim().slice(0, 60) : '', style, settings);
+    // The id was taken: entering someone else's room goes through join_room and its invite code
+    if (room.ownerId !== socket.userId) return;
     console.log(`[Controller] Created room: ${roomId} (Owner: ${socket.userId})`);
 
     socket.join(roomId);
@@ -161,13 +173,20 @@ const handleDeleteRoom = async (io, socket, { roomId }) => {
 // --- Room membership ---
 
 const handleJoinRoom = async (io, socket, { roomId, code } = {}) => {
-    if (typeof roomId !== 'string' || !roomId) return;
+    if (typeof roomId !== 'string' || !roomId || roomId.startsWith(PERSONAL_PREFIX)) return;
     const username = socket.user?.username || 'User';
 
     // Private rooms: no code (or a wrong one) and the socket never enters
+    const attempt = Symbol(roomId);
+    socket.joining = { ...socket.joining, [roomId]: attempt };
     const joined = await joinRoom(roomId, socket.userId, username, code);
     if (joined?.denied) {
         socket.emit('join_denied', { roomId, reason: code ? 'bad_code' : 'code_required' });
+        return;
+    }
+    // Left again (or gone) while joining: joinRoom listed them, so take them out
+    if (socket.joining[roomId] !== attempt || socket.disconnected) {
+        await sanitizeRoom(io, roomId);
         return;
     }
 
@@ -191,19 +210,22 @@ const removeUserFromRoom = async (io, socket, roomId, excludeSocketId) => {
     if (!room) return;
 
     const username = socket.user?.username || 'A user';
-    systemMessage(io, roomId, `${username} left the room`);
+    // Still here in another tab or device
+    if (!room.users.includes(socket.userId)) systemMessage(io, roomId, `${username} left the room`);
     emitRoomState(io, roomId, room);
     broadcastRoomList(io);
 };
 
 const handleLeaveRoom = async (io, socket, { roomId }) => {
+    if (socket.joining) delete socket.joining[roomId];
+    if (!inRoom(socket, roomId)) return; // e.g. refused at the door of a private room
     socket.leave(roomId);
     await removeUserFromRoom(io, socket, roomId, socket.id);
 };
 
 const handleDisconnect = async (io, socket) => {
     for (const roomId of socket.rooms) {
-        if (roomId === socket.id || roomId === socket.userId) continue;
+        if (roomId === socket.id || roomId === personalRoom(socket.userId)) continue;
         console.log(`[Controller] ${socket.userId} disconnecting from ${roomId}`);
         await removeUserFromRoom(io, socket, roomId, socket.id);
     }
@@ -219,7 +241,7 @@ const handleRequestDj = async (io, socket, { roomId }) => {
     const seat = await takeSeat(roomId, socket.userId);
     if (seat?.granted) {
         emitRoomState(io, roomId, seat.room);
-        systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now ${seat.room.settings.personalLists ? 'one of the DJs' : 'the DJ'}`);
+        systemMessage(io, roomId, `${socket.user?.username || 'A user'} is now ${seat.room.settings.djCount > 1 ? 'one of the DJs' : 'the DJ'}`);
         startIfIdle(io, roomId);
         return;
     }
@@ -230,7 +252,7 @@ const handleRequestDj = async (io, socket, { roomId }) => {
     }
     if (room.djId && room.djId !== socket.userId) {
         // Seat taken: ask the current DJ
-        io.to(room.djId).emit('dj_request', {
+        io.to(personalRoom(room.djId)).emit('dj_request', {
             requesterId: socket.userId,
             requesterName: socket.user?.username || 'A user'
         });
@@ -246,7 +268,7 @@ const handleApproveDj = async (io, socket, { roomId, targetUserId, targetSocketI
     const targetName = newRoom.usernames?.[targetId] || 'A user';
 
     emitRoomState(io, roomId, newRoom);
-    systemMessage(io, roomId, `${targetName} is now ${newRoom.settings.personalLists ? 'one of the DJs' : 'the DJ'}`);
+    systemMessage(io, roomId, `${targetName} is now ${newRoom.settings.djCount > 1 ? 'one of the DJs' : 'the DJ'}`);
     startIfIdle(io, roomId);
 };
 
@@ -302,6 +324,8 @@ const handleUpdateRoomSettings = async (io, socket, { roomId, name, settings } =
         return;
     }
     emitRoomState(io, roomId, result.room);
+    // Decorating the den is one update per tap: everyone sees it, the chat needn't say so
+    if (result.decorOnly) return;
     systemMessage(io, roomId, 'The owner updated the room options');
     broadcastRoomList(io);
     if (result.room.settings.personalLists) sendMyList(io, roomId, socket.userId);
@@ -423,7 +447,7 @@ const handleDenyDj = async (io, socket, { roomId, targetUserId, targetSocketId }
 
     if (room.djId && room.djId !== socket.userId) return;
 
-    io.to(targetUserId || targetSocketId).emit('dj_denied');
+    io.to(personalRoom(targetUserId || targetSocketId)).emit('dj_denied');
 };
 
 // --- Playback (DJ only) ---
@@ -450,7 +474,7 @@ const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
     }
 
     emitRoomState(io, roomId, result.room);
-    systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`);
+    systemMessage(io, roomId, `Now playing: ${result.room.currentVideo.title}`, trackCard(result.room.currentVideo));
     analyzeUpcoming(io, roomId);
 };
 
@@ -561,7 +585,7 @@ const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
     emitRoomState(io, roomId, room);
     systemMessage(io, roomId, `${socket.user?.username || 'A user'} queued ${result.added} tracks from a playlist`);
     if (room.currentVideo && !result.room.currentVideo) {
-        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`, trackCard(room.currentVideo));
     }
     analyzeUpcoming(io, roomId);
 };
@@ -635,7 +659,7 @@ const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt,
     if (!room) return;
 
     emitRoomState(io, roomId, room);
-    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`);
+    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`, trackCard(room.currentVideo));
     analyzeUpcoming(io, roomId);
 };
 
@@ -796,7 +820,7 @@ const advance = async (io, roomId, socket = null) => {
             if (await startCinema(io, roomId, room.nextCinema.request)) return;
             continue;
         }
-        if (room.currentVideo) systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`);
+        if (room.currentVideo) systemMessage(io, roomId, `Now playing: ${room.currentVideo.title}`, trackCard(room.currentVideo));
         analyzeUpcoming(io, roomId);
         return;
     }
@@ -877,7 +901,38 @@ const handleReact = async (io, socket, { roomId, messageId, emoji } = {}) => {
     if (result) io.to(roomId).emit('message_reactions', result);
 };
 
+/** Shortest time between two acts of one person, ms. */
+const PLAY_GAP_MS = 100;
+/** The rocket and the owl take this long before they can go again, ms. */
+const FLIGHT_MS = { launch: 3000, owl: 5000 };
+const flying = new Set();
+
+/** Something to do in the room's world: { roomId, act, …the act's fields } (see roomPlay.js). Everyone in the room gets it. */
+const handleRoomPlay = async (io, socket, { roomId, ...input } = {}) => {
+    const now = Date.now();
+    if (!inRoom(socket, roomId) || now - (socket.playedAt || 0) < PLAY_GAP_MS) return;
+    const act = parseAct(input);
+    if (!act) return;
+    socket.playedAt = now;
+    const username = socket.user?.username || 'Someone';
+
+    if ((await getRoom(roomId))?.settings.theme.style !== styleOf(act.act)) return;
+    if (FLIGHT_MS[act.act]) {
+        const flight = `${act.act} ${roomId}`;
+        if (flying.has(flight)) return;
+        flying.add(flight);
+        setTimeout(() => flying.delete(flight), FLIGHT_MS[act.act]).unref();
+    }
+    if (KEPT.includes(act.act)) {
+        const room = await playInRoom(roomId, act);
+        if (!room) return;
+        emitRoomState(io, roomId, room);
+    }
+    io.to(roomId).emit('room_play', { ...act, userId: socket.userId, username });
+};
+
 module.exports = {
+    personalRoom,
     handleCreateRoom,
     handleGetRooms,
     handleDeleteRoom,
@@ -906,6 +961,7 @@ module.exports = {
     handleSetTempo,
     handleSendMessage,
     handleReact,
+    handleRoomPlay,
     handleCinemaPlay,
     handleCinemaQueue,
     handleCinemaStop,

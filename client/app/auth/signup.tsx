@@ -13,6 +13,7 @@ export default function SignupScreen() {
     const router = useRouter();
 
     const handleSignup = async () => {
+        if (loading) return; // Enter again while the request is on its way
         if (!username || !password) return alert("Please fill all fields");
 
         setLoading(true);
@@ -69,6 +70,7 @@ export default function SignupScreen() {
                             placeholderTextColor="#666"
                             value={password}
                             onChangeText={setPassword}
+                            onSubmitEditing={handleSignup}
                             secureTextEntry
                         />
                     </View>

@@ -1,6 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, Platform, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { vars } from 'nativewind';
+import { PaperContext, useIconColors } from '../room/roomStyle';
+import { CLASSIC_COLORS, colorVars } from '../../systems/room/settings';
 import EmojiPicker from './EmojiPicker';
 import GifPicker from './GifPicker';
 import type { GifResult } from '../../services/gifs';
@@ -13,22 +16,29 @@ interface Props {
     onSendGif: (gif: GifResult, query: string) => void;
     onSendImage: (image: ChatImage) => void;
     onError: (message: string) => void;
+    /** Height of the emoji and GIF pickers, where there is little room. */
+    pickerHeight?: number;
 }
 
 type Panel = 'emoji' | 'gif' | null;
+
+// On the den's paper the pickers keep their dark look
+const PICKER_VARS = vars(colorVars(CLASSIC_COLORS));
 
 /**
  * Chat input with Discord-style buttons on the right: GIF and emoji pickers
  * open as panels above the input. Emoji are inserted at the cursor; picking a
  * GIF sends it straight away.
  */
-export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError }: Props) {
+export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError, pickerHeight }: Props) {
     const [text, setText] = useState('');
     const [panel, setPanel] = useState<Panel>(null);
     const [uploading, setUploading] = useState(false);
     const selection = useRef({ start: 0, end: 0 });
     const input = useRef<TextInput>(null);
     const isWeb = Platform.OS === 'web';
+    const icons = useIconColors();
+    const paper = useContext(PaperContext);
 
     const send = () => {
         if (!text.trim()) return;
@@ -89,17 +99,17 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
     const iconButton = (name: any, label: string, active: boolean, onPress: () => void) => (
         <TouchableOpacity onPress={onPress} accessibilityLabel={label}
             className={`w-9 h-9 shrink-0 rounded-full items-center justify-center ml-1 ${active ? 'bg-primary/30' : ''}`}>
-            <Ionicons name={name} size={22} color={active ? '#FFFFFF' : '#B5BAC1'} />
+            <Ionicons name={name} size={22} color={active ? icons.strong : icons.chat} />
         </TouchableOpacity>
     );
 
     return (
         <View className="bg-dark/30 border-t border-gray-700">
             {panel && (
-                <View className="px-2 pt-2">
+                <View className="px-2 pt-2" style={paper ? PICKER_VARS : undefined}>
                     {panel === 'emoji'
-                        ? <EmojiPicker onSelect={insertEmoji} height={320} autoFocus={isWeb} />
-                        : <GifPicker onSelect={(gif, q) => { onSendGif(gif, q); setPanel(null); }} height={360} autoFocus={isWeb} />}
+                        ? <EmojiPicker onSelect={insertEmoji} height={pickerHeight ?? 320} autoFocus={isWeb} />
+                        : <GifPicker onSelect={(gif, q) => { onSendGif(gif, q); setPanel(null); }} height={pickerHeight ?? 360} autoFocus={isWeb} />}
                 </View>
             )}
             <View className="flex-row items-center p-2">
@@ -110,7 +120,7 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
                         // A web <input> has an intrinsic width it won't shrink below without this
                         style={{ minWidth: 0 }}
                         placeholder="Say something..."
-                        placeholderTextColor="#666"
+                        placeholderTextColor={icons.placeholder}
                         value={text}
                         maxLength={500}
                         onChangeText={setText}
@@ -120,7 +130,7 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
                         blurOnSubmit={false}
                     />
                     {uploading
-                        ? <ActivityIndicator size="small" color="#B5BAC1" style={{ width: 36, marginLeft: 4, flexShrink: 0 }} />
+                        ? <ActivityIndicator size="small" color={icons.chat} style={{ width: 36, marginLeft: 4, flexShrink: 0 }} />
                         : iconButton('image-outline', 'Send an image', false, () => sendImage(pickImage))}
                     {iconButton('images-outline', 'GIFs', panel === 'gif', () => toggle('gif'))}
                     {iconButton('happy-outline', 'Emoji', panel === 'emoji', () => toggle('emoji'))}
@@ -130,7 +140,7 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
                     onPress={send}
                     accessibilityLabel="Send"
                 >
-                    <Ionicons name="send" size={18} color="white" />
+                    <Ionicons name="send" size={18} color={icons.strong} />
                 </TouchableOpacity>
             </View>
         </View>

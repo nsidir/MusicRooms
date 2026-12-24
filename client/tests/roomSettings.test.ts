@@ -5,9 +5,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
     DEFAULT_ROOM_SETTINGS, MAX_DJS, PALETTES, allowsCinema, allowsMix, allowsRequest, allowsSteal, allowsTracks,
-    normalizeSettings, paletteById, paletteVars,
+    CLASSIC_COLORS, colorVars, normalizeSettings, paletteById, paletteVars,
 } from '../systems/room/settings';
 
 test('no settings is the original room', () => {
@@ -36,7 +37,7 @@ test('only a music room can hide the video', () => {
 });
 
 test('a partial theme keeps the rest of the default theme', () => {
-    assert.deepEqual(normalizeSettings({ theme: { palette: 'ocean' } as any }).theme, { palette: 'ocean', backgroundUrl: null });
+    assert.deepEqual(normalizeSettings({ theme: { palette: 'ocean' } as any }).theme, { style: 'classic', palette: 'ocean', backgroundUrl: null, decor: {} });
 });
 
 test('content types gate songs, Cinema and DJ mix', () => {
@@ -63,4 +64,18 @@ test('palettes: unknown ids fall back, colours become RGB channels', () => {
         '--color-surface': '30 30 30',
     });
     assert.equal(new Set(PALETTES.map(p => p.id)).size, PALETTES.length);
+});
+
+test('a style is kept; a missing or unknown one is the original look', () => {
+    assert.equal(normalizeSettings({ theme: { style: 'den' } as any }).theme.style, 'den');
+    assert.equal(normalizeSettings({ theme: { style: 'christmas' } as any }).theme.style, 'christmas');
+    assert.equal(normalizeSettings({ theme: { style: 'from-the-future' } as any }).theme.style, 'classic');
+    assert.equal(normalizeSettings({ theme: { palette: 'gold' } as any }).theme.style, 'classic');
+});
+
+test('the classic colours are the ones global.css starts with', () => {
+    const css = readFileSync('global.css', 'utf8');
+    for (const [name, value] of Object.entries(colorVars(CLASSIC_COLORS))) {
+        assert.ok(css.includes(`${name}: ${value};`), `${name}: ${value}`);
+    }
 });

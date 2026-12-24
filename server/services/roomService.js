@@ -20,6 +20,7 @@ const {
     normalizeInviteCode
 } = require('./roomSettings');
 const rotation = require('./rotation');
+const { applyAct } = require('./roomPlay');
 const { parseUri, fetchSpotifySongs } = require('./spotifyService');
 
 const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
@@ -980,7 +981,8 @@ const persistInviteCode = async (roomId, data) => {
 
 /**
  * Owner: change the room's name and / or options ({ name?, settings? }).
- * Returns { room } or { error }.
+ * Returns { room, decorOnly } or { error }; decorOnly: nothing but the den's
+ * decorations was sent.
  */
 const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) => {
     const room = await getRoom(roomId);
@@ -989,6 +991,8 @@ const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) =
 
     const before = room.settings;
     room.settings = sanitizeSettings(settings, before);
+    const decorOnly = name === undefined
+        && Object.keys(settings || {}).join() === 'theme' && Object.keys(settings.theme || {}).join() === 'decor';
     const cleanName = typeof name === 'string' ? name.trim().slice(0, 60) : '';
     if (cleanName) room.name = cleanName;
 
@@ -1007,7 +1011,15 @@ const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) =
     }
 
     await saveRoom(roomId, room);
-    return { room };
+    return { room, decorOnly };
+};
+
+/** Someone in the room did something in its world (see roomPlay.js) that the room keeps. Returns the room, or null. */
+const playInRoomUnlocked = async (roomId, act) => {
+    const room = await getRoom(roomId);
+    if (!room || !applyAct(room, act)) return null;
+    await saveRoom(roomId, room);
+    return room;
 };
 
 /** Owner: replace the invite code; people let in with the old one must use the new one next time. */
@@ -1156,6 +1168,7 @@ const stopCinema = locked(stopCinemaUnlocked);
 const addCinemaToQueue = locked(addCinemaToQueueUnlocked);
 const takeFromQueue = locked(takeFromQueueUnlocked);
 const updateSettings = locked(updateSettingsUnlocked);
+const playInRoom = locked(playInRoomUnlocked);
 const regenerateInviteCode = locked(regenerateInviteCodeUnlocked);
 const listRemove = locked(listRemoveUnlocked);
 const listMove = locked(listMoveUnlocked);
@@ -1237,6 +1250,7 @@ module.exports = {
     findRoomByCode,
     publicRoomState,
     updateSettings,
+    playInRoom,
     regenerateInviteCode,
     listAdd,
     listAddMany,

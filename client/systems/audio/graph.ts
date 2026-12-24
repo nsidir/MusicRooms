@@ -1,12 +1,13 @@
 /**
  * One deck's Web Audio graph:
  *
- *   source → voice gain → highpass → lowpass → lowshelf → peaking → highshelf → volume → out
+ *   source → voice gain → track level → highpass → lowpass → lowshelf → peaking → highshelf → volume → out
  *                                                                  └→ echo send → delay ⇄ feedback
  *                                                                                  └→ echo return → out
  *
  * Every source gets its own small "voice" gain, so an old source can fade out
- * while a resynced one fades in. The echo return bypasses the volume so an
+ * while a resynced one fades in, and a fixed level matching the track to
+ * YouTube's loudness (see loudness.ts). The echo return bypasses the volume so an
  * echo-out tail rings on after the outgoing source has stopped.
  *
  * Written against tiny structural interfaces (CtxLike & co.) rather than the
@@ -39,6 +40,8 @@ export interface BufferLike {
     duration: number;
     length?: number;
     numberOfChannels?: number;
+    /** Playback level matching YouTube's loudness (see loudness.ts), 1 when not set. */
+    level?: number;
 }
 export interface SourceLike extends NodeLike {
     buffer: any;
@@ -63,6 +66,7 @@ export interface CtxLike {
 export interface Voice {
     source: SourceLike;
     gain: GainLike;
+    level: GainLike;
     buffer: BufferLike;
     videoId: string;
     uid?: string;
@@ -188,14 +192,17 @@ export class DeckGraph {
         const source = this.ctx.createBufferSource();
         source.buffer = buffer;
         source.connect(gain);
-        gain.connect(this.highpass);
+        const level = this.ctx.createGain();
+        set(level.gain, buffer.level ?? 1, now);
+        gain.connect(level);
+        level.connect(this.highpass);
 
         applyEvents(gain.gain, voiceEnvelope(when, opts.fadeIn, null, now), now, opts.fadeIn > 0 ? 0 : 1);
         const tempo = opts.tempo ?? null;
         if (source.playbackRate) applyEvents(source.playbackRate, planRate(tempo, now), now, 1);
         source.start(when, Math.max(0, offset));
         this.voice = {
-            source, gain, buffer, videoId: opts.videoId, uid: opts.uid,
+            source, gain, level, buffer, videoId: opts.videoId, uid: opts.uid,
             when, offset, fadeIn: opts.fadeIn, stopAt: null, tempo, tempoKey: opts.tempoKey ?? ''
         };
     }
@@ -250,7 +257,7 @@ export class DeckGraph {
             }
             // Disconnect once the fade is done
             setTimeout(() => {
-                try { v.gain.disconnect(); } catch { }
+                try { v.gain.disconnect(); v.level.disconnect(); } catch { }
             }, fade * 1000 + 200);
         }
         if (opts.killEcho) {

@@ -16,13 +16,14 @@ import {
     applyEvents, automationValueAt, heardPosition, makeTimeBase, outputLatencyOf, ParamEvent, ParamLike, planLane, sampleXs,
     serverToContextTime, startPoint, timelineConstant, voiceEnvelope
 } from '../systems/audio/schedule';
+import { loudnessGain, measureLoudness } from '../systems/audio/loudness';
 import { AsyncLRU } from '../systems/audio/lru';
 import { activeTransition, automationKey, expectedPosition, planDecks } from '../systems/audio/plan';
 import { previewTimeline } from '../systems/audio/previewTimeline';
 import { RoomAudioEngine, EngineDeps } from '../systems/audio/engine';
 import { isDjMixOn, shouldUseEngine } from '../systems/audio/mode';
 import { DEFAULT_MIX_SETTINGS, MixSettings, RoomTransition } from '../systems/mix/types';
-import { BufferLike, CtxLike } from '../systems/audio/graph';
+import { BufferLike, CtxLike, DeckGraph } from '../systems/audio/graph';
 
 const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`);
 
@@ -373,6 +374,49 @@ test('preview timeline: preroll, blend, postroll', () => {
     const c = previewTimeline({ outDuration: 10, inDuration: 180, length: 8, mixStart: 2, inStart: 0, preroll: 4, postroll: 4 }, 0);
     assert.equal(c.outOffset, 0);
     assert.equal(c.blendStart, 2);
+});
+
+// --- Loudness ---
+
+/** Stereo 997 Hz sine (the BS.1770 reference tone): its loudness is its peak level in dBFS. */
+const tone = (sampleRate: number, sections: { db: number; seconds: number }[]) => {
+    const samples = sections.flatMap(({ db, seconds }) =>
+        Array.from({ length: seconds * sampleRate }, (_, n) =>
+            Math.pow(10, db / 20) * Math.sin((2 * Math.PI * 997 * n) / sampleRate)));
+    const data = Float32Array.from(samples);
+    return { sampleRate, length: data.length, numberOfChannels: 2, getChannelData: () => data };
+};
+
+test('loudness of the reference tone, at any sample rate', async () => {
+    near(await measureLoudness(tone(48_000, [{ db: -8, seconds: 3 }])), -8, 0.1);
+    near(await measureLoudness(tone(44_100, [{ db: -23, seconds: 3 }])), -23, 0.1);
+});
+
+test('loudness ignores quiet passages, and silence has none', async () => {
+    near(await measureLoudness(tone(8_000, [{ db: -10, seconds: 30 }, { db: -40, seconds: 30 }])), -10, 0.2);
+    assert.equal(await measureLoudness(tone(8_000, [{ db: -Infinity, seconds: 2 }])), -Infinity);
+});
+
+test('loud tracks are turned down to -14 LUFS, quiet ones are never boosted', () => {
+    near(loudnessGain(-8), Math.pow(10, -6 / 20));
+    assert.equal(loudnessGain(-14), 1);
+    assert.equal(loudnessGain(-20), 1);
+    assert.equal(loudnessGain(-Infinity), 1);
+});
+
+test('a deck plays its track at the level that matches YouTube', () => {
+    const ctx = new FakeCtx();
+    const deck = new DeckGraph(ctx, new FakeNode());
+    const levelOf = (buffer: BufferLike): number => {
+        deck.start(buffer, 100, 0, { videoId: 'a', fadeIn: 0 });
+        const voice = ctx.sources[ctx.sources.length - 1].connections[0] as any;
+        const level = voice.connections[0];
+        assert.ok(level.connections.includes(deck.highpass));
+        return level.gain.value;
+    };
+    assert.equal(levelOf({ duration: 200, level: 0.5 }), 0.5);
+    assert.equal(levelOf({ duration: 200 }), 1);
+    deck.dispose();
 });
 
 // --- Engine against a fake context ---

@@ -1,4 +1,5 @@
 const {
+    personalRoom,
     handleCreateRoom,
     handleGetRooms,
     handleDeleteRoom,
@@ -27,6 +28,7 @@ const {
     handleSetTempo,
     handleSendMessage,
     handleReact,
+    handleRoomPlay,
     handleCinemaPlay,
     handleCinemaQueue,
     handleCinemaStop,
@@ -61,8 +63,8 @@ const authenticate = async (socket) => {
 
     // 2. Create new if needed
     if (!user) {
-        const username = authData.username || socket.handshake.query.username
-            || `User-${socket.id.substring(0, 4)}`;
+        // Guests can't choose a name: picking one takes an account
+        const username = `User-${socket.id.substring(0, 4)}`;
 
         user = await createGuest(username).catch(() => null);
 
@@ -114,7 +116,17 @@ const setupSocket = (io) => {
         });
 
         // 6. Join Personal User Room (for directed messaging to userId)
-        socket.join(user.userId);
+        socket.join(personalRoom(user.userId));
+
+        // A handler that throws (malformed data, a database hiccup) is logged:
+        // left unhandled, its rejection would end the process for everyone
+        const on = (event, handler) => socket.on(event, async (data) => {
+            try {
+                await handler(io, socket, data ?? {});
+            } catch (err) {
+                console.error(`[Server] ${event} failed:`, err);
+            }
+        });
 
         // --- Time Sync (client clock calibration) ---
         socket.on('sync_time', (_data, callback) => {
@@ -124,68 +136,71 @@ const setupSocket = (io) => {
         });
 
         // --- Registry ---
-        socket.on('register_room', (data) => handleCreateRoom(io, socket, data));
-        socket.on('delete_room', (data) => handleDeleteRoom(io, socket, data));
-        socket.on('request_rooms', () => handleGetRooms(io, socket));
+        on('register_room', handleCreateRoom);
+        on('delete_room', handleDeleteRoom);
+        on('request_rooms', handleGetRooms);
 
         // --- Room Management ---
-        socket.on('join_room', (data) => handleJoinRoom(io, socket, data));
-        socket.on('leave_room', (data) => handleLeaveRoom(io, socket, data));
+        on('join_room', handleJoinRoom);
+        on('leave_room', handleLeaveRoom);
 
         // 'disconnecting' fires while socket.rooms is still populated
-        socket.on('disconnecting', () => handleDisconnect(io, socket));
+        on('disconnecting', handleDisconnect);
 
         // --- DJ / Host Logic ---
-        socket.on('request_dj', (data) => handleRequestDj(io, socket, data));
-        socket.on('approve_dj', (data) => handleApproveDj(io, socket, data));
-        socket.on('deny_dj', (data) => handleDenyDj(io, socket, data));
-        socket.on('leave_dj_seat', (data) => handleLeaveDjSeat(io, socket, data));
-        socket.on('steal_dj', (data) => handleStealDj(io, socket, data));
+        on('request_dj', handleRequestDj);
+        on('approve_dj', handleApproveDj);
+        on('deny_dj', handleDenyDj);
+        on('leave_dj_seat', handleLeaveDjSeat);
+        on('steal_dj', handleStealDj);
 
         // --- Room options (owner only, validated server-side) ---
-        socket.on('update_room_settings', (data) => handleUpdateRoomSettings(io, socket, data));
-        socket.on('regenerate_invite_code', (data) => handleRegenerateInviteCode(io, socket, data));
+        on('update_room_settings', handleUpdateRoomSettings);
+        on('regenerate_invite_code', handleRegenerateInviteCode);
 
         // --- Personal lists (each user's own; only they receive it, as 'my_list') ---
-        socket.on('list_add', (data) => handleListAdd(io, socket, data));
-        socket.on('list_add_playlist', (data) => handleListAddPlaylist(io, socket, data));
-        socket.on('list_import', (data) => handleListImport(io, socket, data));
-        socket.on('list_remove', (data) => handleListRemove(io, socket, data));
-        socket.on('list_move', (data) => handleListMove(io, socket, data));
-        socket.on('list_clear', (data) => handleListClear(io, socket, data));
-        socket.on('list_get', (data) => handleListGet(io, socket, data));
+        on('list_add', handleListAdd);
+        on('list_add_playlist', handleListAddPlaylist);
+        on('list_import', handleListImport);
+        on('list_remove', handleListRemove);
+        on('list_move', handleListMove);
+        on('list_clear', handleListClear);
+        on('list_get', handleListGet);
 
         // --- Playback (validated server-side: DJ only) ---
-        socket.on('play_video', (data) => handlePlayVideo(io, socket, data));
-        socket.on('pause_video', (data) => handlePauseVideo(io, socket, data));
-        socket.on('resume_video', (data) => handleResumeVideo(io, socket, data));
-        socket.on('seek_video', (data) => handleSeekVideo(io, socket, data));
-        socket.on('video_ended', (data) => handleVideoEnded(io, socket, data));
-        socket.on('play_next', (data) => handlePlayNext(io, socket, data));
-        socket.on('video_error', (data) => handleVideoError(io, socket, data));
+        on('play_video', handlePlayVideo);
+        on('pause_video', handlePauseVideo);
+        on('resume_video', handleResumeVideo);
+        on('seek_video', handleSeekVideo);
+        on('video_ended', handleVideoEnded);
+        on('play_next', handlePlayNext);
+        on('video_error', handleVideoError);
 
         // --- Queue ---
-        socket.on('add_to_queue', (data) => handleAddToQueue(io, socket, data));
-        socket.on('add_playlist_to_queue', (data) => handleAddPlaylistToQueue(io, socket, data));
-        socket.on('remove_from_queue', (data) => handleRemoveFromQueue(io, socket, data));
-        socket.on('move_in_queue', (data) => handleMoveInQueue(io, socket, data));
-        socket.on('clear_queue', (data) => handleClearQueue(io, socket, data));
+        on('add_to_queue', handleAddToQueue);
+        on('add_playlist_to_queue', handleAddPlaylistToQueue);
+        on('remove_from_queue', handleRemoveFromQueue);
+        on('move_in_queue', handleMoveInQueue);
+        on('clear_queue', handleClearQueue);
 
         // --- DJ mix (validated server-side: DJ only) ---
-        socket.on('update_mix_settings', (data) => handleUpdateMixSettings(io, socket, data));
-        socket.on('set_transitions', (data) => handleSetTransitions(io, socket, data));
-        socket.on('set_track_meta', (data) => handleSetTrackMeta(io, socket, data));
-        socket.on('start_transition', (data) => handleStartTransition(io, socket, data));
-        socket.on('set_tempo', (data) => handleSetTempo(io, socket, data));
+        on('update_mix_settings', handleUpdateMixSettings);
+        on('set_transitions', handleSetTransitions);
+        on('set_track_meta', handleSetTrackMeta);
+        on('start_transition', handleStartTransition);
+        on('set_tempo', handleSetTempo);
 
         // --- Cinema mode (validated server-side: DJ only) ---
-        socket.on('cinema_play', (data) => handleCinemaPlay(io, socket, data));
-        socket.on('cinema_queue', (data) => handleCinemaQueue(io, socket, data));
-        socket.on('cinema_stop', (data) => handleCinemaStop(io, socket, data));
+        on('cinema_play', handleCinemaPlay);
+        on('cinema_queue', handleCinemaQueue);
+        on('cinema_stop', handleCinemaStop);
 
         // --- Chat ---
-        socket.on('message', (data) => handleSendMessage(io, socket, data));
-        socket.on('react', (data) => handleReact(io, socket, data));
+        on('message', handleSendMessage);
+        on('react', handleReact);
+
+        // --- World styles: shared things to do, never playback ---
+        on('room_play', handleRoomPlay);
     });
 };
 

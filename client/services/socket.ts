@@ -37,7 +37,7 @@ export const socket = io(SERVER_URL, {
 
 // Connect (or reconnect) with the freshest stored identity.
 // If the socket is already connected under the same user, this is a no-op.
-export const initializeSocket = async (guestUsername?: string) => {
+export const initializeSocket = async () => {
     try {
         const storedToken = await AsyncStorage.getItem('authToken');
         const storedUserId = await AsyncStorage.getItem('userId');
@@ -47,14 +47,12 @@ export const initializeSocket = async (guestUsername?: string) => {
 
         if (socket.connected) {
             if (storedUserId && currentAuth.userId === storedUserId) return;
-            if (!storedUserId && !guestUsername) return;
+            if (!storedUserId) return;
             socket.disconnect();
         }
 
         if (storedToken && storedUserId) {
             socket.auth = { token: storedToken, userId: storedUserId, username: storedUsername };
-        } else if (guestUsername) {
-            socket.auth = { username: guestUsername };
         } else {
             socket.auth = {};
         }
