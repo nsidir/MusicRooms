@@ -346,6 +346,35 @@ const handleRegenerateInviteCode = async (io, socket, { roomId } = {}) => {
 
 const NOT_IN_LISTS_ROOM = 'This room has no personal lists.';
 
+/** People whose playlist is being looked up: one at a time each. */
+const lookingUp = new Set();
+
+/** The songs of a playlist link, telling only the sender how it goes. Null = nothing to add, and they know why. */
+const loadPlaylist = async (socket, playlistId) => {
+    const tell = (text) => socket.emit('message', { id: `sys-${crypto.randomUUID()}`, system: true, text, timestamp: Date.now() });
+    if (lookingUp.has(socket.userId)) {
+        socket.emit('error_message', { message: 'Your last playlist is still loading.' });
+        return null;
+    }
+    lookingUp.add(socket.userId);
+    try {
+        const playlist = await fetchPlaylist(playlistId, count => tell(`Looking up ${count} songs on YouTube…`));
+        if (!playlist) {
+            socket.emit('error_message', { message: 'Could not load that playlist. It may be private or empty.' });
+            return null;
+        }
+        const { songs, missing } = playlist;
+        if (!songs.length) {
+            socket.emit('error_message', { message: missing ? 'None of those songs were found on YouTube.' : 'Could not load that playlist. It may be private or empty.' });
+            return null;
+        }
+        if (missing) tell(`${missing} of ${songs.length + missing} songs were not found on YouTube and were left out.`);
+        return songs;
+    } finally {
+        lookingUp.delete(socket.userId);
+    }
+};
+
 /**
  * Personal lists: start the rotation when the room is idle and someone's list
  * has songs. (Shared-queue rooms wait for the DJ, as they always did.)
@@ -374,11 +403,8 @@ const handleListAdd = async (io, socket, { roomId, videoId } = {}) => {
 
 const handleListAddPlaylist = async (io, socket, { roomId, playlistId } = {}) => {
     if (!playlistId || typeof playlistId !== 'string') return;
-    const songs = await fetchPlaylist(playlistId);
-    if (!songs?.length) {
-        socket.emit('error_message', { message: 'Could not load that playlist. It may be private or empty.' });
-        return;
-    }
+    const songs = await loadPlaylist(socket, playlistId);
+    if (!songs) return;
     const result = await listAddMany(roomId, socket.userId, songs);
     if (!result) return socket.emit('error_message', { message: NOT_IN_LISTS_ROOM });
     if (!result.room) return socket.emit('error_message', { message: 'Your list is full.' });
@@ -537,11 +563,10 @@ const handleAddPlaylistToQueue = async (io, socket, { roomId, playlistId }) => {
     if (!allowsTracks(existing.settings)) return socket.emit('error_message', { message: TRACKS_OFF });
     if (existing.settings.personalLists) return handleListAddPlaylist(io, socket, { roomId, playlistId });
 
-    const result = await addPlaylistToQueue(roomId, playlistId);
-    if (!result || !result.room) {
-        socket.emit('error_message', { message: 'Could not load that playlist. It may be private or empty.' });
-        return;
-    }
+    const songs = await loadPlaylist(socket, playlistId);
+    if (!songs) return;
+    const result = await addPlaylistToQueue(roomId, songs);
+    if (!result) return;
 
     let room = result.room;
     // If nothing is playing and the DJ queued the playlist, start the first track

@@ -21,6 +21,7 @@ const {
 } = require('./roomSettings');
 const rotation = require('./rotation');
 const { applyAct } = require('./roomPlay');
+const { parseUri, fetchSpotifySongs } = require('./spotifyService');
 
 const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
 
@@ -1198,12 +1199,20 @@ const addToQueue = async (roomId, videoId) => {
     return withRoomLock(roomId, () => addToQueueUnlocked(roomId, videoId, meta));
 };
 
-const addPlaylistToQueue = async (roomId, playlistId) => {
-    const items = await fetchPlaylistItems(playlistId);
-    return withRoomLock(roomId, () => addPlaylistToQueueUnlocked(roomId, items));
-};
+const addPlaylistToQueue = (roomId, songs) => withRoomLock(roomId, () => addPlaylistToQueueUnlocked(roomId, songs));
 
-const fetchPlaylist = fetchPlaylistItems;
+/**
+ * A playlist's songs, { songs: [{ videoId, title }], missing }, or null when it
+ * can't be read. Takes a YouTube playlist ID or a Spotify URI; `missing` counts
+ * the Spotify songs without a match, and `onFound` hears how many are looked up.
+ */
+const fetchPlaylist = async (playlistId, onFound) => {
+    if (parseUri(playlistId)) {
+        return fetchSpotifySongs(playlistId, { canPlay: async (id) => (await fetchVideoMeta(id)).embeddable, onFound });
+    }
+    const songs = await fetchPlaylistItems(playlistId);
+    return songs && { songs, missing: 0 };
+};
 
 module.exports = {
     getRoom,

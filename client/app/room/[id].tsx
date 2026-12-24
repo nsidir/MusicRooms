@@ -34,6 +34,7 @@ import ReactionPicker from '../../components/chat/ReactionPicker';
 import { useStickToEnd } from '../../components/chat/useStickToEnd';
 import type { ChatImage, ChatMessage, Reactions } from '../../systems/chat/types';
 import { applyReactions, reactionPills } from '../../systems/chat/reactions';
+import { extractPlaylistId } from '../../systems/room/playlistLink';
 import type { GifResult } from '../../services/gifs';
 import { API_URL } from '../../services/api';
 import CinemaStage from '../../components/cinema/CinemaStage';
@@ -134,16 +135,6 @@ const extractVideoId = (input: string): string | null => {
         if (m) return m[1];
     }
     return /^[\w-]{11}$/.test(trimmed) ? trimmed : null;
-};
-
-// Extracts a playlist ID from playlist links (youtube.com/playlist?list=...).
-// Links that also contain a video ID (watch?v=...&list=...) are treated as a
-// single video by extractVideoId, so the video wins there.
-const extractPlaylistId = (input: string): string | null => {
-    const trimmed = input.trim();
-    if (!trimmed || !/youtu(\.be|be\.com)/.test(trimmed)) return null;
-    const m = trimmed.match(/[?&]list=([\w-]+)/);
-    return m ? m[1] : null;
 };
 
 const QUEUE_FOLDED_KEY = 'musicrooms.queueFolded';
@@ -851,7 +842,7 @@ export default function Room() {
             <View className="flex-row">
                 <TextInput
                     className={`flex-1 min-w-0 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
-                    placeholder="Search a song, or paste a YouTube link"
+                    placeholder="Search a song, or paste a YouTube or Spotify link"
                     placeholderTextColor="#666"
                     value={videoInput}
                     onChangeText={setVideoInput}
