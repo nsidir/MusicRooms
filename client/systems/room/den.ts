@@ -7,12 +7,12 @@ import { Palette, colorVars } from './settings';
 
 /** Outlines, and the ink on paper. */
 export const INK = '#3A2019';
-export const INK_SOFT = '#6D4A3C';
-export const PAPER = '#FDF1DA';
-export const LAMP = '#FFD99A';
+export const INK_SOFT = '#5A3A2D';
+/** Aged paper: light enough for ink, close enough to the wood around it. */
+export const PAPER = '#D9BC96';
 export const WALL = '#5A332C';
 /** Handwriting on paper. */
-export const RUST = '#8F3F2C';
+export const RUST = '#7A2F20';
 
 /** Dark wood with cream text. The accent follows the room's palette. */
 export const woodVars = (palette: Palette) => colorVars({
@@ -23,10 +23,10 @@ export const woodVars = (palette: Palette) => colorVars({
     pill: '#5B3527', handoff: '#5B3527',
 });
 
-/** The notebook: cream paper with dark ink. */
+/** The notebook: aged paper with dark ink. */
 export const PAPER_VARS = colorVars({
-    primary: '#A4513C', dark: '#F5E3C3', surface: PAPER,
-    white: INK, 'gray-200': INK, 'gray-300': '#4A2D22', 'gray-400': INK_SOFT,
-    'gray-500': '#77533F', 'gray-600': '#77533F', 'gray-700': '#D9B48C', 'gray-800': '#ECD9B9',
-    'green-400': '#3F6B2F', pill: '#ECD9B9', handoff: '#ECD9B9',
+    primary: '#9A4430', dark: '#CBAB83', surface: PAPER,
+    white: INK, 'gray-200': INK, 'gray-300': '#432820', 'gray-400': INK_SOFT,
+    'gray-500': '#5E3E2F', 'gray-600': '#5E3E2F', 'gray-700': '#A97C58', 'gray-800': '#C6A57D',
+    'green-400': '#2F5522', pill: '#C6A57D', handoff: '#C6A57D',
 });

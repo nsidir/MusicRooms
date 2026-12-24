@@ -4,17 +4,21 @@
  * the seat over on request, one shared queue.
  */
 
+import { DEFAULT_DECOR, roomDecor } from './decor';
+
 export type Visibility = 'public' | 'private';
 export type ContentType = 'all' | 'music' | 'youtube' | 'movies';
 export type SeatMode = 'request' | 'steal' | 'both';
 
-export type RoomStyle = 'classic' | 'den' | 'chat';
+export type RoomStyle = 'classic' | 'den' | 'chat' | 'christmas';
 
 export interface RoomTheme {
     style: RoomStyle;
     palette: string;
     /** An uploaded image (/api/uploads/…) or an https URL. */
     backgroundUrl: string | null;
+    /** Cozy den: ids of its decorations (see decor.ts). */
+    decor: string[];
 }
 
 export interface RoomSettings {
@@ -33,7 +37,7 @@ export const MAX_DJS = 5;
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
     visibility: 'public',
-    theme: { style: 'classic', palette: 'default', backgroundUrl: null },
+    theme: { style: 'classic', palette: 'default', backgroundUrl: null, decor: DEFAULT_DECOR },
     content: 'all',
     genre: 'any',
     hideVideo: false,
@@ -77,8 +81,9 @@ export const paletteById = (id: string | undefined): Palette =>
 
 export const STYLES: { id: RoomStyle; name: string; hint: string }[] = [
     { id: 'classic', name: 'Classic', hint: 'The original room' },
-    { id: 'den', name: 'Cozy den', hint: 'A wooden radio, a cat and a notebook' },
+    { id: 'den', name: 'Cozy den', hint: 'A wooden radio and a notebook, with decorations you pick' },
     { id: 'chat', name: 'Group chat', hint: 'The conversation first, songs in it' },
+    { id: 'christmas', name: 'Christmas', hint: 'The original room with lights, a garland and falling snow' },
 ];
 
 export const CONTENT_OPTIONS: { id: ContentType; label: string; hint: string }[] = [
@@ -133,6 +138,7 @@ export const normalizeSettings = (s: Partial<RoomSettings> | undefined): RoomSet
     };
     // A style this client doesn't know (a newer server) is the original look
     if (!STYLES.some(s => s.id === merged.theme.style)) merged.theme.style = 'classic';
+    merged.theme.decor = roomDecor(merged.theme.decor).map(d => d.id);
     const lists = merged.personalLists && merged.content !== 'movies';
     return {
         ...merged,
