@@ -20,7 +20,6 @@ export const GARDEN: World = {
         handoff: '#3C6A42',
     },
     strip: { wide: 196, phone: 168 },
-    hint: 'Pick a seed, plant it, and water it together',
     defaults: ['view-meadow', 'top-wisteria', 'dandelions', 'birdhouse', 'gnome', 'bunny', 'fountain', 'windmill', 'butterfly', 'bee', 'bluebird'],
     decorations: [
         view('view-meadow', 'Meadow'),

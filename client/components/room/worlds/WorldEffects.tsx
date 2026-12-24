@@ -1,49 +1,41 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
-import { Image, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 import Animated, { CSSAnimationKeyframes, useReducedMotion } from 'react-native-reanimated';
 import { snowflakes } from '../../../systems/room/christmas';
 import type { WorldId } from '../../../systems/room/worlds';
 import { DRIFT_ART } from '../decorArt';
-import { useRoomStyle } from '../roomStyle';
 import { WORLD_ART } from './art';
 import { PARTY } from './looks';
 import { loop, once } from './motion';
 import { useHype } from './useHype';
 import { usePassing, useRoomPlay } from './usePlay';
 
-const COUNT = 3;
-const LAUNCH_MS = 8000;
+const FLIGHT = 3;
+/** Fireworks are drawn for a page; in the scene they are this much smaller. */
+const SHELL_SCALE = 0.36;
 
-const TICK: CSSAnimationKeyframes = { '0%': { opacity: 0, transform: [{ scale: 2 }] }, '25%': { opacity: 1, transform: [{ scale: 1 }] }, '80%': { opacity: 1, transform: [{ scale: 1 }] }, '100%': { opacity: 0, transform: [{ scale: 0.6 }] } };
 const FLICKER: CSSAnimationKeyframes = { from: { transform: [{ scaleY: 0.85 }] }, to: { transform: [{ scaleY: 1.2 }] } };
 const PUFF: CSSAnimationKeyframes = { '0%': { opacity: 0.85, transform: [{ scale: 0.3 }] }, '100%': { opacity: 0, transform: [{ scale: 2.6 }] } };
 const SHAKE: CSSAnimationKeyframes = { from: { transform: [{ translateX: -2 }] }, to: { transform: [{ translateX: 2 }] } };
 
-/** Three, two, one, and the rocket goes up the page. */
-function Launch({ by, width, height }: { by: string; width: number; height: number }) {
+/** A rocket goes up through the scene. */
+function Launch({ width, height }: { width: number; height: number }) {
     const still = useReducedMotion();
-    const { titleFont } = useRoomStyle();
     const fly = useMemo((): CSSAnimationKeyframes => ({
-        '0%': { transform: [{ translateY: 0 }, { rotate: '0deg' }] }, '20%': { transform: [{ translateY: -height * 0.06 }, { rotate: '1deg' }] },
-        '100%': { transform: [{ translateY: -height - 260 }, { rotate: '6deg' }] },
+        '0%': { transform: [{ translateY: 110 }, { rotate: '0deg' }] }, '25%': { transform: [{ translateY: 20 }, { rotate: '1deg' }] },
+        '100%': { transform: [{ translateY: -height - 120 }, { rotate: '6deg' }] },
     }), [height]);
     if (still) return null;
     return (
         <>
-            {[3, 2, 1].map((n, i) => (
-                <Animated.View key={n} style={[{ position: 'absolute', left: 0, right: 0, top: height * 0.4, alignItems: 'center' }, once(TICK, 1, i)]}>
-                    <Text style={{ color: '#FFF1B8', fontSize: 96, fontFamily: titleFont, fontWeight: titleFont ? undefined : '800', textShadowColor: 'rgba(255, 143, 163, 0.9)', textShadowRadius: 24 }}>{n}</Text>
-                    <Text style={{ color: '#F4F6FF', fontSize: 14 }}>{by} is launching the rocket</Text>
-                </Animated.View>
+            {[-24, -9, 6, 20].map((x, i) => (
+                <Animated.View key={x} style={[{ position: 'absolute', left: width / 2 + x - 12, bottom: -8, width: 24, height: 24, borderRadius: 12, backgroundColor: '#D9DEF2' }, once(PUFF, 1.8, 0.3 + i * 0.12)]} />
             ))}
-            {[-46, -18, 12, 40].map((x, i) => (
-                <Animated.View key={x} style={[{ position: 'absolute', left: width / 2 + x - 24, bottom: -20, width: 48, height: 48, borderRadius: 24, backgroundColor: '#D9DEF2' }, once(PUFF, 1.8, COUNT + i * 0.12)]} />
-            ))}
-            <Animated.View style={[{ position: 'absolute', left: width / 2 - 48, bottom: 10, width: 96 }, once(fly, 3.6, COUNT, 'ease-in')]}>
+            <Animated.View style={[{ position: 'absolute', left: width / 2 - 24, bottom: 0, width: 48 }, once(fly, FLIGHT, 0, 'ease-in')]}>
                 <Animated.View style={loop(SHAKE, 0.07)}>
-                    <Image source={WORLD_ART.orbit.rocket} style={{ width: 96, height: 126 }} />
-                    <Animated.View style={[{ position: 'absolute', left: 26, top: 116, transformOrigin: [22, 0, 0] }, loop(FLICKER, 0.09)]}>
-                        <Image source={WORLD_ART.orbit.flame} style={{ width: 44, height: 72 }} />
+                    <Image source={WORLD_ART.orbit.rocket} style={{ width: 48, height: 63 }} />
+                    <Animated.View style={[{ position: 'absolute', left: 13, top: 58, transformOrigin: [11, 0, 0] }, loop(FLICKER, 0.09)]}>
+                        <Image source={WORLD_ART.orbit.flame} style={{ width: 22, height: 36 }} />
                     </Animated.View>
                 </Animated.View>
             </Animated.View>
@@ -51,22 +43,25 @@ function Launch({ by, width, height }: { by: string; width: number; height: numb
     );
 }
 
-/** Paper (or petals) raining over the page, once. */
-function Rain({ petals, height }: { petals?: boolean; height: number }) {
+type Shower = 'paper' | 'petals' | 'coins';
+
+/** Something raining through the scene, once. */
+function Rain({ of, height }: { of: Shower; height: number }) {
     const still = useReducedMotion();
-    const pieces = useMemo(() => snowflakes(petals ? 22 : 54).map((f, i) => {
+    const pieces = useMemo(() => snowflakes(of === 'petals' ? 14 : 34).map((f, i) => {
         const at = (part: number, side: number) => ({
-            transform: [{ translateX: side * f.sway * 2 }, { translateY: part * (height + 80) - 40 }, { rotate: `${part * 900 * (i % 2 ? 1 : -1)}deg` }],
+            transform: [{ translateX: side * f.sway * 2 }, { translateY: part * (height + 40) - 20 }, { rotate: `${part * 900 * (i % 2 ? 1 : -1)}deg` }],
         });
         const path: CSSAnimationKeyframes = { '0%': at(0, 0), '25%': at(0.3, 1), '50%': at(0.55, 0), '75%': at(0.78, -1), '100%': at(1, 0) };
         return { ...f, path };
-    }), [petals, height]);
+    }), [of, height]);
     if (still) return null;
     return pieces.map((f, i) => (
-        <Animated.View key={i} style={[{ position: 'absolute', top: 0, left: `${f.x * 100}%` }, once(f.path, 2.4 + f.start * 1.6, f.start * 0.7, 'linear')]}>
-            {petals
-                ? <Image source={DRIFT_ART.petals[i % 2]} style={{ width: 13 + f.size, height: 13 + f.size }} resizeMode="contain" />
-                : <View style={{ width: 7 + (i % 3) * 2, height: 11, borderRadius: i % 4 ? 1 : 6, backgroundColor: PARTY[i % PARTY.length] }} />}
+        <Animated.View key={i} style={[{ position: 'absolute', top: 0, left: `${f.x * 100}%` }, once(f.path, 1.6 + f.start, f.start * 0.7, 'linear')]}>
+            {of === 'petals'
+                ? <Image source={DRIFT_ART.petals[i % 2]} style={{ width: 9 + f.size, height: 9 + f.size }} resizeMode="contain" />
+                : of === 'coins' ? <View style={{ width: 11, height: 11, borderRadius: 6, borderWidth: 2, borderColor: '#D9902A', backgroundColor: '#FFE14D' }} />
+                : <View style={{ width: 4 + (i % 3) * 2, height: 7, borderRadius: i % 4 ? 1 : 6, backgroundColor: PARTY[i % PARTY.length] }} />}
         </Animated.View>
     ));
 }
@@ -96,7 +91,7 @@ function Shell({ x, y, color, delay }: { x: number; y: number; color: string; de
         return () => clearTimeout(timer);
     }, [delay]);
     return (
-        <View style={{ position: 'absolute', left: x, top: y }}>
+        <View style={{ position: 'absolute', left: x, top: y, transform: [{ scale: SHELL_SCALE }] }}>
             <Animated.View style={[{ position: 'absolute', left: -2, width: 4, height: 14, borderRadius: 2, backgroundColor: color }, once(RISE, 0.7, delay)]} />
             {burst && SPARKS.map(({ path, outer }, i) => (
                 <Animated.View
@@ -111,23 +106,23 @@ function Shell({ x, y, color, delay }: { x: number; y: number; color: string; de
     );
 }
 
-/** What people's acts do to the whole page. Touches go through it. */
-export const WorldEffects = memo(function WorldEffects({ world }: { world: WorldId }) {
-    const { width, height } = useWindowDimensions();
+/** What people's acts bring into the scene. Touches go through it. */
+export const WorldEffects = memo(function WorldEffects({ world, width, height }: { world: WorldId; width: number; height: number }) {
     const still = useReducedMotion();
-    const [launches, addLaunch] = usePassing<{ by: string }>(LAUNCH_MS);
-    const [rains, addRain] = usePassing<{ petals?: boolean }>(4800);
+    const [launches, addLaunch] = usePassing(FLIGHT * 1000 + 200);
+    const [rains, addRain] = usePassing<{ of: Shower }>(3400);
     const [shows, addShow] = usePassing(4800);
     useHype(() => { if (world === 'stage') addShow({}, 1); });
-    useRoomPlay(({ act, username }) => {
-        if (act === 'launch') addLaunch({ by: username }, 1);
-        if (act === 'confetti') addRain({}, 3);
-        if (act === 'harvest') addRain({ petals: true }, 2);
+    useRoomPlay(({ act }) => {
+        if (act === 'launch') addLaunch({}, 1);
+        if (act === 'confetti') addRain({ of: 'paper' }, 3);
+        if (act === 'harvest') addRain({ of: 'petals' }, 2);
+        if (act === 'coins') addRain({ of: 'coins' }, 3);
     });
     return (
-        <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { overflow: 'hidden', zIndex: 55 }]}>
-            {launches.map(l => <Launch key={l.key} by={l.by} width={width} height={height} />)}
-            {rains.map(r => <Rain key={r.key} petals={r.petals} height={height} />)}
+        <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}>
+            {launches.map(l => <Launch key={l.key} width={width} height={height} />)}
+            {rains.map(r => <Rain key={r.key} of={r.of} height={height} />)}
             {!still && shows.map(s => SHELLS.map((shell, i) => (
                 <Shell key={`${s.key}-${i}`} x={shell.x * width} y={shell.y * height} color={PARTY[i % PARTY.length]} delay={i * 0.33} />
             )))}

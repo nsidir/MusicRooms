@@ -20,7 +20,6 @@ export const STAGE: World = {
         handoff: '#3A2563',
     },
     strip: { wide: 158, phone: 126 },
-    hint: 'Hype the show: fill the bar for fireworks',
     defaults: ['view-stadium', 'top-truss', 'spots', 'amps', 'guitarist', 'singer', 'drummer', 'bassist', 'balloon', 'beachball'],
     decorations: [
         view('view-stadium', 'Stadium'),

@@ -20,7 +20,6 @@ export const ORBIT: World = {
         handoff: '#2C3170',
     },
     strip: { wide: 150, phone: 118 },
-    hint: 'Tap two stars to join them, or launch the rocket',
     defaults: ['view-moon', 'top-planets', 'meteors', 'dish', 'lander', 'robot', 'flag', 'rover', 'spacedog', 'ufo', 'astronaut'],
     decorations: [
         view('view-moon', 'Moon'),

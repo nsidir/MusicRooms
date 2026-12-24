@@ -55,11 +55,11 @@ export const STYLES: { id: RoomStyle; name: string; hint: string }[] = [
     { id: 'den', name: 'Cozy den', hint: 'A wooden radio and a notebook, with decorations you pick' },
     { id: 'chat', name: 'Group chat', hint: 'The conversation first, songs in it' },
     { id: 'christmas', name: 'Christmas', hint: 'The original room with lights, a garland and falling snow' },
-    { id: 'reef', name: 'Under the sea', hint: 'An aquarium over the player: feed the fish together' },
-    { id: 'orbit', name: 'Space station', hint: 'A base among the stars: draw constellations, launch the rocket' },
-    { id: 'arcade', name: 'Neon arcade', hint: "Neon and pixels, with a game to play and the room's high score to beat" },
-    { id: 'garden', name: 'Garden', hint: 'Plant, water and harvest flower beds the whole room shares' },
-    { id: 'stage', name: 'Live stage', hint: 'An animal band and a crowd: throw confetti and fill the hype bar' },
+    { id: 'reef', name: 'Under the sea', hint: 'An aquarium over the player' },
+    { id: 'orbit', name: 'Space station', hint: 'A base among the stars' },
+    { id: 'arcade', name: 'Neon arcade', hint: 'Neon, pixels and machines' },
+    { id: 'garden', name: 'Garden', hint: 'Flower beds the whole room looks after' },
+    { id: 'stage', name: 'Live stage', hint: 'An animal band and a crowd' },
 ];
 
 export const CONTENT_OPTIONS: { id: ContentType; label: string; hint: string }[] = [

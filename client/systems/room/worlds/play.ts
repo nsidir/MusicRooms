@@ -2,7 +2,7 @@
  * What people do together in a world: the acts of the `room_play` event and
  * what the room keeps of them (mirrors server/services/roomPlay.js).
  */
-export type Act = 'feed' | 'link' | 'launch' | 'score' | 'plant' | 'water' | 'harvest' | 'confetti' | 'flames' | 'phones' | 'wave' | 'light';
+export type Act = 'feed' | 'link' | 'launch' | 'coins' | 'plant' | 'water' | 'harvest' | 'confetti' | 'flames' | 'phones' | 'wave' | 'light';
 
 /** An act as everyone in the room receives it. */
 export interface PlayEvent {
@@ -14,7 +14,6 @@ export interface PlayEvent {
     /** link: two stars. */
     a?: number;
     b?: number;
-    score?: number;
     plot?: number;
     seed?: Seed;
     /** light: index in LIGHTS. */
@@ -32,16 +31,9 @@ export const WET_MS = 6000;
 
 export interface Garden {
     plots: ({ seed: Seed; stage: number; wateredAt: number } | null)[];
-    harvested: number;
 }
 
-export const EMPTY_GARDEN: Garden = { plots: Array(PLOTS).fill(null), harvested: 0 };
-
-/** The room's best score in the arcade's game. */
-export interface HighScore {
-    score: number;
-    name: string;
-}
+export const EMPTY_GARDEN: Garden = { plots: Array(PLOTS).fill(null) };
 
 /** The spotlights' colours. */
 export const LIGHTS = ['#FFE14D', '#FF4FA3', '#3BE8FF', '#5DFF9B', '#A56BFF'];

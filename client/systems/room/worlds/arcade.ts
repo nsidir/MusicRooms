@@ -20,7 +20,6 @@ export const ARCADE: World = {
         handoff: '#3A2070',
     },
     strip: { wide: 150, phone: 130 },
-    hint: 'Catch the notes, mind the bugs',
     defaults: ['view-sunset', 'top-zigzag', 'pixels', 'cabinet', 'claw', 'neon-flamingo', 'boombox', 'jukebox', 'joystick', 'ghost', 'invader'],
     decorations: [
         view('view-sunset', 'Sunset grid'),

@@ -1,4 +1,4 @@
-/** The space station's sky: stars people join with lines, and names for what they draw. */
+/** The space station's sky: stars people join with lines. */
 
 export interface Star {
     /** 0..1 across and down the scene. */
@@ -22,23 +22,3 @@ export const STARS: Star[] = Array.from({ length: COLUMNS * ROWS }, (_, i) => {
 });
 
 export type Link = [number, number];
-
-/** Stars joined together before they get a name. */
-export const NAMED_FROM = 5;
-
-const FIRST = ['Lazy', 'Dancing', 'Great', 'Sleepy', 'Lost', 'Golden', 'Hungry', 'Singing', 'Upside-down', 'Tiny', 'Royal', 'Dizzy'];
-const SECOND = ['Llama', 'Teapot', 'Saxophone', 'Whale', 'Pancake', 'Dragon', 'Sock', 'Octopus', 'Headphones', 'Hedgehog', 'Croissant', 'Kite'];
-
-/** Every group of joined stars that is big enough, with its name: the same stars have the same one. */
-export const constellations = (links: Link[]): { stars: number[]; name: string }[] => {
-    const group = new Map<number, Set<number>>();
-    for (const [a, b] of links) {
-        const joined = new Set([a, b, ...(group.get(a) || []), ...(group.get(b) || [])]);
-        for (const star of joined) group.set(star, joined);
-    }
-    return [...new Set(group.values())].filter(stars => stars.size >= NAMED_FROM).map(set => {
-        const stars = [...set].sort((a, b) => a - b);
-        const code = stars.reduce((sum, star) => (sum * 31 + star + 7) % 9973, 1);
-        return { stars, name: `The ${FIRST[code % FIRST.length]} ${SECOND[Math.floor(code / FIRST.length) % SECOND.length]}` };
-    });
-};

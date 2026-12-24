@@ -18,8 +18,6 @@ export interface World {
     colors: Record<string, string>;
     /** Height of the strip over the player, px. */
     strip: { wide: number; phone: number };
-    /** What to do in the strip. */
-    hint: string;
     /** Decorations until the owner picks. */
     defaults: string[];
     decorations: Decoration[];

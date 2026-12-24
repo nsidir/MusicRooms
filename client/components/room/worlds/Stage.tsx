@@ -1,16 +1,18 @@
 import React, { memo, useState } from 'react';
-import { Image, Text, TouchableOpacity, View } from 'react-native';
+import { Image, Pressable, View } from 'react-native';
 import Animated, { CSSAnimationKeyframes, useReducedMotion } from 'react-native-reanimated';
 import { LIGHTS } from '../../../systems/room/worlds/play';
 import { WORLD_ART } from './art';
 import { Beam } from './Beam';
 import { loop, once } from './motion';
-import { BarButton, Scene, WorldProps } from './Scene';
-import { useHype } from './useHype';
+import { Scene, WorldProps } from './Scene';
 import { play, usePassing, useRoomPlay } from './usePlay';
 
 const CROWD = { width: 480, height: 56 };
 const PARTS = 10;
+/** What sets off flames and phones; the rest throws confetti. */
+const FLAMES = ['firepot', 'amps', 'drummer'];
+const PHONES = ['fan', 'palm', 'bigstar', 'singer'];
 
 const JUMP: CSSAnimationKeyframes = { from: { transform: [{ translateY: 5 }] }, to: { transform: [{ translateY: -4 }] } };
 const WAVE: CSSAnimationKeyframes = { '0%': { transform: [{ translateY: 0 }] }, '45%': { transform: [{ translateY: -24 }] }, '100%': { transform: [{ translateY: 0 }] } };
@@ -23,11 +25,11 @@ const PHONE: CSSAnimationKeyframes = { from: { transform: [{ rotate: '-18deg' }]
 const SHOW: CSSAnimationKeyframes = { '0%': { opacity: 0 }, '12%': { opacity: 1 }, '80%': { opacity: 1 }, '100%': { opacity: 0 } };
 
 /** The first rows: in parts, so a wave can go through them. */
-const Crowd = memo(function Crowd({ width, playing, wave }: { width: number; playing: boolean; wave: number }) {
+const Crowd = memo(function Crowd({ width, playing, wave, onPress }: { width: number; playing: boolean; wave: number; onPress: () => void }) {
     const still = useReducedMotion();
     const part = width / PARTS;
     return (
-        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: -16, height: CROWD.height }}>
+        <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel="The crowd" style={{ position: 'absolute', left: 0, right: 0, bottom: -16, height: CROWD.height }}>
             {Array.from({ length: PARTS }, (_, i) => (
                 <Animated.View key={`${i}-${wave}`} style={[{ position: 'absolute', left: i * part, width: part + 0.5, height: CROWD.height }, wave && !still ? once(WAVE, 0.6, i * 0.11) : null]}>
                     <Animated.View style={playing && !still ? loop(JUMP, 0.32, { delay: -(i % 3) * 0.09 }) : null}>
@@ -39,14 +41,13 @@ const Crowd = memo(function Crowd({ width, playing, wave }: { width: number; pla
                     </Animated.View>
                 </Animated.View>
             ))}
-        </View>
+        </Pressable>
     );
 });
 
-/** Pads anyone can hit. Every hit makes the crowd louder, and at the top there are fireworks (WorldEffects). */
+/** Tap the band, the fire, the crowd or the backdrop. Every tap makes the crowd louder, and at the top there are fireworks (WorldEffects). */
 export function Stage(props: WorldProps) {
     const still = useReducedMotion();
-    const hype = useHype();
     const [light, setLight] = useState(0);
     const [wave, setWave] = useState(0);
     const [flames, addFlames] = usePassing(1300);
@@ -57,8 +58,6 @@ export function Stage(props: WorldProps) {
         if (event.act === 'flames') addFlames({}, 1);
         if (event.act === 'phones') addPhones({}, 1);
     });
-    const pad = (label: string, icon: React.ComponentProps<typeof BarButton>['icon'], act: 'confetti' | 'flames' | 'phones' | 'wave', color: string) =>
-        <BarButton label={label} icon={icon} color={color} onPress={() => play(props.roomId, act)} />;
     return (
         <Scene
             {...props}
@@ -78,7 +77,7 @@ export function Stage(props: WorldProps) {
                             ))}
                         </View>
                     ))}
-                    <Crowd width={width} playing={props.playing} wave={wave} />
+                    <Crowd width={width} playing={props.playing} wave={wave} onPress={() => play(props.roomId, 'wave')} />
                     {phones.map(p => (
                         <Animated.View key={p.key} pointerEvents="none" style={[{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 44 }, once(SHOW, 6, 0, 'linear')]}>
                             {Array.from({ length: phone ? 12 : 26 }, (_, i) => (
@@ -90,32 +89,9 @@ export function Stage(props: WorldProps) {
                     ))}
                 </>
             )}
-            bar={
-                <>
-                    {pad('Confetti', 'sparkles', 'confetti', '#FFE14D')}
-                    {pad('Flames', 'flame', 'flames', '#FF8A3C')}
-                    {pad('Phones up', 'phone-portrait', 'phones', '#BFE6FF')}
-                    {pad('Wave', 'hand-left', 'wave', '#5DFF9B')}
-                    <View className="flex-row" style={{ gap: 6, marginHorizontal: 4 }}>
-                        {LIGHTS.map((color, i) => (
-                            <TouchableOpacity
-                                key={color}
-                                onPress={() => play(props.roomId, 'light', { color: i })}
-                                accessibilityRole="radio"
-                                accessibilityState={{ checked: light === i }}
-                                accessibilityLabel={`Light ${i + 1}`}
-                                style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: color, borderWidth: 3, borderColor: light === i ? '#FFFFFF' : '#2E2844' }}
-                            />
-                        ))}
-                    </View>
-                    <View className="flex-row items-center flex-1" style={{ minWidth: 130 }} accessibilityLabel={`Hype ${Math.round(hype)} of 100`}>
-                        <Text className="text-white text-xs font-bold mr-2">HYPE</Text>
-                        <View style={{ flex: 1, height: 12, borderRadius: 6, backgroundColor: '#2E2844', overflow: 'hidden' }}>
-                            <Animated.View style={{ height: 12, borderRadius: 6, width: `${hype}%`, backgroundColor: hype > 75 ? '#FF4F5E' : hype > 40 ? '#FF8A3C' : '#FFE14D', transitionProperty: 'width', transitionDuration: '0.35s' }} />
-                        </View>
-                    </View>
-                </>
-            }
+            onPress={() => play(props.roomId, 'light', { color: (light + 1) % LIGHTS.length })}
+            pressLabel="Change the lights"
+            onTap={id => play(props.roomId, FLAMES.includes(id) ? 'flames' : PHONES.includes(id) ? 'phones' : 'confetti')}
         />
     );
 }

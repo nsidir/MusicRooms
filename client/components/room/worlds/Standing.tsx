@@ -27,7 +27,7 @@ const DANCE: Record<string, { move: CSSAnimationKeyframes; seconds: number; alte
     Stage: { move: THUMP, seconds: 0.5, alternate: true },
 };
 
-const Thing = memo(function Thing({ world, item, index, scale, playing }: { world: WorldId; item: Decoration; index: number; scale: number; playing: boolean }) {
+const Thing = memo(function Thing({ world, item, index, scale, playing, onTap }: { world: WorldId; item: Decoration; index: number; scale: number; playing: boolean; onTap?: (id: string) => void }) {
     const still = useReducedMotion();
     const [taps, setTaps] = useState(0);
     const width = item.width * scale;
@@ -36,7 +36,7 @@ const Thing = memo(function Thing({ world, item, index, scale, playing }: { worl
     return (
         <View style={{ width, height }}>
             <Animated.View style={dance ? { transformOrigin: [width / 2, height, 0], ...loop(dance.move, dance.seconds, { alternate: dance.alternate, delay: -index * 0.17 }) } : null}>
-                <Pressable onPress={() => setTaps(n => n + 1)} accessibilityRole="button" accessibilityLabel={item.name}>
+                <Pressable onPress={() => { setTaps(n => n + 1); onTap?.(item.id); }} accessibilityRole="button" accessibilityLabel={item.name}>
                     <Hop count={taps}>
                         <Image source={WORLD_ART[world][item.id]} style={{ width, height }} resizeMode="contain" />
                     </Hop>
@@ -48,7 +48,7 @@ const Thing = memo(function Thing({ world, item, index, scale, playing }: { worl
 });
 
 /** What stands in the scene, spread along the ground. */
-export const Standing = memo(function Standing({ world, items, playing, width, lift, most }: { world: WorldId; items: Decoration[]; playing: boolean; width: number; lift: number; most: number }) {
+export const Standing = memo(function Standing({ world, items, playing, width, lift, most, onTap }: { world: WorldId; items: Decoration[]; playing: boolean; width: number; lift: number; most: number; onTap?: (id: string) => void }) {
     const room = width - 28;
     const fit = shelfLayout(items, room / most);
     const scale = Math.min(fit.scale, 1) * most;
@@ -56,7 +56,7 @@ export const Standing = memo(function Standing({ world, items, playing, width, l
         <View pointerEvents="box-none" style={{ position: 'absolute', left: 14, right: 14, bottom: lift, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-evenly' }}>
             {items.map((item, i) => (
                 <View key={item.id} style={{ marginLeft: i && fit.gap < 0 ? fit.gap * most : 0 }}>
-                    <Thing world={world} item={item} index={i} scale={scale} playing={playing} />
+                    <Thing world={world} item={item} index={i} scale={scale} playing={playing} onTap={onTap} />
                 </View>
             ))}
         </View>

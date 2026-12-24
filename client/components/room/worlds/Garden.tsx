@@ -1,17 +1,17 @@
-import React, { useState } from 'react';
-import { Image, Pressable, TouchableOpacity, View } from 'react-native';
+import React from 'react';
+import { Image, Pressable, View } from 'react-native';
 import Animated, { CSSAnimationKeyframes, useReducedMotion } from 'react-native-reanimated';
-import { Ionicons } from '@expo/vector-icons';
-import { WORLDS } from '../../../systems/room/worlds';
-import { BLOOM, EMPTY_GARDEN, SEEDS, Seed, WET_MS } from '../../../systems/room/worlds/play';
+import { BLOOM, EMPTY_GARDEN, SEEDS, WET_MS } from '../../../systems/room/worlds/play';
 import { WORLD_ART } from './art';
 import { SPARKS } from './looks';
-import { Hop, Sparks, loop, once } from './motion';
-import { BarText, Scene, Size, WorldProps } from './Scene';
+import { Sparks, loop, once } from './motion';
+import { Scene, Size, WorldProps } from './Scene';
 import { play, usePassing, useRoomPlay } from './usePlay';
 
 const ART = WORLD_ART.garden;
 const BED = { width: 56, height: 70 };
+
+const anySeed = () => SEEDS[Math.floor(Math.random() * SEEDS.length)];
 
 const POUR: CSSAnimationKeyframes = {
     '0%': { opacity: 0, transform: [{ rotate: '0deg' }] }, '15%': { opacity: 1, transform: [{ rotate: '-28deg' }] },
@@ -34,31 +34,27 @@ function Watering({ scale }: { scale: number }) {
     );
 }
 
-/** Six beds everyone looks after: plant, water three times, pick. They stay in the room. */
+/** Six beds everyone looks after. Tap one: something is planted, watered, and picked when it blooms. They stay in the room. */
 export function Garden(props: WorldProps) {
     const still = useReducedMotion();
-    const { plots, harvested } = props.garden || EMPTY_GARDEN;
-    const [seed, setSeed] = useState<Seed>('sunflower');
+    const { plots } = props.garden || EMPTY_GARDEN;
     const [watered, addWatered] = usePassing<{ plot: number }>(1700);
     const [wet, addWet] = usePassing<{ plot: number }>(WET_MS);
     const [picked, addPicked] = usePassing<{ plot: number }>(900);
-    const [note, setNote] = useState<string | null>(null);
     useRoomPlay(event => {
-        const { act, username, plot } = event;
+        const { act, plot } = event;
         if (plot === undefined) return;
         if (act === 'water') {
             addWatered({ plot });
             addWet({ plot });
         }
         if (act === 'harvest') addPicked({ plot });
-        setNote(act === 'plant' ? `${username} planted a ${event.seed}` : act === 'water' ? `${username} watered bed ${plot + 1}` : `${username} picked bed ${plot + 1}`);
     });
     const tap = (plot: number) => {
         const bed = plots[plot];
-        if (!bed) play(props.roomId, 'plant', { plot, seed });
+        if (!bed) play(props.roomId, 'plant', { plot, seed: anySeed() });
         else if (bed.stage >= BLOOM) play(props.roomId, 'harvest', { plot });
-        else if (wet.some(w => w.plot === plot)) setNote('That one is still wet. Give it a few seconds');
-        else play(props.roomId, 'water', { plot });
+        else if (!wet.some(w => w.plot === plot)) play(props.roomId, 'water', { plot });
     };
 
     const beds = ({ width, phone }: Size) => {
@@ -73,7 +69,7 @@ export function Garden(props: WorldProps) {
                             key={plot}
                             onPress={() => tap(plot)}
                             accessibilityRole="button"
-                            accessibilityLabel={`Bed ${plot + 1}: ${!bed ? `empty, plant a ${seed}` : ready ? `${bed.seed}, ready to pick` : `${bed.seed}, water it`}`}
+                            accessibilityLabel={`Bed ${plot + 1}: ${!bed ? 'empty' : ready ? `${bed.seed}, ready to pick` : `${bed.seed}, water it`}`}
                             style={{ width: BED.width * scale, height: BED.height * scale, justifyContent: 'flex-end' }}
                         >
                             {/* The earth, darker when wet */}
@@ -82,18 +78,7 @@ export function Garden(props: WorldProps) {
                                 <Animated.View key={bed.stage} style={[{ transformOrigin: [BED.width * scale / 2, BED.height * scale, 0] }, still ? null : ready ? loop(READY, 1.1, { delay: -plot * 0.3 }) : once(GROW, 0.6)]}>
                                     <Image source={ready ? ART[`grow-${bed.seed}`] : ART[`grow-${bed.stage}`]} style={{ width: BED.width * scale, height: BED.height * scale }} />
                                 </Animated.View>
-                            ) : (
-                                <View style={{ alignItems: 'center', marginBottom: 20 * scale }}>
-                                    <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: 'rgba(28, 58, 38, 0.75)', borderWidth: 1.5, borderColor: '#EAF1D6', alignItems: 'center', justifyContent: 'center' }}>
-                                        <Ionicons name="add" size={15} color="#FBFBEA" />
-                                    </View>
-                                </View>
-                            )}
-                            {bed && !ready && !isWet && (
-                                <View pointerEvents="none" style={{ position: 'absolute', right: -4, top: 14 * scale, width: 18, height: 18, borderRadius: 9, backgroundColor: 'rgba(28, 58, 38, 0.8)', alignItems: 'center', justifyContent: 'center' }}>
-                                    <Ionicons name="water" size={11} color="#9FDCFF" />
-                                </View>
-                            )}
+                            ) : null}
                             {!still && watered.filter(w => w.plot === plot).map(w => <Watering key={w.key} scale={scale} />)}
                             {picked.filter(p => p.plot === plot).map(p => (
                                 <View key={p.key} pointerEvents="none" style={{ position: 'absolute', left: BED.width * scale / 2, top: 20 }}><Sparks colors={SPARKS.garden} scale={1.7} seconds={0.9} /></View>
@@ -110,25 +95,6 @@ export function Garden(props: WorldProps) {
             world="garden"
             lift={56}
             front={beds}
-            bar={
-                <>
-                    {SEEDS.map(id => (
-                        <TouchableOpacity
-                            key={id}
-                            onPress={() => setSeed(id)}
-                            accessibilityRole="radio"
-                            accessibilityState={{ checked: seed === id }}
-                            accessibilityLabel={`Seed: ${id}`}
-                            className={`rounded-xl items-center justify-center ${seed === id ? 'bg-primary' : 'bg-dark'}`}
-                            style={{ width: 36, height: 36 }}
-                        >
-                            <Hop count={seed === id ? 1 : 0}><Image source={ART[`grow-${id}`]} style={{ width: 26, height: 32 }} resizeMode="contain" /></Hop>
-                        </TouchableOpacity>
-                    ))}
-                    <BarText>{note || WORLDS.garden.hint}</BarText>
-                    <BarText right>Picked so far: {harvested}</BarText>
-                </>
-            }
         />
     );
 }
