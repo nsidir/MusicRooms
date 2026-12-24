@@ -20,6 +20,7 @@ const {
     normalizeInviteCode
 } = require('./roomSettings');
 const rotation = require('./rotation');
+const { applyAct } = require('./roomPlay');
 
 const ROOM_TTL = 3600 * 24; // 24 hours in Redis for active room state
 
@@ -1012,6 +1013,14 @@ const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) =
     return { room, decorOnly };
 };
 
+/** Someone in the room did something in its world (see roomPlay.js) that the room keeps. Returns the room, or null. */
+const playInRoomUnlocked = async (roomId, act, username) => {
+    const room = await getRoom(roomId);
+    if (!room || !applyAct(room, act, username)) return null;
+    await saveRoom(roomId, room);
+    return room;
+};
+
 /** Owner: replace the invite code; people let in with the old one must use the new one next time. */
 const regenerateInviteCodeUnlocked = async (roomId, userId) => {
     const room = await getRoom(roomId);
@@ -1158,6 +1167,7 @@ const stopCinema = locked(stopCinemaUnlocked);
 const addCinemaToQueue = locked(addCinemaToQueueUnlocked);
 const takeFromQueue = locked(takeFromQueueUnlocked);
 const updateSettings = locked(updateSettingsUnlocked);
+const playInRoom = locked(playInRoomUnlocked);
 const regenerateInviteCode = locked(regenerateInviteCodeUnlocked);
 const listRemove = locked(listRemoveUnlocked);
 const listMove = locked(listMoveUnlocked);
@@ -1231,6 +1241,7 @@ module.exports = {
     findRoomByCode,
     publicRoomState,
     updateSettings,
+    playInRoom,
     regenerateInviteCode,
     listAdd,
     listAddMany,

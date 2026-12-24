@@ -85,6 +85,30 @@ test('decorating reaches the room without a chat notice; other option changes ha
     assert.deepEqual((await rs.getRoom('decor-room')).settings.theme.decor, ['kitten'], 'only the owner');
 });
 
+test('things to do in a world: for people in the room, in its style, and only what changes something', async () => {
+    await rs.createRoom('play-room', 'owner', 'Play', 'default', { theme: { style: 'garden' } });
+    const act = async (fields, socket = joiningSocket('ann', ['play-room'])) => {
+        const io = fakeIo();
+        await ctl.handleRoomPlay(io, socket, { roomId: 'play-room', ...fields });
+        return io.emitted.map(e => e.event);
+    };
+    assert.deepEqual(await act({ act: 'plant', plot: 1, seed: 'tulip' }, joiningSocket('eve')), [], 'not in the room');
+    assert.deepEqual(await act({ act: 'feed', x: 0.5 }), [], 'another style');
+    const planted = await act({ act: 'plant', plot: 1, seed: 'tulip' });
+    assert.ok(planted.includes('room_state') && planted.includes('room_play'));
+    assert.deepEqual(await act({ act: 'plant', plot: 1, seed: 'tulip' }), [], 'taken');
+    assert.equal((await rs.getRoom('play-room')).garden.plots[1].seed, 'tulip');
+
+    await rs.updateSettings('play-room', 'owner', { settings: { theme: { style: 'stage' } } });
+    const ann = joiningSocket('ann', ['play-room']);
+    assert.deepEqual(await act({ act: 'confetti' }, ann), ['room_play']);
+    assert.deepEqual(await act({ act: 'confetti' }, ann), [], 'too fast');
+    await rs.updateSettings('play-room', 'owner', { settings: { theme: { style: 'orbit' } } });
+    assert.deepEqual(await act({ act: 'launch' }), ['room_play']);
+    assert.deepEqual(await act({ act: 'launch' }), [], 'one rocket at a time');
+    assert.ok((await rs.getRoom('play-room')).garden.plots[1], 'the garden stays for when the style comes back');
+});
+
 test('only a music room can hide the video', () => {
     const music = sanitizeSettings({ content: 'music', hideVideo: true });
     assert.equal(music.hideVideo, true);
@@ -136,8 +160,8 @@ test('private rooms are unlisted and need the invite code', async () => {
 });
 
 /** A socket that records the Socket.IO rooms it joins. */
-const joiningSocket = (userId) => {
-    const rooms = new Set();
+const joiningSocket = (userId, inside = []) => {
+    const rooms = new Set(inside);
     return { ...fakeSocket(userId), rooms, join: (id) => rooms.add(id), leave: (id) => rooms.delete(id) };
 };
 

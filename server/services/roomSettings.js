@@ -17,7 +17,7 @@ const crypto = require('crypto');
  * }
  */
 
-const STYLES = ['classic', 'den', 'chat', 'christmas'];
+const STYLES = ['classic', 'den', 'chat', 'christmas', 'reef', 'orbit', 'arcade', 'garden', 'stage'];
 const PALETTES = ['default', 'ocean', 'forest', 'sunset', 'violet', 'gold', 'mono', 'neon'];
 // Cozy den decorations (mirrors client/systems/room/decor.ts)
 const DECORATIONS = [

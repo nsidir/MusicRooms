@@ -29,6 +29,7 @@ const {
     fetchPlaylist,
     publicRoomState,
     updateSettings,
+    playInRoom,
     regenerateInviteCode,
     listAdd,
     listAddMany,
@@ -43,6 +44,7 @@ const {
     resolveSteal
 } = require('../services/roomService');
 const { allowsTracks, allowsCinema, allowsMix, allowsRequest } = require('../services/roomSettings');
+const { KEPT, parseAct, styleOf } = require('../services/roomPlay');
 const { STEAL_WINDOW_MS } = require('../services/rotation');
 const savedListRepository = require('../repositories/savedListRepository');
 const cinemaCatalog = require('../services/cinema/catalogService');
@@ -874,6 +876,36 @@ const handleReact = async (io, socket, { roomId, messageId, emoji } = {}) => {
     if (result) io.to(roomId).emit('message_reactions', result);
 };
 
+/** Shortest time between two acts of one person, ms. */
+const PLAY_GAP_MS = 100;
+/** The rocket needs this long before it can start again, ms. */
+const LAUNCH_GAP_MS = 9000;
+const flying = new Set();
+
+/** Something to do in the room's world: { roomId, act, …the act's fields } (see roomPlay.js). Everyone in the room gets it. */
+const handleRoomPlay = async (io, socket, { roomId, ...input } = {}) => {
+    const now = Date.now();
+    if (!inRoom(socket, roomId) || now - (socket.playedAt || 0) < PLAY_GAP_MS) return;
+    const act = parseAct(input);
+    if (!act) return;
+    socket.playedAt = now;
+    const username = socket.user?.username || 'Someone';
+
+    if ((await getRoom(roomId))?.settings.theme.style !== styleOf(act.act)) return;
+    if (act.act === 'launch') {
+        if (flying.has(roomId)) return;
+        flying.add(roomId);
+        setTimeout(() => flying.delete(roomId), LAUNCH_GAP_MS).unref();
+    }
+    if (KEPT.includes(act.act)) {
+        const room = await playInRoom(roomId, act, username);
+        if (!room) return;
+        emitRoomState(io, roomId, room);
+        if (act.act === 'score') systemMessage(io, roomId, `${username} set the room's high score: ${act.score}`);
+    }
+    io.to(roomId).emit('room_play', { ...act, userId: socket.userId, username });
+};
+
 module.exports = {
     personalRoom,
     handleCreateRoom,
@@ -904,6 +936,7 @@ module.exports = {
     handleSetTempo,
     handleSendMessage,
     handleReact,
+    handleRoomPlay,
     handleCinemaPlay,
     handleCinemaQueue,
     handleCinemaStop,
