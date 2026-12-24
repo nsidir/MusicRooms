@@ -30,10 +30,11 @@ interface Props {
     height: number;
     /** Something to come to, 0..1 across (food), while it is there. */
     call?: number;
+    onTap?: (id: string) => void;
 }
 
 /** Goes from place to place by itself, comes when called, and turns over when tapped. */
-export const Mover = memo(function Mover({ world, item, index, scale, width, height, call }: Props) {
+export const Mover = memo(function Mover({ world, item, index, scale, width, height, call, onTap }: Props) {
     const still = useReducedMotion();
     const { speed, rest, top, bottom, bob } = HABITS[world];
     const w = item.width * scale;
@@ -74,7 +75,7 @@ export const Mover = memo(function Mover({ world, item, index, scale, width, hei
             }}
         >
             <Animated.View style={still ? null : loop(BOB, bob, { delay: -index * 0.6 })}>
-                <Pressable onPress={() => setTaps(n => n + 1)} accessibilityRole="button" accessibilityLabel={item.name}>
+                <Pressable onPress={() => { setTaps(n => n + 1); onTap?.(item.id); }} accessibilityRole="button" accessibilityLabel={item.name}>
                     <Hop count={taps} flip>
                         <Image source={WORLD_ART[world][item.id]} style={{ width: w, height: h, transform: [{ scaleX: mirrored ? -1 : 1 }] }} resizeMode="contain" />
                     </Hop>

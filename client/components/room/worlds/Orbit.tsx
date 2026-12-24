@@ -1,16 +1,14 @@
 import React, { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import Animated, { CSSAnimationKeyframes, useReducedMotion } from 'react-native-reanimated';
-import { WORLDS } from '../../../systems/room/worlds';
-import { Link, STARS, constellations } from '../../../systems/room/worlds/constellations';
-import { useRoomStyle } from '../roomStyle';
+import { Link, STARS } from '../../../systems/room/worlds/constellations';
 import { loop, once } from './motion';
-import { BarButton, BarText, Scene, Size, WorldProps } from './Scene';
+import { Scene, Size, WorldProps } from './Scene';
 import { play, usePassing, useRoomPlay } from './usePlay';
 
 const LINE_MS = 45000;
-const LAUNCH_MS = 9000;
 const MOST_LINES = 40;
+const LAUNCHERS = ['lander', 'dish', 'flag', 'beacon'];
 
 const TWINKLE: CSSAnimationKeyframes = { from: { opacity: 1, transform: [{ scale: 1 }] }, to: { opacity: 0.45, transform: [{ scale: 0.75 }] } };
 const DRAW: CSSAnimationKeyframes = { from: { opacity: 0 }, to: { opacity: 1 } };
@@ -38,37 +36,16 @@ function Lines({ links, width, height }: { links: Link[] } & Size) {
     );
 }
 
-/** What the joined stars are, under them. */
-function Names({ found, width, height, font }: { found: ReturnType<typeof constellations>; font?: string } & Size) {
-    return (
-        <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, width, height }}>
-            {found.map(({ stars, name }) => {
-                const middle = stars.reduce((sum, i) => sum + STARS[i].x, 0) / stars.length * width;
-                const low = Math.max(...stars.map(i => STARS[i].y)) * height;
-                return (
-                    <View key={name} style={{ position: 'absolute', left: Math.min(Math.max(0, middle - 110), Math.max(0, width - 220)), width: 220, top: Math.min(low + 10, height - 30), alignItems: 'center' }}>
-                        <Text style={{ color: '#FFF1B8', fontSize: 12, fontFamily: font, fontWeight: font ? undefined : '700', backgroundColor: 'rgba(10, 11, 44, 0.75)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2 }}>{name}</Text>
-                    </View>
-                );
-            })}
-        </View>
-    );
-}
-
-/** Join stars into constellations, and launch the rocket over the page (WorldEffects draws it). */
+/** Tap one star and then another to join them. Tap something of the base and a rocket goes up (WorldEffects draws it). */
 export function Orbit(props: WorldProps) {
     const still = useReducedMotion();
-    const { titleFont } = useRoomStyle();
     const [picked, setPicked] = useState<number | null>(null);
     const [lines, addLine] = usePassing<{ a: number; b: number }>(LINE_MS);
-    const [launches, addLaunch] = usePassing<{ by: string }>(LAUNCH_MS);
     useRoomPlay(event => {
         if (event.act === 'link') addLine({ a: Math.min(event.a!, event.b!), b: Math.max(event.a!, event.b!) }, MOST_LINES);
-        if (event.act === 'launch') addLaunch({ by: event.username });
     });
     // Drawn twice, a line is still one
     const links = [...new Map(lines.map(({ a, b }) => [`${a}-${b}`, [a, b] as Link])).values()];
-    const named = constellations(links);
 
     const tap = (star: number) => {
         if (picked !== null && picked !== star) play(props.roomId, 'link', { a: picked, b: star });
@@ -102,17 +79,7 @@ export function Orbit(props: WorldProps) {
                     ))}
                 </>
             )}
-            front={size => <Names found={named} font={titleFont} {...size} />}
-            bar={
-                <>
-                    <BarButton label="Launch the rocket" icon="rocket" color="#FF8FA3" disabled={launches.length > 0} onPress={() => play(props.roomId, 'launch')} />
-                    <BarText>
-                        {launches.length ? `${launches[0].by} started the countdown`
-                            : named.length ? `Found: ${named.map(c => c.name).join(', ')}`
-                                : picked !== null ? 'Now tap another star. Join five to name them' : WORLDS.orbit.hint}
-                    </BarText>
-                </>
-            }
+            onTap={id => { if (LAUNCHERS.includes(id)) play(props.roomId, 'launch'); }}
         />
     );
 }

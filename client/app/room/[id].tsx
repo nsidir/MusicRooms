@@ -42,10 +42,9 @@ import { DenAir, Hanging } from '../../components/room/DenAmbience';
 import { DecorPanel } from '../../components/room/DecorPicker';
 import { isDecorated, roomDecor } from '../../systems/room/decor';
 import { WORLDS, isWorld, worldVars } from '../../systems/room/worlds';
-import type { Garden, HighScore } from '../../systems/room/worlds/play';
+import type { Garden } from '../../systems/room/worlds/play';
 import { WorldScene } from '../../components/room/worlds';
 import { WorldAir } from '../../components/room/worlds/WorldAir';
-import { WorldEffects } from '../../components/room/worlds/WorldEffects';
 import { WorldFrame, WorldPage, frameStyle, worldChat } from '../../components/room/worlds/WorldFrame';
 import { CHAT_STYLE, ChristmasLights, ChristmasScene, Garland, HEARTH_STYLE, LABEL_STYLE, Snowfall, treeSpace } from '../../components/room/ChristmasDecor';
 import { PaperContext, RoomStyleProvider } from '../../components/room/roomStyle';
@@ -70,9 +69,8 @@ interface SearchResult {
 
 interface RoomState {
     name?: string;
-    /** What the garden and arcade styles keep. */
+    /** What the garden style keeps. */
     garden?: Garden;
-    arcade?: HighScore;
     currentVideo: RoomVideoState | null;
     djId: string | null;
     ownerId?: string;
@@ -967,7 +965,6 @@ export default function Room() {
                     movers={decor.movers}
                     playing={somethingPlays}
                     garden={roomState.garden}
-                    highScore={roomState.arcade}
                 />
             )}
             <View className="mb-3" style={den ? RADIO_STYLE : christmas ? HEARTH_STYLE : world ? frameStyle(world, isDesktop) : undefined}>
@@ -1414,7 +1411,6 @@ export default function Room() {
         {christmas && <Snowfall />}
         {den && decor.air && <DenAir id={decor.air} />}
         {world && decor.air && <WorldAir world={world} id={decor.air} />}
-        {world && <WorldEffects world={world} />}
         </View>
         </RoomStyleProvider>
     );

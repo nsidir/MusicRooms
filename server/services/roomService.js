@@ -1014,9 +1014,9 @@ const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) =
 };
 
 /** Someone in the room did something in its world (see roomPlay.js) that the room keeps. Returns the room, or null. */
-const playInRoomUnlocked = async (roomId, act, username) => {
+const playInRoomUnlocked = async (roomId, act) => {
     const room = await getRoom(roomId);
-    if (!room || !applyAct(room, act, username)) return null;
+    if (!room || !applyAct(room, act)) return null;
     await saveRoom(roomId, room);
     return room;
 };

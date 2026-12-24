@@ -1,13 +1,13 @@
 import React, { ReactNode, useState } from 'react';
-import { GestureResponderEvent, Image, Pressable, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { GestureResponderEvent, Image, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import type { Decoration } from '../../../systems/room/decoration';
 import { WORLDS, WorldId } from '../../../systems/room/worlds';
-import type { Garden, HighScore } from '../../../systems/room/worlds/play';
+import type { Garden } from '../../../systems/room/worlds/play';
 import { WORLD_ART } from './art';
 import { CABINET } from './looks';
 import { Mover } from './Movers';
 import { Standing } from './Standing';
+import { WorldEffects } from './WorldEffects';
 
 /** What every world's scene gets. */
 export interface WorldProps {
@@ -19,7 +19,6 @@ export interface WorldProps {
     /** There is music. */
     playing: boolean;
     garden?: Garden;
-    highScore?: HighScore;
 }
 
 export interface Size {
@@ -42,18 +41,18 @@ interface Props extends WorldProps {
     /** Between the view and what stands there; and over everything. */
     back?: (size: Size) => ReactNode;
     front?: (size: Size) => ReactNode;
-    /** Controls under the scene. */
-    bar: ReactNode;
     /** The ground things stand on, px from the bottom. */
     lift?: number;
     call?: number;
     /** The scene itself was pressed. */
     onPress?: (x: number) => void;
     pressLabel?: string;
+    /** A decoration was tapped. */
+    onTap?: (id: string) => void;
 }
 
-/** A world's scene over the player, with its controls: the top of the cabinet. */
-export function Scene({ world, view, standing, movers, playing, back, front, bar, lift = 8, call, onPress, pressLabel }: Props) {
+/** A world's scene over the player: the top of the cabinet. What there is to do in it is found by tapping things. */
+export function Scene({ world, view, standing, movers, playing, back, front, lift = 8, call, onPress, pressLabel, onTap }: Props) {
     const phone = useWindowDimensions().width < 600;
     const [width, setWidth] = useState(0);
     const height = WORLDS[world].strip[phone ? 'phone' : 'wide'];
@@ -80,35 +79,15 @@ export function Scene({ world, view, standing, movers, playing, back, front, bar
                             />
                         )}
                         {back?.(size)}
-                        <Standing world={world} items={standing} playing={playing} width={width} lift={lift} most={phone ? 0.78 : 1} />
+                        <Standing world={world} items={standing} playing={playing} width={width} lift={lift} most={phone ? 0.78 : 1} onTap={onTap} />
                         {movers.map((item, i) => (
-                            <Mover key={item.id} world={world} item={item} index={i} scale={phone ? 0.72 : 0.92} width={width} height={height} call={call} />
+                            <Mover key={item.id} world={world} item={item} index={i} scale={phone ? 0.72 : 0.92} width={width} height={height} call={call} onTap={onTap} />
                         ))}
                         {front?.(size)}
+                        <WorldEffects world={world} width={width} height={height} />
                     </>
                 )}
             </View>
-            <View className="flex-row flex-wrap items-center px-3 py-2" style={{ gap: 6, minHeight: 44, borderTopWidth: 2, borderColor: edge }}>{bar}</View>
         </View>
     );
-}
-
-/** A button on the cabinet. */
-export function BarButton({ label, icon, color, disabled, onPress }: { label: string; icon: React.ComponentProps<typeof Ionicons>['name']; color: string; disabled?: boolean; onPress: () => void }) {
-    return (
-        <TouchableOpacity
-            onPress={onPress}
-            disabled={disabled}
-            accessibilityRole="button"
-            className="flex-row items-center rounded-full px-3 py-1.5"
-            style={{ borderWidth: 1.5, borderColor: color, backgroundColor: 'rgba(0, 0, 0, 0.28)', opacity: disabled ? 0.45 : 1 }}
-        >
-            <Ionicons name={icon} size={14} color={color} />
-            <Text className="text-white text-xs font-bold ml-1.5">{label}</Text>
-        </TouchableOpacity>
-    );
-}
-
-export function BarText({ children, right }: { children: ReactNode; right?: boolean }) {
-    return <Text className={`text-gray-200 text-xs ${right ? 'ml-auto' : 'flex-1'}`} style={right ? undefined : { minWidth: 150 }} numberOfLines={1}>{children}</Text>;
 }

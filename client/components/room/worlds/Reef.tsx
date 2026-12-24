@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import Animated, { CSSAnimationKeyframes, useReducedMotion } from 'react-native-reanimated';
 import { View } from 'react-native';
-import { WORLDS } from '../../../systems/room/worlds';
 import { once } from './motion';
-import { BarText, Scene, WorldProps } from './Scene';
+import { Scene, WorldProps } from './Scene';
 import { play, usePassing, useRoomPlay } from './usePlay';
 
 const FEED_MS = 5200;
@@ -37,18 +36,7 @@ function Food({ x, width, height }: { x: number; width: number; height: number }
 /** Tap the water: food falls there and everything that swims comes for it. */
 export function Reef(props: WorldProps) {
     const [food, drop] = usePassing<{ x: number }>(FEED_MS);
-    const [fedBy, setFedBy] = useState<string | null>(null);
-    useRoomPlay(event => {
-        if (event.act !== 'feed') return;
-        drop({ x: event.x! });
-        setFedBy(event.username);
-    });
-    const fed = food.length > 0;
-    useEffect(() => {
-        if (fed) return;
-        const timer = setTimeout(() => setFedBy(null), 1500);
-        return () => clearTimeout(timer);
-    }, [fed]);
+    useRoomPlay(event => { if (event.act === 'feed') drop({ x: event.x! }); });
     return (
         <Scene
             {...props}
@@ -57,7 +45,6 @@ export function Reef(props: WorldProps) {
             onPress={x => play(props.roomId, 'feed', { x })}
             pressLabel="Feed the fish"
             front={({ width, height }) => food.map(f => <Food key={f.key} x={f.x} width={width} height={height} />)}
-            bar={<BarText>{fedBy ? `${fedBy} fed the fish` : WORLDS.reef.hint}</BarText>}
         />
     );
 }

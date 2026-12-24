@@ -20,7 +20,6 @@ export const REEF: World = {
         handoff: '#1B5977',
     },
     strip: { wide: 150, phone: 118 },
-    hint: 'Tap the water to feed the fish',
     defaults: ['view-lagoon', 'top-floats', 'bubbles', 'coral', 'chest', 'fan', 'castle', 'clownfish', 'tang', 'turtle', 'jelly'],
     decorations: [
         view('view-lagoon', 'Lagoon'),
