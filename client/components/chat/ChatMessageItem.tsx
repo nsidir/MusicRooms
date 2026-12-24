@@ -6,6 +6,7 @@ import type { ChatMessage } from '../../systems/chat/types';
 import { reactionPills } from '../../systems/chat/reactions';
 import { useRoomStyle } from '../room/roomStyle';
 import { INK_SOFT } from '../../systems/room/den';
+import { WorldId, isWorld } from '../../systems/room/worlds';
 import { noteAuthorStyle } from '../room/DenDecor';
 import { thumbnailUrl } from '../mix/ui';
 import { imageSource } from '../../services/uploads';
@@ -27,6 +28,15 @@ const GIF_MAX_H = 220;
 const gifSize = (w: number, h: number) => {
     const scale = Math.min(1, GIF_MAX_W / w, GIF_MAX_H / h);
     return { width: Math.round(w * scale), height: Math.round(h * scale) };
+};
+
+/** The shape of a message in the world styles. */
+const WORLD_BUBBLE: Record<WorldId, string> = {
+    reef: 'rounded-3xl px-4 py-2 border border-gray-700',
+    orbit: 'rounded-md p-2 border-l-4 border-primary/60',
+    arcade: 'rounded-none p-2 border-2 border-primary/50',
+    garden: 'rounded-2xl rounded-bl-none px-3 py-2 border border-gray-700',
+    stage: 'rounded-xl p-2 border-b-2 border-primary/60',
 };
 
 /**
@@ -74,6 +84,7 @@ function ChatMessageItem({ message, userId, onReact, onOpenPicker, onSenderPress
     const padding = media && !message.text ? 'p-1' : chatFirst ? 'px-3.5 py-2.5' : 'p-2';
     const bubble = den
         ? 'px-1'
+        : isWorld(style) ? `${WORLD_BUBBLE[style]} ${isMine ? 'bg-primary/25' : 'bg-dark'}`
         : `${chatFirst ? 'rounded-2xl' : 'rounded-lg'} ${padding} ${isMine ? 'bg-primary/20' : 'bg-dark'}`;
 
     const content = (

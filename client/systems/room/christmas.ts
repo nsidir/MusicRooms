@@ -2,7 +2,7 @@
  * The Christmas style: the Classic room in deep red and candlelight.
  * Decorations are in components/room/ChristmasDecor.tsx.
  */
-import { Palette, colorVars, paletteVars } from './settings';
+import { Palette, colorVars, paletteVars } from './palette';
 
 export const WINE = '#4A0710';
 export const GOLD = '#E8B650';

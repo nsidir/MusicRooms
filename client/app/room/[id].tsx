@@ -45,12 +45,18 @@ import DjSeatsBar from '../../components/room/DjSeatsBar';
 import StealButton, { StealRound } from '../../components/room/StealButton';
 import { DenRadio, DenWall, PAPER_STYLE, RADIO_STYLE } from '../../components/room/DenDecor';
 import { DenShelf } from '../../components/room/DenShelf';
-import { DenAir, DenHanging, HANGING_HEIGHT } from '../../components/room/DenAmbience';
+import { DenAir, Hanging } from '../../components/room/DenAmbience';
 import { DecorPanel } from '../../components/room/DecorPicker';
-import { roomDecor } from '../../systems/room/decor';
+import { isDecorated, roomDecor } from '../../systems/room/decor';
+import { WORLDS, isWorld, worldVars } from '../../systems/room/worlds';
+import type { Garden, HighScore } from '../../systems/room/worlds/play';
+import { WorldScene } from '../../components/room/worlds';
+import { WorldAir } from '../../components/room/worlds/WorldAir';
+import { WorldEffects } from '../../components/room/worlds/WorldEffects';
+import { WorldFrame, WorldPage, frameStyle, worldChat } from '../../components/room/worlds/WorldFrame';
 import { CHAT_STYLE, ChristmasLights, ChristmasScene, Garland, HEARTH_STYLE, LABEL_STYLE, Snowfall, treeSpace } from '../../components/room/ChristmasDecor';
 import { PaperContext, RoomStyleProvider } from '../../components/room/roomStyle';
-import { useDenFonts } from '../../hooks/use-den-fonts';
+import { useStyleFonts } from '../../hooks/use-style-fonts';
 import { INK, INK_SOFT, WALL, woodVars } from '../../systems/room/den';
 import { WINE, christmasVars } from '../../systems/room/christmas';
 import JoinCodePrompt from '../../components/room/JoinCodePrompt';
@@ -73,6 +79,9 @@ interface SearchResult {
 
 interface RoomState {
     name?: string;
+    /** What the garden and arcade styles keep. */
+    garden?: Garden;
+    arcade?: HighScore;
     currentVideo: RoomVideoState | null;
     djId: string | null;
     ownerId?: string;
@@ -200,7 +209,7 @@ export default function Room() {
     // Private room refused us: no code yet, or a wrong one
     const [joinDenied, setJoinDenied] = useState<'code_required' | 'bad_code' | null>(null);
     const [optionsOpen, setOptionsOpen] = useState(false);
-    // The den's decorations as the owner has them while decorating (null = not decorating)
+    // The style's decorations as the owner has them while decorating (null = not decorating)
     const [decorDraft, setDecorDraft] = useState<string[] | null>(null);
     const [isGuest, setIsGuest] = useState(true);
     // The phone's own music and the room share the audio output
@@ -216,19 +225,22 @@ export default function Room() {
     const den = style === 'den';
     const chatFirst = style === 'chat';
     const christmas = style === 'christmas';
-    const decorKey = (decorDraft || settings.theme.decor).join();
+    const world = isWorld(style) ? style : null;
+    const decorStyle = isDecorated(style) ? style : null;
+    const decorIds = decorStyle ? roomDecor(decorStyle, decorDraft || settings.theme.decor[decorStyle]).map(d => d.id) : [];
+    const decorKey = decorIds.join();
     const decor = useMemo(() => {
-        const items = den ? roomDecor(decorKey.split(',')) : [];
+        const items = decorStyle ? roomDecor(decorStyle, decorKey.split(',')) : [];
         return {
             shelf: items.filter(d => d.place === 'shelf'),
-            view: items.find(d => d.place === 'window')?.id,
-            hanging: items.find(d => d.place === 'hanging')?.id,
+            view: items.find(d => d.place === 'view')?.id,
+            movers: items.filter(d => d.place === 'mover'),
+            hanging: items.find(d => d.place === 'hanging'),
             air: items.find(d => d.place === 'air')?.id,
         };
-    }, [den, decorKey]);
+    }, [decorStyle, decorKey]);
     const somethingPlays = !!roomState.currentVideo && !roomState.currentVideo.paused;
-    const denFonts = useDenFonts(den);
-    const handwriting = denFonts ? 'Caveat_600SemiBold' : undefined;
+    const fonts = useStyleFonts(style);
     const background = imageSource(settings.theme.backgroundUrl);
     const lists = settings.personalLists;
     const tracksOn = allowsTracks(settings);
@@ -581,9 +593,9 @@ export default function Room() {
     };
 
     const toggleDecorating = () => {
-        setDecorDraft(draft => (draft ? null : settings.theme.decor));
+        setDecorDraft(draft => (draft ? null : decorIds));
         if (decorDraft) return;
-        // The shelf is at the top: show it while it changes
+        // What it changes is at the top: show it
         if (isDesktop) playerScrollRef.current?.scrollTo({ y: 0, animated: true });
         else if (!pinnedPlayer) {
             chatEnd.release();
@@ -593,10 +605,11 @@ export default function Room() {
 
     const handleDecorate = (next: string[]) => {
         setDecorDraft(next);
-        socket.emit('update_room_settings', { roomId, settings: { theme: { decor: next } } });
+        socket.emit('update_room_settings', { roomId, settings: { theme: { decor: { [style]: next } } } });
     };
 
     const handleSaveSettings = (name: string, next: RoomSettings) => {
+        setDecorDraft(null);
         socket.emit('update_room_settings', { roomId, name, settings: next });
         setOptionsOpen(false);
     };
@@ -913,7 +926,7 @@ export default function Room() {
     );
 
     const renderStatus = () => (
-            <View style={fullscreen ? HIDDEN : christmas && isDesktop ? LABEL_STYLE : undefined}>
+            <View style={fullscreen ? HIDDEN : christmas && isDesktop ? LABEL_STYLE : world && isDesktop ? { ...LABEL_STYLE, backgroundColor: `${WORLDS[world].colors.dark}C7`, marginBottom: 8 } : undefined}>
             {renderDjRequestBanner()}
 
             {/* Status row */}
@@ -926,7 +939,7 @@ export default function Room() {
                             : <Text>{severalDjs ? 'DJ now' : 'DJ'}: <Text className="text-white font-bold">{djName || '—'}</Text></Text>}
                     </Text>
                 </View>
-                {isOwner && den && !isDesktop && (
+                {isOwner && decorStyle && !isDesktop && (
                     <TouchableOpacity
                         onPress={toggleDecorating}
                         accessibilityLabel="Decorate the room"
@@ -1004,9 +1017,22 @@ export default function Room() {
     const renderStage = () => (
             <>
             {den && !fullscreen && <DenShelf view={decor.view} items={decor.shelf} playing={somethingPlays} />}
-            <View className={fullscreen ? '' : 'mb-3'} style={fullscreen ? undefined : den ? RADIO_STYLE : christmas ? HEARTH_STYLE : undefined}>
+            {world && !fullscreen && (
+                <WorldScene
+                    world={world}
+                    roomId={roomId}
+                    view={decor.view}
+                    standing={decor.shelf}
+                    movers={decor.movers}
+                    playing={somethingPlays}
+                    garden={roomState.garden}
+                    highScore={roomState.arcade}
+                />
+            )}
+            <View className={fullscreen ? '' : 'mb-3'} style={fullscreen ? undefined : den ? RADIO_STYLE : christmas ? HEARTH_STYLE : world ? frameStyle(world, isDesktop) : undefined}>
                 {den && !fullscreen && <DenRadio />}
                 {christmas && !fullscreen && <Garland />}
+                {world && !fullscreen && <WorldFrame world={world} desktop={isDesktop} playing={somethingPlays} />}
                 {cinemaVideo ? (
                     <PlayerBoundary>
                         <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} fullscreen={fullscreen} large={largeVideo} />
@@ -1045,7 +1071,7 @@ export default function Room() {
                     </View>
                 )}
                 {roomState.currentVideo && !cinemaVideo && !fullscreen && (
-                    <View className={den ? 'bg-dark rounded-2xl mt-3 px-2 pb-2' : ''}>
+                    <View className={den || world ? 'bg-dark rounded-2xl mt-3 px-2 pb-2' : ''}>
                         <TransportBar
                             currentVideo={roomState.currentVideo}
                             isDJ={isDJ}
@@ -1187,17 +1213,18 @@ export default function Room() {
 
     return (
         // The room's palette and style: Tailwind's colours read these variables
-        <RoomStyleProvider style={style} handwriting={handwriting}>
+        <RoomStyleProvider style={style} handwriting={fonts.handwriting} titleFont={fonts.title}>
         <View style={[
-            { flex: 1, backgroundColor: den ? WALL : christmas && palette.id === 'default' ? WINE : palette.dark },
-            vars(den ? woodVars(palette) : christmas ? christmasVars(palette) : paletteVars(palette)),
+            { flex: 1, backgroundColor: den ? WALL : christmas && palette.id === 'default' ? WINE : world ? WORLDS[world].page : palette.dark },
+            vars(den ? woodVars(palette) : christmas ? christmasVars(palette) : world ? worldVars(world, palette) : paletteVars(palette)),
         ]}>
         {den && <DenWall palette={palette} hasBackground={!!background} />}
         {christmas && !fullscreen && <ChristmasScene palette={palette} hasBackground={!!background} />}
+        {world && !fullscreen && <WorldPage world={world} palette={palette} hasBackground={!!background} air={decor.air} />}
         {background && (
             <Image
                 source={{ uri: background }}
-                style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: den ? 0.6 : 0.3 }}
+                style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: den || world ? 0.6 : 0.3 }}
                 resizeMode="cover"
                 accessibilityIgnoresInvertColors
             />
@@ -1265,12 +1292,12 @@ export default function Room() {
             <View className={fullscreen ? "flex-1" : "flex-1 p-4"} style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
 
                 {christmas && !fullscreen && <ChristmasLights />}
-                {decor.hanging && !fullscreen && <DenHanging id={decor.hanging} />}
+                {decorStyle && decor.hanging && !fullscreen && <Hanging style={decorStyle} item={decor.hanging} />}
 
                 {/* Header */}
-                {!fullscreen && <View className="flex-row justify-between items-center mb-4" style={christmas ? { marginTop: 32 } : decor.hanging ? { marginTop: HANGING_HEIGHT - 12 } : undefined}>
-                    <View className={(den || christmas) && isDesktop ? 'mr-2 flex-shrink bg-dark/80 rounded-2xl px-4 py-2' : 'flex-1 mr-2'} style={christmas && !isDesktop ? LABEL_STYLE : undefined}>
-                        <Text className={`text-white text-xl ${denFonts ? '' : 'font-bold'}`} style={denFonts ? { fontFamily: 'Fraunces_600SemiBold' } : undefined} numberOfLines={1}>
+                {!fullscreen && <View className="flex-row justify-between items-center mb-4" style={christmas ? { marginTop: 32 } : decor.hanging ? { marginTop: Math.max(56, decor.hanging.height) - 12 } : undefined}>
+                    <View className={(den || christmas || world) && isDesktop ? 'mr-2 flex-shrink bg-dark/80 rounded-2xl px-4 py-2' : 'flex-1 mr-2'} style={christmas && !isDesktop ? LABEL_STYLE : undefined}>
+                        <Text className={`text-white text-xl ${fonts.title ? '' : 'font-bold'}`} style={fonts.title ? { fontFamily: fonts.title, ...(fonts.titleSize ? { fontSize: fonts.titleSize } : null) } : undefined} numberOfLines={1}>
                             {settings.visibility === 'private' && <Ionicons name="lock-closed" size={16} color="#9CA3AF" />}
                             {settings.visibility === 'private' ? ' ' : ''}{roomState.name || roomId}
                         </Text>
@@ -1305,7 +1332,7 @@ export default function Room() {
                                 <Ionicons name={chatHidden ? 'chatbubbles-outline' : 'chatbubbles'} size={14} color="white" />
                             </TouchableOpacity>
                         )}
-                        {isOwner && den && isDesktop && (
+                        {isOwner && decorStyle && isDesktop && (
                             <TouchableOpacity
                                 className={`px-3 py-2 rounded-full border ${decorDraft ? 'bg-primary/20 border-primary' : 'bg-surface border-gray-700'}`}
                                 onPress={toggleDecorating}
@@ -1358,7 +1385,7 @@ export default function Room() {
                                 {renderPlayerSection()}
                             </ScrollView>
                             {!chatHidden && <View className={`${chatLarge ? 'flex-[2]' : 'flex-1'} h-full`}>
-                                <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full" style={den ? PAPER_STYLE : christmas ? CHAT_STYLE : undefined}>
+                                <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full" style={den ? PAPER_STYLE : christmas ? CHAT_STYLE : world ? worldChat(world) : undefined}>
                                     <FlatList
                                         ref={flatListRef}
                                         data={messages}
@@ -1374,7 +1401,7 @@ export default function Room() {
                     ) : (
                         <View className="flex-1">
                             {pinnedPlayer && renderPinnedPlayer()}
-                            <View className={fullscreen ? "flex-1 bg-black overflow-hidden" : den ? "flex-1 rounded-2xl overflow-hidden" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"} style={pinnedPlayer && fullscreen ? HIDDEN : christmas && !fullscreen ? CHAT_STYLE : undefined}>
+                            <View className={fullscreen ? "flex-1 bg-black overflow-hidden" : den ? "flex-1 rounded-2xl overflow-hidden" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"} style={pinnedPlayer && fullscreen ? HIDDEN : christmas && !fullscreen ? CHAT_STYLE : world && !fullscreen ? worldChat(world) : undefined}>
                                 <FlatList
                                     ref={flatListRef}
                                     data={fullscreen || chatHidden ? [] : messages}
@@ -1422,8 +1449,8 @@ export default function Room() {
                 onPick={(emoji) => reactingTo && handleReact(reactingTo.id, emoji)}
                 onClose={() => setReactingTo(null)}
             />
-            {decorDraft && isOwner && den && !fullscreen && (
-                <DecorPanel value={decorDraft} onChange={handleDecorate} onClose={() => setDecorDraft(null)} />
+            {decorDraft && isOwner && decorStyle && !fullscreen && (
+                <DecorPanel style={decorStyle} value={decorIds} onChange={handleDecorate} onClose={() => setDecorDraft(null)} />
             )}
             {optionsOpen && isOwner && (
                 <RoomOptionsModal
@@ -1451,7 +1478,9 @@ export default function Room() {
             )}
         </Container>
         {christmas && !fullscreen && <Snowfall />}
-        {decor.air && !fullscreen && <DenAir id={decor.air} />}
+        {den && decor.air && !fullscreen && <DenAir id={decor.air} />}
+        {world && decor.air && !fullscreen && <WorldAir world={world} id={decor.air} />}
+        {world && !fullscreen && <WorldEffects world={world} />}
         </View>
         </RoomStyleProvider>
     );

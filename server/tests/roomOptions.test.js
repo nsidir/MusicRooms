@@ -21,7 +21,7 @@ const { DEFAULT_SETTINGS, sanitizeSettings } = settingsLib;
 test('default settings reproduce the original room', () => {
     assert.deepEqual(sanitizeSettings(undefined), {
         visibility: 'public',
-        theme: { style: 'classic', palette: 'default', backgroundUrl: null, decor: ['window', 'plant', 'cat'] },
+        theme: { style: 'classic', palette: 'default', backgroundUrl: null, decor: {} },
         content: 'all',
         genre: 'any',
         hideVideo: false,
@@ -41,7 +41,7 @@ test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to pers
     assert.equal(s.theme.backgroundUrl, '/api/uploads/0123456789abcdef0123456789abcdef.png');
 
     const bad = sanitizeSettings({ visibility: 'secret', content: 'podcasts', genre: 'polka', djCount: 99, seatMode: 'fight', theme: { style: 'brutalist', palette: 'x', backgroundUrl: 'javascript:alert(1)' } });
-    assert.deepEqual(bad, { ...DEFAULT_SETTINGS, theme: { style: 'classic', palette: 'default', backgroundUrl: null, decor: ['window', 'plant', 'cat'] } });
+    assert.deepEqual(bad, { ...DEFAULT_SETTINGS, theme: { style: 'classic', palette: 'default', backgroundUrl: null, decor: {} } });
 
     // More than one DJ only with personal lists; a films room has no lists
     assert.equal(sanitizeSettings({ djCount: 4 }).djCount, 1);
@@ -59,14 +59,16 @@ test('sanitizeSettings keeps valid fields, drops bad ones, ties DJ count to pers
     assert.equal(sanitizeSettings({ theme: { style: 'christmas' } }).theme.style, 'christmas');
 });
 
-test('den decorations: known ones once, none is allowed, and other changes keep them', () => {
-    const s = sanitizeSettings({ theme: { style: 'den', decor: ['cat', 'mug', 'cat', 'dragon', 7] } });
-    assert.deepEqual(s.theme.decor, ['mug', 'cat']);
-    assert.deepEqual(sanitizeSettings({ theme: { palette: 'gold' } }, s).theme.decor, ['mug', 'cat']);
-    assert.deepEqual(sanitizeSettings({ theme: { decor: 'cat' } }, s).theme.decor, ['mug', 'cat']);
-    assert.deepEqual(sanitizeSettings({ theme: { decor: [] } }, s).theme.decor, []);
-    // A room from before there was a choice has the window, the plant and the cat
-    assert.deepEqual(sanitizeSettings({}, { theme: { style: 'den' } }).theme.decor, ['window', 'plant', 'cat']);
+test('decorations: known ones once, by style; none is allowed, and other changes keep them', () => {
+    const s = sanitizeSettings({ theme: { style: 'reef', decor: { reef: ['whale', 'coral', 'whale', 'dragon', 7], moon: ['x'], orbit: 'ufo' } } });
+    assert.deepEqual(s.theme.decor, { reef: ['coral', 'whale'] });
+    assert.deepEqual(sanitizeSettings({ theme: { palette: 'gold' } }, s).theme.decor, { reef: ['coral', 'whale'] });
+    assert.deepEqual(sanitizeSettings({ theme: { decor: 'cat' } }, s).theme.decor, { reef: ['coral', 'whale'] });
+    assert.deepEqual(sanitizeSettings({ theme: { decor: { den: [] } } }, s).theme.decor, { den: [], reef: ['coral', 'whale'] });
+    // Rooms and clients from before the other styles have the den's as a plain list
+    const old = sanitizeSettings({}, { theme: { style: 'den', decor: ['cat', 'mug'] } });
+    assert.deepEqual(old.theme.decor, { den: ['mug', 'cat'] });
+    assert.deepEqual(sanitizeSettings({ theme: { decor: ['kitten'] } }, old).theme.decor, { den: ['kitten'] });
 });
 
 test('decorating reaches the room without a chat notice; other option changes have one', async () => {
@@ -76,13 +78,13 @@ test('decorating reaches the room without a chat notice; other option changes ha
         await ctl.handleUpdateRoomSettings(io, fakeSocket(userId), { roomId: 'decor-room', ...change });
         return io.emitted.map(e => e.event);
     };
-    const tapped = await update('owner', { settings: { theme: { decor: ['kitten'] } } });
+    const tapped = await update('owner', { settings: { theme: { decor: { den: ['kitten'] } } } });
     assert.ok(tapped.includes('room_state'));
     assert.ok(!tapped.includes('message'));
-    assert.deepEqual((await rs.getRoom('decor-room')).settings.theme.decor, ['kitten']);
+    assert.deepEqual((await rs.getRoom('decor-room')).settings.theme.decor.den, ['kitten']);
     assert.ok((await update('owner', { settings: { genre: 'jazz' } })).includes('message'));
-    await update('guest', { settings: { theme: { decor: [] } } });
-    assert.deepEqual((await rs.getRoom('decor-room')).settings.theme.decor, ['kitten'], 'only the owner');
+    await update('guest', { settings: { theme: { decor: { den: [] } } } });
+    assert.deepEqual((await rs.getRoom('decor-room')).settings.theme.decor.den, ['kitten'], 'only the owner');
 });
 
 test('things to do in a world: for people in the room, in its style, and only what changes something', async () => {

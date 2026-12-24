@@ -37,7 +37,7 @@ test('only a music room can hide the video', () => {
 });
 
 test('a partial theme keeps the rest of the default theme', () => {
-    assert.deepEqual(normalizeSettings({ theme: { palette: 'ocean' } as any }).theme, { style: 'classic', palette: 'ocean', backgroundUrl: null, decor: ['window', 'plant', 'cat'] });
+    assert.deepEqual(normalizeSettings({ theme: { palette: 'ocean' } as any }).theme, { style: 'classic', palette: 'ocean', backgroundUrl: null, decor: {} });
 });
 
 test('content types gate songs, Cinema and DJ mix', () => {
