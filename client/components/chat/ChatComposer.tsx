@@ -16,6 +16,8 @@ interface Props {
     onSendGif: (gif: GifResult, query: string) => void;
     onSendImage: (image: ChatImage) => void;
     onError: (message: string) => void;
+    /** Height of the emoji and GIF pickers, where there is little room. */
+    pickerHeight?: number;
 }
 
 type Panel = 'emoji' | 'gif' | null;
@@ -28,7 +30,7 @@ const PICKER_VARS = vars(colorVars(CLASSIC_COLORS));
  * open as panels above the input. Emoji are inserted at the cursor; picking a
  * GIF sends it straight away.
  */
-export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError }: Props) {
+export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError, pickerHeight }: Props) {
     const [text, setText] = useState('');
     const [panel, setPanel] = useState<Panel>(null);
     const [uploading, setUploading] = useState(false);
@@ -106,8 +108,8 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
             {panel && (
                 <View className="px-2 pt-2" style={paper ? PICKER_VARS : undefined}>
                     {panel === 'emoji'
-                        ? <EmojiPicker onSelect={insertEmoji} height={320} autoFocus={isWeb} />
-                        : <GifPicker onSelect={(gif, q) => { onSendGif(gif, q); setPanel(null); }} height={360} autoFocus={isWeb} />}
+                        ? <EmojiPicker onSelect={insertEmoji} height={pickerHeight ?? 320} autoFocus={isWeb} />
+                        : <GifPicker onSelect={(gif, q) => { onSendGif(gif, q); setPanel(null); }} height={pickerHeight ?? 360} autoFocus={isWeb} />}
                 </View>
             )}
             <View className="flex-row items-center p-2">
