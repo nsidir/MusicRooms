@@ -979,7 +979,8 @@ const persistInviteCode = async (roomId, data) => {
 
 /**
  * Owner: change the room's name and / or options ({ name?, settings? }).
- * Returns { room } or { error }.
+ * Returns { room, decorOnly } or { error }; decorOnly: nothing but the den's
+ * decorations was sent.
  */
 const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) => {
     const room = await getRoom(roomId);
@@ -988,6 +989,8 @@ const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) =
 
     const before = room.settings;
     room.settings = sanitizeSettings(settings, before);
+    const decorOnly = name === undefined
+        && Object.keys(settings || {}).join() === 'theme' && Object.keys(settings.theme || {}).join() === 'decor';
     const cleanName = typeof name === 'string' ? name.trim().slice(0, 60) : '';
     if (cleanName) room.name = cleanName;
 
@@ -1006,7 +1009,7 @@ const updateSettingsUnlocked = async (roomId, userId, { name, settings } = {}) =
     }
 
     await saveRoom(roomId, room);
-    return { room };
+    return { room, decorOnly };
 };
 
 /** Owner: replace the invite code; people let in with the old one must use the new one next time. */

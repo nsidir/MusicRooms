@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
     CONTENT_OPTIONS, GENRES, MAX_DJS, PALETTES, RoomSettings, SEAT_MODES, STYLES, normalizeSettings,
 } from '../../systems/room/settings';
+import DecorPicker from './DecorPicker';
 import { imageSource, pickImage, uploadImage } from '../../services/uploads';
 
 interface Props {
@@ -114,6 +115,12 @@ export default function RoomOptionsForm({ value, onChange }: Props) {
                     ))}
                 </View>
             </Section>
+
+            {value.theme.style === 'den' && (
+                <Section title="Decorations" hint="Tap to add or take away. You can also do this in the room, with the brush button.">
+                    <DecorPicker value={value.theme.decor} onChange={(decor) => setTheme({ decor })} />
+                </Section>
+            )}
 
             <Section title="Look">
                 <View className="flex-row flex-wrap mb-2">

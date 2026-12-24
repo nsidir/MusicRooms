@@ -25,7 +25,8 @@ surfaces of the room screen. It never changes what the room can do.
 | Style | Idea | Status |
 | --- | --- | --- |
 | Classic | The current look. | Default |
-| Cozy den | The room as a place: wooden radio, cat, notebook queue and chat. | Built |
+| Cozy den | The room as a place: wooden radio, notebook queue and chat, decorations the owner picks. | Built |
+| Christmas | Classic with string lights, a garland, a tree with gifts and falling snow. | Built |
 | Record sleeve | The current song fills the screen; the rest is one tap away. | Idea |
 | Line-up | Who is on, what plays next and at what time. | Idea |
 | Group chat | Songs are part of the conversation; the player is pinned on top. | Built |
@@ -62,3 +63,12 @@ surfaces of the room screen. It never changes what the room can do.
   `client/global.css`). The den sets them to wood and paper
   (`client/systems/room/den.ts`). Icons take a colour rather than a class, so
   they use `useIconColors`.
+- The den's decorations are `theme.decor`, a list of ids. The catalogue is
+  `client/systems/room/decor.ts` (mirrored in `server/services/roomSettings.js`);
+  a new one also needs a picture in `components/room/decorArt.ts`. The owner
+  picks them in the room options, or live with the brush button. A room without
+  the list has the window, the plant and the cat. The window follows the
+  viewer's own date and time zone.
+- *Christmas* only adds to Classic (`components/room/ChristmasDecor.tsx`): the
+  decorations never take a touch, they leave in full screen, and they stand
+  still for people who asked their device for less motion.

@@ -37,7 +37,7 @@ test('only a music room can hide the video', () => {
 });
 
 test('a partial theme keeps the rest of the default theme', () => {
-    assert.deepEqual(normalizeSettings({ theme: { palette: 'ocean' } as any }).theme, { style: 'classic', palette: 'ocean', backgroundUrl: null });
+    assert.deepEqual(normalizeSettings({ theme: { palette: 'ocean' } as any }).theme, { style: 'classic', palette: 'ocean', backgroundUrl: null, decor: ['window', 'plant', 'cat'] });
 });
 
 test('content types gate songs, Cinema and DJ mix', () => {
@@ -68,6 +68,7 @@ test('palettes: unknown ids fall back, colours become RGB channels', () => {
 
 test('a style is kept; a missing or unknown one is the original look', () => {
     assert.equal(normalizeSettings({ theme: { style: 'den' } as any }).theme.style, 'den');
+    assert.equal(normalizeSettings({ theme: { style: 'christmas' } as any }).theme.style, 'christmas');
     assert.equal(normalizeSettings({ theme: { style: 'from-the-future' } as any }).theme.style, 'classic');
     assert.equal(normalizeSettings({ theme: { palette: 'gold' } as any }).theme.style, 'classic');
 });

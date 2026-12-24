@@ -322,6 +322,8 @@ const handleUpdateRoomSettings = async (io, socket, { roomId, name, settings } =
         return;
     }
     emitRoomState(io, roomId, result.room);
+    // Decorating the den is one update per tap: everyone sees it, the chat needn't say so
+    if (result.decorOnly) return;
     systemMessage(io, roomId, 'The owner updated the room options');
     broadcastRoomList(io);
     if (result.room.settings.personalLists) sendMyList(io, roomId, socket.userId);
