@@ -55,6 +55,15 @@ export interface CinemaStream {
     compatibility: Compatibility;
 }
 
+/** The same film with sound browsers can decode, playable from any second on. */
+export interface ConvertedStream {
+    path: string;
+    duration: number;
+    /** Seconds every timestamp is ahead of the film. */
+    tsOffset: number;
+    mime: string;
+}
+
 /** What the server puts on `currentVideo.cinema` while a torrent is on screen. */
 export interface CinemaInfo {
     infoHash: string;
@@ -70,6 +79,8 @@ export interface CinemaInfo {
     poster: string | null;
     background: string | null;
     quality: string | null;
+    /** Set when browsers can't decode the file's own sound. */
+    converted?: ConvertedStream | null;
 }
 
 export interface TorrentStats {

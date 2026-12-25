@@ -50,7 +50,8 @@ const savedListRepository = require('../repositories/savedListRepository');
 const cinemaCatalog = require('../services/cinema/catalogService');
 const torrentEngine = require('../services/cinema/torrentEngine');
 const { magnetFromStream } = require('../services/cinema/stremio');
-const { rememberMagnet } = require('./cinemaController');
+const audioConverter = require('../services/cinema/audioConverter');
+const { rememberMagnet, localUrl } = require('./cinemaController');
 const analysisService = require('../services/analysisService');
 const chatService = require('../services/chatService');
 const gifService = require('../services/gifService');
@@ -770,6 +771,9 @@ const loadCinema = async (io, roomId, req, socket) => {
 
     await rememberMagnet(file.infoHash, magnet);
 
+    const streamPath = `/api/cinema/stream/${file.infoHash}/${file.fileIdx}/${encodeURIComponent(file.fileName)}`;
+    const conversion = await audioConverter.probe(localUrl(streamPath));
+
     const room = await playCinema(roomId, {
         expectedUid,
         title: req.title,
@@ -779,7 +783,14 @@ const loadCinema = async (io, roomId, req, socket) => {
             fileName: file.fileName,
             size: file.size,
             mime: file.mime,
-            streamPath: `/api/cinema/stream/${file.infoHash}/${file.fileIdx}/${encodeURIComponent(file.fileName)}`,
+            streamPath,
+            // Set when browsers can't decode the film's sound (see audioConverter)
+            converted: conversion && {
+                path: `${streamPath}/converted/${conversion.audioIdx}`,
+                duration: conversion.duration,
+                tsOffset: conversion.tsOffset,
+                mime: conversion.mime,
+            },
             type: req.type,
             imdbId: req.imdbId,
             season: req.season,
