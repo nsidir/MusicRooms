@@ -11,7 +11,7 @@ import { socket } from '../services/socket';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
 import { roomAudio, useRoomAudioSnapshot } from '../systems/audio/roomAudio';
 import { pauseRoom, resumeRoom } from '../systems/sync/transport';
-import VolumeControl from './VolumeControl';
+import VolumeControl, { FRAMED } from './VolumeControl';
 import BackgroundPlaybackToggle from './BackgroundPlaybackToggle';
 import DownloadButton from './DownloadButton';
 
@@ -23,6 +23,8 @@ interface Props {
     hideVideo: boolean;
     /** The current track's length as its player reports it (when this bar is the transport). */
     playerDuration: { videoId: string; duration: number } | null;
+    /** On a style's wooden or painted frame: cream instead of grey and red, which are lost on it. */
+    framed?: boolean;
 }
 
 const ACCENT = '#E11D48';
@@ -46,7 +48,7 @@ const formatTime = (s: number | null): string => {
  * shows the listener's volume and the DJ uses the player's controls as before.
  * The volume is everyone's own and is always there.
  */
-export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, playerDuration }: Props) {
+export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, playerDuration, framed }: Props) {
     const audio = useRoomAudioSnapshot();
     const engine = audio.active[currentVideo.deck ?? 0];
     const transport = engine || hideVideo;
@@ -88,6 +90,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
     const onScrubStart = (e: GestureResponderEvent) => {
         originX.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
         onScrub(e);
+        return true; // keeps Android's scroller from taking the touch
     };
 
     const onScrub = (e: GestureResponderEvent) => {
@@ -114,9 +117,9 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
     // With the video shown and no engine, the YouTube player's controls drive the room
     if (!transport) {
         return (
-            <View className="flex-row items-center justify-end mt-2 px-1">
-                <VolumeControl />
-                <BackgroundPlaybackToggle />
+            <View className="flex-row items-center justify-end mt-2 px-2">
+                <VolumeControl framed={framed} />
+                <BackgroundPlaybackToggle framed={framed} />
             </View>
         );
     }
@@ -133,7 +136,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
                 </TouchableOpacity>
             )}
 
-            <Text className="text-gray-400 text-xs w-10 text-right" style={{ fontVariant: ['tabular-nums'] }}>
+            <Text className="text-gray-400 text-xs w-10 text-right" style={[{ fontVariant: ['tabular-nums'] }, framed && { color: FRAMED.fill }]}>
                 {formatTime(shown)}
             </Text>
 
@@ -149,8 +152,8 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
                 accessibilityRole={canControl ? 'adjustable' : 'progressbar'}
                 accessibilityValue={duration ? { min: 0, max: Math.round(duration), now: Math.round(shown) } : undefined}
             >
-                <View pointerEvents="none" className="h-1 rounded-full bg-gray-700 overflow-hidden">
-                    <View style={{ width: `${fraction * 100}%`, height: '100%', backgroundColor: ACCENT }} />
+                <View pointerEvents="none" className={`h-1 rounded-full overflow-hidden ${framed ? '' : 'bg-gray-700'}`} style={framed && { backgroundColor: FRAMED.track }}>
+                    <View style={{ width: `${fraction * 100}%`, height: '100%', backgroundColor: framed ? FRAMED.fill : ACCENT }} />
                 </View>
                 {canControl && !!duration && (
                     <View
@@ -163,17 +166,17 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
                 )}
             </View>
 
-            <Text className="text-gray-500 text-xs w-10" style={{ fontVariant: ['tabular-nums'] }}>
+            <Text className="text-gray-500 text-xs w-10" style={[{ fontVariant: ['tabular-nums'] }, framed && { color: FRAMED.fill }]}>
                 {formatTime(duration)}
             </Text>
 
-            <VolumeControl />
-            <BackgroundPlaybackToggle />
-            <DownloadButton video={currentVideo} />
+            <VolumeControl framed={framed} />
+            <BackgroundPlaybackToggle framed={framed} />
+            <DownloadButton video={currentVideo} framed={framed} />
 
             {isDJ && (
                 <TouchableOpacity onPress={skip} accessibilityLabel="Skip" className="p-2 ml-1">
-                    <Ionicons name="play-skip-forward" size={16} color="#ccc" />
+                    <Ionicons name="play-skip-forward" size={16} color={framed ? FRAMED.fill : '#ccc'} />
                 </TouchableOpacity>
             )}
         </View>

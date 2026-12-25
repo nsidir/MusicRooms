@@ -1,35 +1,60 @@
 /// <reference types="node" />
-/** How a phone's screen is shared between the player and the chat. */
+/** How a phone's screen is shared between the player, the song box and the chat. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPOSER, phoneRoom } from '../systems/layout/phoneRoom';
+import { COMPOSER, GRIP, phoneRoom, sceneOffset, settleChat } from '../systems/layout/phoneRoom';
 
-const blocks = { scene: 126, player: 280, under: [60, 64] };
+const blocks = { scene: 126, player: 280, under: [60, 62], box: 62 };
 
-test('the player and the chat fill the space, and the part above ends where something ends', () => {
-    for (let space = 440; space < 900; space += 7) {
-        const { top, list, sceneFits } = phoneRoom(space, blocks);
-        assert.equal(top + list + COMPOSER, space);
-        assert.ok(list >= 96, `${space}`);
-        assert.ok(sceneFits ? [406, 466, 530].includes(top) : top === 280, `${space}: ${top}`);
+test('until it is sized, the part above the chat ends where a block ends', () => {
+    for (let space = 520; space < 900; space += 7) {
+        const { chat } = phoneRoom(space, blocks, null);
+        const top = space - blocks.box - chat;
+        assert.ok([280, 340, 402, 406, 466, 528].includes(top), `${space}: ${top}`);
+        assert.ok(chat >= GRIP + COMPOSER + 72, `${space}: ${chat}`);
     }
 });
 
-test('a small screen starts at the player, a larger one shows the scene over it', () => {
-    assert.equal(phoneRoom(500, blocks).sceneFits, false);
-    assert.equal(phoneRoom(630, blocks).sceneFits, true);
-    // Nothing over the video: always there
-    assert.equal(phoneRoom(500, { ...blocks, scene: 0 }).sceneFits, true);
+test('however far the chat is dragged, the player stays whole and the grip in reach', () => {
+    for (let space = 520; space < 900; space += 7) {
+        for (const wanted of [-500, 0, 100, 300, 5000]) {
+            const { chat } = phoneRoom(space, blocks, wanted);
+            assert.ok(chat >= GRIP);
+            assert.ok(blocks.player + blocks.box + chat <= space, `${space}, ${wanted}: ${chat}`);
+        }
+    }
 });
 
-test('with a picker open the player still fits', () => {
+test('over the keyboard the message box and some messages stay', () => {
+    for (const space of [200, 260, 300]) {
+        const { chat } = phoneRoom(space, { ...blocks, box: 0 }, 5000);
+        assert.ok(chat >= GRIP + COMPOSER + 72 && chat <= space);
+    }
+});
+
+test('a picker leaves the player whole', () => {
     for (const space of [520, 600, 700]) {
-        const { picker } = phoneRoom(space, blocks);
-        assert.ok(picker >= 140 && picker <= 360);
-        assert.ok(blocks.player + picker + COMPOSER <= space, `${space}: ${picker}`);
+        const { picking, picker } = phoneRoom(space, { ...blocks, box: 0 }, null);
+        assert.ok(picker >= 140);
+        assert.ok(blocks.player + picking <= space, `${space}: ${picking}`);
     }
 });
 
-test('while typing on a small screen the messages stay readable', () => {
-    assert.equal(phoneRoom(380, blocks).list, 96);
+test('results never take the song box off the screen', () => {
+    for (const space of [150, 300, 520, 900]) {
+        assert.ok(phoneRoom(space, blocks, null).results + blocks.box <= space);
+    }
+});
+
+test('the scene shows whole or not at all', () => {
+    assert.equal(sceneOffset(500, 126, 280), 0);
+    assert.equal(sceneOffset(406, 126, 280), 0);
+    assert.equal(sceneOffset(405, 126, 280), 126);
+    assert.equal(sceneOffset(100, 126, 280), 126);
+});
+
+test('let go, the chat rests without half a message box', () => {
+    assert.equal(settleChat(40), GRIP);
+    assert.equal(settleChat(75), GRIP + COMPOSER);
+    assert.equal(settleChat(180), 180);
 });

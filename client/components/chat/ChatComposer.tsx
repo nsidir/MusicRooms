@@ -18,6 +18,8 @@ interface Props {
     onError: (message: string) => void;
     /** Height of the emoji and GIF pickers, where there is little room. */
     pickerHeight?: number;
+    /** A picker opened or closed. */
+    onPicker?: (open: boolean) => void;
 }
 
 type Panel = 'emoji' | 'gif' | null;
@@ -30,7 +32,7 @@ const PICKER_VARS = vars(colorVars(CLASSIC_COLORS));
  * open as panels above the input. Emoji are inserted at the cursor; picking a
  * GIF sends it straight away.
  */
-export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError, pickerHeight }: Props) {
+export default function ChatComposer({ onSendText, onSendGif, onSendImage, onError, pickerHeight, onPicker }: Props) {
     const [text, setText] = useState('');
     const [panel, setPanel] = useState<Panel>(null);
     const [uploading, setUploading] = useState(false);
@@ -39,6 +41,9 @@ export default function ChatComposer({ onSendText, onSendGif, onSendImage, onErr
     const isWeb = Platform.OS === 'web';
     const icons = useIconColors();
     const paper = useContext(PaperContext);
+
+    const picking = panel !== null;
+    useEffect(() => { onPicker?.(picking); }, [picking, onPicker]);
 
     const send = () => {
         if (!text.trim()) return;

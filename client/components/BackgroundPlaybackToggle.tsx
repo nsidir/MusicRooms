@@ -1,12 +1,13 @@
 import React from 'react';
 import { Alert, Platform, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { FRAMED } from './VolumeControl';
 import { setBackgroundPlayback, useBackgroundPlayback } from '../systems/audio/backgroundPlayback';
 
 const ACCENT = '#E11D48';
 
 /** Native only: keep the music playing when leaving the app, or pause it. */
-export default function BackgroundPlaybackToggle() {
+export default function BackgroundPlaybackToggle({ framed }: { framed?: boolean }) {
     const enabled = useBackgroundPlayback();
     if (Platform.OS === 'web') return null;
 
@@ -26,7 +27,7 @@ export default function BackgroundPlaybackToggle() {
             accessibilityLabel="Keep playing in the background"
             className="p-2"
         >
-            <Ionicons name={enabled ? 'phone-portrait' : 'phone-portrait-outline'} size={16} color={enabled ? ACCENT : '#ccc'} />
+            <Ionicons name={enabled ? 'phone-portrait' : 'phone-portrait-outline'} size={16} color={framed ? FRAMED.fill : enabled ? ACCENT : '#ccc'} />
         </TouchableOpacity>
     );
 }

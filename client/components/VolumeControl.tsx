@@ -4,12 +4,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { getListenerVolume, listenerLevel, setListenerVolume, useListenerVolume } from '../systems/audio/listenerVolume';
 
 const TRACK_WIDTH = 84;
+/** Colours of the controls that sit on a style's frame. */
+export const FRAMED = { fill: '#FFF1DD', track: 'rgba(0, 0, 0, 0.5)' };
 
 /**
  * Mute button + drag / tap slider for this listener's own volume (music and
  * Cinema share it; see systems/audio/listenerVolume).
  */
-export default function VolumeControl() {
+export default function VolumeControl({ framed }: { framed?: boolean }) {
     const state = useListenerVolume();
     const apply = setListenerVolume;
 
@@ -28,6 +30,7 @@ export default function VolumeControl() {
         onResponderGrant: (e: GestureResponderEvent) => {
             trackLeft.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
             setFromX(e.nativeEvent.locationX);
+            return true; // keeps Android's scroller from taking the touch
         },
         onResponderMove: (e: GestureResponderEvent) => setFromX(e.nativeEvent.pageX - trackLeft.current),
     };
@@ -43,7 +46,7 @@ export default function VolumeControl() {
     return (
         <View className="flex-row items-center">
             <TouchableOpacity onPress={toggleMute} accessibilityLabel={level === 0 ? 'Unmute' : 'Mute'} className="p-2">
-                <Ionicons name={icon} size={16} color="#ccc" />
+                <Ionicons name={icon} size={16} color={framed ? FRAMED.fill : '#ccc'} />
             </TouchableOpacity>
             <View
                 {...responder}
@@ -57,8 +60,8 @@ export default function VolumeControl() {
                 }}
                 style={{ width: TRACK_WIDTH, height: 24, justifyContent: 'center', ...(Platform.OS === 'web' ? { cursor: 'pointer' } as object : {}) }}
             >
-                <View pointerEvents="none" style={{ height: 4, borderRadius: 2, backgroundColor: '#374151' }}>
-                    <View style={{ width: `${level * 100}%`, height: 4, borderRadius: 2, backgroundColor: '#E11D48' }} />
+                <View pointerEvents="none" style={{ height: 4, borderRadius: 2, backgroundColor: framed ? FRAMED.track : '#374151' }}>
+                    <View style={{ width: `${level * 100}%`, height: 4, borderRadius: 2, backgroundColor: framed ? FRAMED.fill : '#E11D48' }} />
                 </View>
                 <View
                     pointerEvents="none"
