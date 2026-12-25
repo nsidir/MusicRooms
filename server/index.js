@@ -247,6 +247,12 @@ app.get('/api/rooms/code/:code', codeLimiter, async (req, res) => {
     }
 });
 
+// Cinema watchlist (registered accounts)
+const watchlist = require('./controllers/watchlistController');
+app.get('/api/cinema/watchlist', listLimiter, requireAuth, watchlist.list);
+app.post('/api/cinema/watchlist', listLimiter, requireAuth, watchlist.add);
+app.delete('/api/cinema/watchlist/:id', listLimiter, requireAuth, watchlist.remove);
+
 // Cinema mode: Stremio catalogs + torrent streaming (opt-in, CINEMA_ENABLED=true)
 app.use('/api/cinema', require('./controllers/cinemaController').router);
 

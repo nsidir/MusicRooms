@@ -31,8 +31,8 @@ import { extractPlaylistId } from '../../systems/room/playlistLink';
 import type { GifResult } from '../../services/gifs';
 import { API_URL } from '../../services/api';
 import CinemaStage from '../../components/cinema/CinemaStage';
-import CinemaBrowser, { CinemaPlayRequest } from '../../components/cinema/CinemaBrowser';
-import type { CinemaInfo } from '../../services/cinema';
+import CinemaBrowser from '../../components/cinema/CinemaBrowser';
+import type { CinemaInfo, CinemaPlayRequest } from '../../services/cinema';
 import { vars } from 'nativewind';
 import RoomOptionsModal from '../../components/room/RoomOptionsModal';
 import MyListPanel from '../../components/room/MyListPanel';
@@ -1396,6 +1396,7 @@ export default function Room() {
                 <CinemaBrowser
                     visible
                     isDJ={isDJ}
+                    isGuest={isGuest}
                     onClose={() => setCinemaOpen(false)}
                     onPlay={handleCinemaPlay}
                     onQueue={handleCinemaQueue}
