@@ -5,11 +5,13 @@
 // their props and freeze them.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import DeckPlayer from './DeckPlayer';
 import TapToListen from './TapToListen';
 import DeckGestures from './DeckGestures';
+import FullscreenChat from './chat/FullscreenChat';
+import { useFullscreenFrame } from '../hooks/use-fullscreen-frame';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import { DeckRole } from '../systems/sync/useSyncPlayer';
 import { clock } from '../systems/sync/Clock';
@@ -89,21 +91,9 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     }, []);
     const containerWidth = stage.width;
 
-    // Web fullscreen of the whole frame, so both decks and the overlays come along
-    const frameRef = useRef<any>(null);
-    const [webFullscreen, setWebFullscreen] = useState(false);
-    useEffect(() => {
-        if (Platform.OS !== 'web') return;
-        const onChange = () => setWebFullscreen(!!document.fullscreenElement && document.fullscreenElement === frameRef.current);
-        document.addEventListener('fullscreenchange', onChange);
-        return () => document.removeEventListener('fullscreenchange', onChange);
-    }, []);
-    const toggleFullscreen = () => {
-        if (document.fullscreenElement) document.exitFullscreen();
-        else frameRef.current?.requestFullscreen?.();
-    };
-    const canFullscreen = Platform.OS === 'web' && !hideVideo
-        && typeof document !== 'undefined' && !!document.fullscreenEnabled;
+    // The whole frame goes full screen, so both decks and the overlays come along
+    const { frameRef, fullscreen: filled, webFullscreen, canToggle, toggle, awake, listeners } = useFullscreenFrame(fullscreen);
+    const canFullscreen = canToggle && !hideVideo;
 
     // 16:9, but by default never taller than half the window so the queue and
     // track input below the player stay on screen; full screen, all of it
@@ -206,7 +196,10 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     return (
         <View
             ref={frameRef}
-            className={fullscreen
+            {...listeners}
+            className={webFullscreen
+                ? "bg-black items-center justify-center"
+                : fullscreen
                 ? "w-full bg-black overflow-hidden items-center"
                 : "w-full bg-black rounded-xl overflow-hidden shadow-2xl shadow-primary/20 border border-gray-800 items-center justify-center"}
             style={{ height }}
@@ -238,14 +231,15 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
             })}
             {gestures && <DeckGestures video={currentVideo} roomId={roomId} getDuration={currentDuration} />}
             {audio.needsUnlock && <TapToListen onPress={unlockRoomAudio} />}
-            {canFullscreen && (
+            {filled && <FullscreenChat roomId={roomId} awake={awake} onExit={webFullscreen ? toggle : undefined} />}
+            {canFullscreen && !webFullscreen && (
                 <TouchableOpacity
-                    onPress={toggleFullscreen}
-                    accessibilityLabel={webFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                    onPress={toggle}
+                    accessibilityLabel="Fullscreen"
                     className="absolute top-2 right-2 bg-black/60 p-2 rounded-full"
                     style={{ zIndex: 3 }}
                 >
-                    <Ionicons name={webFullscreen ? 'contract' : 'expand'} size={14} color="#ccc" />
+                    <Ionicons name="expand" size={14} color="#ccc" />
                 </TouchableOpacity>
             )}
         </View>

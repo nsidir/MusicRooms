@@ -7,6 +7,8 @@ import { ActivityIndicator, Text, TouchableOpacity, useWindowDimensions, View } 
 import { Ionicons } from '@expo/vector-icons';
 import CinemaPlayer from './CinemaPlayer';
 import SubtitleMenu from './SubtitleMenu';
+import FullscreenChat from '../chat/FullscreenChat';
+import { useFullscreenFrame } from '../../hooks/use-fullscreen-frame';
 import VolumeControl from '../VolumeControl';
 import { getListenerVolume, ListenerVolume, useListenerVolume } from '../../systems/audio/listenerVolume';
 import type { CinemaPlayerHandle } from './types';
@@ -48,6 +50,7 @@ const formatTime = (s: number | null): string => {
 export default function CinemaStage({ video, isDJ, roomId, fullscreen = false, large }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const playerRef = useRef<CinemaPlayerHandle | null>(null);
+    const { frameRef, fullscreen: filled, webFullscreen, canToggle, toggle, awake, listeners } = useFullscreenFrame(fullscreen);
     const { ready, needsTap, stalled, onReady: onSyncReady, onEvent, tapToJoin } = useCinemaSync(video, isDJ, roomId, playerRef);
     // Player errors, keyed by stream so a new stream starts clean
     const [errorState, setErrorState] = useState<{ videoId: string; message: string } | null>(null);
@@ -158,7 +161,9 @@ export default function CinemaStage({ video, isDJ, roomId, fullscreen = false, l
     return (
         <View>
             <View
-                className={fullscreen ? "w-full bg-black overflow-hidden" : "w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800"}
+                ref={frameRef}
+                {...listeners}
+                className={filled ? "w-full bg-black overflow-hidden" : "w-full aspect-video bg-black rounded-2xl overflow-hidden border border-gray-800"}
                 // An unbounded width gives the largest 16:9 frame the window height allows
                 style={fullscreen ? { height: windowHeight }
                     : large ? { maxWidth: videoHeight(Infinity, windowHeight, 'large') * 16 / 9, alignSelf: 'center' } : undefined}
@@ -197,6 +202,8 @@ export default function CinemaStage({ video, isDJ, roomId, fullscreen = false, l
                     <TouchableOpacity
                         onPress={tapToJoin}
                         className="absolute inset-0 items-center justify-center bg-black/70"
+                        // Over the full-screen layer that waits for a tap
+                        style={{ zIndex: 5 }}
                     >
                         <View className="bg-primary px-6 py-3 rounded-full flex-row items-center">
                             <Ionicons name="play" size={18} color="white" />
@@ -216,6 +223,7 @@ export default function CinemaStage({ video, isDJ, roomId, fullscreen = false, l
                         )}
                     </View>
                 )}
+                {filled && <FullscreenChat roomId={roomId} awake={awake} onExit={webFullscreen ? toggle : undefined} />}
             </View>
 
             <View className="flex-row items-center mt-2 px-1" style={fullscreen ? { display: 'none' } : undefined}>
@@ -238,7 +246,7 @@ export default function CinemaStage({ video, isDJ, roomId, fullscreen = false, l
                 <TouchableOpacity onPress={openSubtitles} accessibilityLabel="Subtitles" className="p-2">
                     <Ionicons name={subtitle ? 'chatbox-ellipses' : 'chatbox-ellipses-outline'} size={16} color={subtitle ? '#E11D48' : '#ccc'} />
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => playerRef.current?.fullscreen()} accessibilityLabel="Fullscreen" className="p-2">
+                <TouchableOpacity onPress={() => (canToggle ? toggle() : playerRef.current?.fullscreen())} accessibilityLabel="Fullscreen" className="p-2">
                     <Ionicons name="expand" size={16} color="#ccc" />
                 </TouchableOpacity>
                 {isDJ && (
