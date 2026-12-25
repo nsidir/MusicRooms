@@ -85,6 +85,8 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
             src={src}
             poster={poster || undefined}
             controls={controls}
+            // The stage's own button fills the screen with its overlays too
+            controlsList="nofullscreen"
             playsInline
             preload="auto"
             style={{ width: '100%', height: '100%', backgroundColor: 'black', objectFit: 'contain' }}
