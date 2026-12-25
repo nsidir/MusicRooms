@@ -94,7 +94,7 @@ export function ChristmasScene({ palette, hasBackground }: { palette: Palette; h
 export function Garland() {
     const { width } = useWindowDimensions();
     return (
-        <View pointerEvents="none" style={{ position: 'absolute', top: -20, left: 6, right: 6, height: 40, borderRadius: 18, overflow: 'hidden' }}>
+        <View pointerEvents="none" style={{ position: 'absolute', top: -20, left: 6, right: 6, height: 40, overflow: 'hidden' }}>
             <Tiles source={GARLAND} width={200} height={40} span={width} />
         </View>
     );

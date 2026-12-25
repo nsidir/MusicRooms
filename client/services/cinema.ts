@@ -1,5 +1,6 @@
 import { API_URL } from './api';
 import type { SubtitleOption } from '../systems/cinema/subtitles';
+import { serverFetch } from './serverFetch';
 
 export type CinemaType = 'movie' | 'series';
 
@@ -80,7 +81,7 @@ export interface TorrentStats {
 }
 
 const getJSON = async <T>(path: string): Promise<T> => {
-    const res = await fetch(`${API_URL}${path}`);
+    const res = await serverFetch(`${API_URL}${path}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data as T;
@@ -116,7 +117,7 @@ export const cinemaApi = {
 
     /** A subtitle as WebVTT text. */
     subtitleVtt: async (option: SubtitleOption) => {
-        const res = await fetch(`${API_URL}${option.path}`);
+        const res = await serverFetch(`${API_URL}${option.path}`);
         if (!res.ok) throw new Error(`Couldn't load the subtitle (${res.status})`);
         return res.text();
     },

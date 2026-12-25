@@ -66,14 +66,29 @@ test('stackRows: rows sit one under another in the given order', () => {
 });
 
 test('edgeScrollSpeed: still in the middle, faster the deeper into an edge', () => {
-    // viewport 100..500, 60 px edge zones
-    assert.equal(edgeScrollSpeed(300, 100, 500), 0);
-    assert.equal(edgeScrollSpeed(160, 100, 500), 0);
-    assert.equal(edgeScrollSpeed(440, 100, 500), 0);
-    assert.ok(edgeScrollSpeed(130, 100, 500) < 0);
-    assert.ok(edgeScrollSpeed(470, 100, 500) > 0);
-    assert.ok(edgeScrollSpeed(480, 100, 500) > edgeScrollSpeed(460, 100, 500));
+    // viewport 100..500, 60 px edge zones, picked up in the middle
+    const speed = (y: number) => edgeScrollSpeed(y, 100, 500, 300);
+    assert.equal(speed(300), 0);
+    assert.equal(speed(160), 0);
+    assert.equal(speed(440), 0);
+    assert.ok(speed(130) < 0);
+    assert.ok(speed(470) > 0);
+    assert.ok(speed(480) > speed(460));
     // capped past the edge
-    assert.equal(edgeScrollSpeed(900, 100, 500), edgeScrollSpeed(500, 100, 500));
-    assert.equal(edgeScrollSpeed(0, 100, 500), -edgeScrollSpeed(500, 100, 500));
+    assert.equal(speed(900), speed(500));
+    assert.equal(speed(0), -speed(500));
+});
+
+test('edgeScrollSpeed: a row picked up beside an edge does not scroll until it moves there', () => {
+    assert.equal(edgeScrollSpeed(490, 100, 500, 490), 0);
+    assert.equal(edgeScrollSpeed(480, 100, 500, 490), 0);
+    assert.ok(edgeScrollSpeed(499, 100, 500, 480) > 0);
+    assert.equal(edgeScrollSpeed(110, 100, 500, 110), 0);
+});
+
+test('edgeScrollSpeed: a short list keeps a still middle', () => {
+    // 120 px high: zones of 30, not of 60
+    assert.equal(edgeScrollSpeed(160, 100, 220, 150), 0);
+    assert.equal(edgeScrollSpeed(185, 100, 220, 150), 0);
+    assert.ok(edgeScrollSpeed(215, 100, 220, 150) > 0);
 });

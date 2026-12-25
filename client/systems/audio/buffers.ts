@@ -5,7 +5,7 @@
  * back to the YouTube player for that track.
  */
 import { API_URL } from '../../services/api';
-import { getAudioContext } from './context';
+import { BUFFER_CACHE, getAudioContext } from './context';
 import { loudnessGain, measureLoudness } from './loudness';
 import { AsyncLRU } from './lru';
 
@@ -22,8 +22,8 @@ const MB = 1024 * 1024;
 type TrackBuffer = AudioBuffer & { level: number };
 
 const cache = new AsyncLRU<string, TrackBuffer>({
-    maxEntries: 5,
-    maxSize: 600 * MB,
+    maxEntries: BUFFER_CACHE.maxEntries,
+    maxSize: BUFFER_CACHE.maxSizeMB * MB,
     sizeOf: b => b.length * b.numberOfChannels * 4,
     failureTtlMs: 60_000
 });
@@ -63,6 +63,9 @@ export const loadTrackBuffer = (videoId: string): Promise<TrackBuffer> =>
 
 /** The decoded buffer if it's already loaded (keeps it fresh in the LRU). */
 export const peekTrackBuffer = (videoId: string): TrackBuffer | null => cache.get(videoId) ?? null;
+
+/** This track's audio is loaded. */
+export const trackBufferLoaded = (videoId: string): boolean => cache.has(videoId);
 
 /** Loading finished for some track (success or failure). */
 export const onTrackBufferSettled = (listener: (videoId: string) => void) => cache.subscribe(listener);

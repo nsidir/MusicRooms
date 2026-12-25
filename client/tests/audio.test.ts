@@ -21,7 +21,7 @@ import { AsyncLRU } from '../systems/audio/lru';
 import { activeTransition, automationKey, expectedPosition, planDecks } from '../systems/audio/plan';
 import { previewTimeline } from '../systems/audio/previewTimeline';
 import { RoomAudioEngine, EngineDeps } from '../systems/audio/engine';
-import { isDjMixOn, shouldUseEngine } from '../systems/audio/mode';
+import { isDjMixOn, nativePlaybackFor, playsServerAudio, shouldUseEngine, needsStandIn } from '../systems/audio/mode';
 import { DEFAULT_MIX_SETTINGS, MixSettings, RoomTransition } from '../systems/mix/types';
 import { BufferLike, CtxLike, DeckGraph } from '../systems/audio/graph';
 
@@ -50,6 +50,7 @@ class FakeSource extends FakeNode {
     playbackRate = new FakeParam(1);
     started: [number, number] | null = null;
     stopped: number | null = null;
+    onended: (() => void) | null = null;
     start(when = 0, offset = 0) { this.started = [when, offset]; }
     stop(when = 0) { this.stopped = when; }
 }
@@ -570,6 +571,17 @@ test('DJ client reports the end of an engine-played track once', () => {
     engine.clear();
 });
 
+test('the source ending reports the track end without a timer tick (Android pauses timers in the background)', () => {
+    const { engine, ctx, clock, ended } = makeEngine({ buffers: { cur: 60 } });
+    engine.update(input(video({ position: 0, startedAt: 1_000_000 }), null, true));
+    const source = ctx.sources[ctx.sources.length - 1];
+    assert.ok(source.onended, 'the playing source has an ended handler');
+    clock.now = 1_000_000 + 61_000;
+    source.onended!();
+    assert.deepEqual(ended, ['cur']);
+    engine.clear();
+});
+
 test('listeners never report track ends', () => {
     const { engine, clock, ended } = makeEngine({ buffers: { cur: 60 } });
     engine.update(input(video({ position: 0 }), null, false));
@@ -649,6 +661,33 @@ test('engine only with DJ Mix on, audio available and Web Audio supported', () =
     assert.equal(shouldUseEngine(on, [], true), false);
 });
 
+test('phones pick playback by room content', () => {
+    assert.equal(nativePlaybackFor('music'), 'server');
+    assert.equal(nativePlaybackFor('youtube'), 'embed');
+    assert.equal(nativePlaybackFor('all'), 'hybrid');
+    assert.equal(nativePlaybackFor(undefined), 'hybrid');
+});
+
+test('phones: server audio in music and hybrid rooms, DJ Mix or not; never in YouTube rooms', () => {
+    const off = settings();
+    const on = settings({ mode: 'crossfade' });
+    assert.equal(shouldUseEngine(off, [], true, true, 'server'), true);
+    assert.equal(shouldUseEngine(off, [], true, true, 'hybrid'), true);
+    assert.equal(shouldUseEngine(on, [], true, true, 'embed'), false);
+    assert.equal(shouldUseEngine(off, [], false, true, 'server'), false);
+    assert.equal(shouldUseEngine(off, [], true, false, 'hybrid'), false);
+    assert.equal(shouldUseEngine(off, [], true, true, null), false, 'web: DJ Mix off keeps the embeds');
+});
+
+test('only music rooms on phones cover the video with server audio', () => {
+    assert.equal(playsServerAudio('server', true, true), true);
+    assert.equal(playsServerAudio('hybrid', true, true), false);
+    assert.equal(playsServerAudio('embed', true, true), false);
+    assert.equal(playsServerAudio(null, true, true), false);
+    assert.equal(playsServerAudio('server', undefined, true), false);
+    assert.equal(playsServerAudio('server', true, false), false);
+});
+
 // --- Tempo ramps (beat-matching) ---
 
 test('a tempo ramp added to a playing track bends the source in place', () => {
@@ -716,4 +755,20 @@ test('echo timing uses the outgoing tempo as sped up for the blend', () => {
     const [outgoing] = planDecks(cur, t, 1_000_000);
     near(outgoing!.blend!.bpm!, 110);
     assert.equal(outgoing!.tempo?.rate, 1.1);
+});
+
+test('phones: the YouTube player stands in until the engine has faded in', () => {
+    const deck = { mounted: false, role: 'current' as const, loaded: false, engine: false, level: 1 };
+    assert.equal(needsStandIn(deck), true, 'audio still loading: never silent');
+    assert.equal(needsStandIn({ ...deck, mounted: true, loaded: true }), true, 'loaded, engine about to take over');
+    assert.equal(needsStandIn({ ...deck, mounted: true, loaded: true, engine: true, level: 0.4 }), true, 'fading out');
+    assert.equal(needsStandIn({ ...deck, mounted: true, loaded: true, engine: true, level: 0 }), false);
+    assert.equal(needsStandIn({ ...deck, loaded: true }), false, 'already loaded: no player needed');
+});
+
+test('phones: the next song gets a warm player only while its audio is missing', () => {
+    const next = { mounted: true, role: 'preload' as const, loaded: false, engine: false, level: 1 };
+    assert.equal(needsStandIn(next), true);
+    assert.equal(needsStandIn({ ...next, loaded: true }), false);
+    assert.equal(needsStandIn({ ...next, role: 'idle' }), false);
 });

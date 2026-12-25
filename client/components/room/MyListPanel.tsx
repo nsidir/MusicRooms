@@ -138,7 +138,7 @@ export default function MyListPanel({ roomId, items, isSeated, canSave, onDragAc
             )}
 
             {items.length === 0 ? (
-                <Text className="text-gray-600 text-xs italic mt-2">Empty: search below and tap + to add songs.</Text>
+                <Text className="text-gray-600 text-xs italic mt-2">Empty: search for a song and tap + to add songs.</Text>
             ) : (
                 <View className="mt-1">
                     <DraggableList

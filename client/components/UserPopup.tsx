@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import FollowButton from './FollowButton';
 import { avatarFor, getStoredUserId, social } from '../services/social';
@@ -17,6 +18,7 @@ interface Props {
 
 // Small card shown when tapping a username in room chat: quick follow + link to the full profile
 export default function UserPopup({ target, onClose }: Props) {
+    const insets = useSafeAreaInsets();
     const router = useRouter();
     const [viewerId, setViewerId] = useState<string | null>(null);
     // Tagged with the user it was loaded for, so a new target shows nothing stale
@@ -54,7 +56,7 @@ export default function UserPopup({ target, onClose }: Props) {
 
     return (
         <Modal visible={!!target} transparent animationType="fade" onRequestClose={onClose}>
-            <Pressable className="flex-1 bg-black/60 items-center justify-center px-6" onPress={onClose}>
+            <Pressable className="flex-1 bg-black/60 items-center justify-center px-6" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }} onPress={onClose}>
                 {/* Inner Pressable swallows taps so clicking the card doesn't close it */}
                 <Pressable className="w-full max-w-sm bg-surface rounded-2xl border border-gray-700 p-5" onPress={() => {}}>
                     <View className="flex-row items-center mb-4">

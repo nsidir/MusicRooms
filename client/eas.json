@@ -10,7 +10,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_SERVER_URL": "https://musicrooms.socialpulse.live"
+        "EXPO_PUBLIC_SERVER_URL": "https://musicrooms.socialpulse.live",
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a"
       }
     }
   }

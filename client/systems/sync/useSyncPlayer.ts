@@ -128,6 +128,9 @@ export const useSyncPlayer = (
         const interval = setInterval(async () => {
             const state = stateRef.current;
             if (!playerRef.current || !state || state.paused || SyncManager.isPending(state)) return;
+            // Native embeds: not while a seek buffers, an ad shows, or the player
+            // isn't playing (a drift seek then only restarts the buffering)
+            if (playerRef.current.isSteady && !playerRef.current.isSteady()) return;
 
             try {
                 if (isFollowing()) {

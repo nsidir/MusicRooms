@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
-import { View, Text, SafeAreaView, ScrollView, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, FlatList, LayoutChangeEvent, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, Platform, Keyboard, FlatList, LayoutChangeEvent, useWindowDimensions, Alert, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { NavigationBar } from 'expo-navigation-bar';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { RoomVideoState } from '../../systems/sync/SyncManager';
 import UserPopup, { PopupTarget } from '../../components/UserPopup';
 import DeckStage from '../../components/DeckStage';
 import PlayerBoundary from '../../components/PlayerBoundary';
+import ConnectionBanner from '../../components/room/ConnectionBanner';
+import { stop as stopOfflineMusic } from '../../systems/offline/player';
 import TransportBar from '../../components/TransportBar';
 import MixPanel from '../../components/mix/MixPanel';
 import TransitionEditor from '../../components/mix/TransitionEditor';
@@ -15,7 +20,9 @@ import { MetaBadges } from '../../components/mix/ui';
 import { CinemaRow, HandoffPill, TrackRow } from '../../components/mix/TrackRow';
 import { DraggableList } from '../../components/mix/DraggableList';
 import { useEdgeScroll } from '../../components/mix/edgeScroll';
-import { phoneRoom } from '../../systems/layout/phoneRoom';
+import { useKeyboardPadding } from '../../hooks/use-keyboard-padding';
+import { GRIP, phoneRoom, sceneOffset, settleChat } from '../../systems/layout/phoneRoom';
+import { PHONE_MAX_SHORT_SIDE, useRotateToFullscreen } from '../../hooks/use-rotate-to-fullscreen';
 import TrackMenu from '../../components/mix/TrackMenu';
 import { PRESET_LABELS } from '../../systems/mix/automation';
 import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
@@ -23,6 +30,7 @@ import { autoTransition, describeMode } from '../../systems/mix/resolve';
 import { socket, initializeSocket } from '../../services/socket';
 import ChatMessageItem from '../../components/chat/ChatMessageItem';
 import ChatComposer from '../../components/chat/ChatComposer';
+import ChatPanel from '../../components/chat/ChatPanel';
 import ReactionPicker from '../../components/chat/ReactionPicker';
 import { useStickToEnd } from '../../components/chat/useStickToEnd';
 import type { ChatImage, ChatMessage, Reactions } from '../../systems/chat/types';
@@ -38,7 +46,7 @@ import RoomOptionsModal from '../../components/room/RoomOptionsModal';
 import MyListPanel from '../../components/room/MyListPanel';
 import DjSeatsBar from '../../components/room/DjSeatsBar';
 import StealButton, { StealRound } from '../../components/room/StealButton';
-import { DenRadio, DenWall, PAPER_STYLE, RADIO_STYLE } from '../../components/room/DenDecor';
+import { DenRadio, DenWall, RADIO_STYLE, paperStyle } from '../../components/room/DenDecor';
 import { DenShelf } from '../../components/room/DenShelf';
 import { DenAir, Hanging } from '../../components/room/DenAmbience';
 import { DecorPanel } from '../../components/room/DecorPicker';
@@ -58,8 +66,10 @@ import {
     RoomSettings, allowsMix, allowsRequest, allowsSteal, allowsTracks, genreLabel, normalizeSettings, paletteById, paletteVars,
 } from '../../systems/room/settings';
 import { imageSource } from '../../services/uploads';
+import { nativePlaybackFor } from '../../systems/audio/mode';
 import { roomCodeKey } from '../../services/rooms';
 import type { ListSong } from '../../services/lists';
+import { serverFetch } from '../../services/serverFetch';
 
 interface SearchResult {
     videoId: string;
@@ -98,6 +108,9 @@ interface RoomState {
 /** Most messages kept on screen (the server keeps the last 100 with reactions). */
 const MAX_MESSAGES = 200;
 
+/** Laid out but not shown: what's around the player while it's full screen (unmounting would move the player and reload it). */
+const HIDDEN = { display: 'none' } as const;
+
 // Cross-platform alert (Alert.alert is a no-op on react-native-web)
 const showAlert = (title: string, message: string) => {
     if (Platform.OS === 'web') {
@@ -124,6 +137,13 @@ const extractVideoId = (input: string): string | null => {
     }
     return /^[\w-]{11}$/.test(trimmed) ? trimmed : null;
 };
+
+const QUEUE_FOLDED_KEY = 'musicrooms.queueFolded';
+const CHAT_HEIGHT_KEY = 'musicrooms.chatHeight';
+/** The queue's first line, px: a phone with room for it shows it under the player. */
+const QUEUE_HEAD = 62;
+/** The song box, until it is measured. */
+const SONG_BOX = 62;
 
 export default function Room() {
     const { id, code: codeParam } = useLocalSearchParams();
@@ -156,19 +176,39 @@ export default function Room() {
     // Cinema mode: the picker, and a torrent the server is resolving for the room
     const [cinemaOpen, setCinemaOpen] = useState(false);
     const [cinemaLoading, setCinemaLoading] = useState<{ title: string; poster: string | null } | null>(null);
-    // This viewer's layout: chat hidden (not in the phone app), and (desktop) theater mode for a larger video
+    // This viewer's layout: (desktop) chat hidden, and theater mode for a larger video
     const [chatHidden, setChatHidden] = useState(false);
     const [theater, setTheater] = useState(false);
     const flatListRef = useRef<FlatList>(null);
-    // The player and the queue (group chat on phones: the queue and mix under the player)
+    // The player and the queue
     const playerScrollRef = useRef<ScrollView>(null);
-    const playerEdgeScroll = useEdgeScroll(playerScrollRef);
+    // Phones: the heights of what shares the screen, as they are laid out
+    const [heights, setHeights] = useState<Record<string, number>>({});
+    const playerEdgeScroll = useEdgeScroll(playerScrollRef, heights.player);
     const chatEnd = useStickToEnd(flatListRef);
     // While the DJ drags a queue row, the page must not scroll under the finger
     const [queueDragging, setQueueDragging] = useState(false);
-    // Group chat: the song search above the message box, and (phones) the queue and mix under the player
+    // Phones: the queue folds to its header, and stays as it was left
+    const [queueFolded, setQueueFolded] = useState(false);
+    // Phones: the chat's height as its grip was left (null = what suits the screen)
+    const [chatHeight, setChatHeight] = useState<number | null>(null);
+    useEffect(() => {
+        AsyncStorage.getItem(QUEUE_FOLDED_KEY).then(v => setQueueFolded(v === '1')).catch(() => {});
+        AsyncStorage.getItem(CHAT_HEIGHT_KEY).then(v => setChatHeight(v ? Number(v) : null)).catch(() => {});
+    }, []);
+    const toggleQueue = () => {
+        setQueueFolded(!queueFolded);
+        AsyncStorage.setItem(QUEUE_FOLDED_KEY, queueFolded ? '0' : '1').catch(() => {});
+    };
+    const sizeChat = (height: number | null) => {
+        setChatHeight(height);
+        (height === null ? AsyncStorage.removeItem(CHAT_HEIGHT_KEY) : AsyncStorage.setItem(CHAT_HEIGHT_KEY, String(Math.round(height)))).catch(() => {});
+    };
+    // Phones: typing in the song box, or picking an emoji or GIF
+    const [songFocused, setSongFocused] = useState(false);
+    const [picking, setPicking] = useState(false);
+    // Group chat, desktop: the song search above the message box
     const [addOpen, setAddOpen] = useState(false);
-    const [toolsOpen, setToolsOpen] = useState(false);
     const msgCounter = useRef(0);
     // Personal-lists rooms: my own list (the server sends it only to me)
     const [myList, setMyList] = useState<ListSong[]>([]);
@@ -178,6 +218,8 @@ export default function Room() {
     // The style's decorations as the owner has them while decorating (null = not decorating)
     const [decorDraft, setDecorDraft] = useState<string[] | null>(null);
     const [isGuest, setIsGuest] = useState(true);
+    // The phone's own music and the room share the audio output
+    useEffect(() => { stopOfflineMusic(); }, []);
     // Audio-only rooms: the current track's length, as its player reports it
     const [playerDuration, setPlayerDuration] = useState<{ videoId: string; duration: number } | null>(null);
     const onDuration = useCallback((videoId: string, duration: number) => setPlayerDuration(prev =>
@@ -210,6 +252,12 @@ export default function Room() {
     const tracksOn = allowsTracks(settings);
     // DJ Mix (transitions, BPM / key) only exists in music and mixed rooms
     const mixOn = allowsMix(settings);
+    // Phones: music rooms play server audio (no video), YouTube rooms the embed
+    // (no server audio), rooms with both the embed's picture with server audio
+    const nativePlayback = Platform.OS === 'web' ? null : nativePlaybackFor(settings.content);
+    const coverOnly = settings.hideVideo || nativePlayback === 'server';
+    // Audio-only rooms, and phones playing server audio: the transport bar drives playback
+    const transportOnly = coverOnly || nativePlayback === 'hybrid';
     const seats = roomState.djSeats || [];
     const severalDjs = settings.djCount > 1;
     // Who may steal: anyone without a seat (or who isn't the DJ), during a song
@@ -381,10 +429,11 @@ export default function Room() {
     const handleSearch = async () => {
         const q = videoInput.trim();
         if (!q) return;
+        if (Platform.OS !== 'web') Keyboard.dismiss();
         setSearching(true);
         setSearchResults([]);
         try {
-            const res = await fetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
+            const res = await serverFetch(`${API_URL}/api/search?q=${encodeURIComponent(q)}`);
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Search failed');
             setSearchResults(data.results || []);
@@ -554,7 +603,7 @@ export default function Room() {
         setDecorDraft(draft => (draft ? null : decorIds));
         if (decorDraft) return;
         // What it changes is at the top: show it
-        if (!pinnedPlayer) playerScrollRef.current?.scrollTo({ y: 0, animated: true });
+        playerScrollRef.current?.scrollTo({ y: 0, animated: true });
     };
 
     const handleDecorate = (next: string[]) => {
@@ -599,37 +648,61 @@ export default function Room() {
     // --- Layout ---
     const isWeb = Platform.OS === 'web';
     const { width, height: windowHeight } = useWindowDimensions();
-    const isDesktop = width > 600;
-    // Group chat on phones: the player stays on top, and one row opens everything else
-    const pinnedPlayer = chatFirst && !isDesktop;
+    // Phones keep the one-column layout when turned sideways (the video is full screen then)
+    const isDesktop = isWeb ? width > 600 : Math.min(width, windowHeight) > PHONE_MAX_SHORT_SIDE;
+    const queueMinimized = queueFolded && !isDesktop;
     // Group chat gives the conversation the wide column, unless the video is made large
     const chatLarge = chatFirst && !chatHidden && !theater;
-    const inputInChat = chatFirst && !chatHidden;
+    const inputInChat = chatFirst && !chatHidden && isDesktop;
     const largeVideo = isDesktop && theater;
     // The chat list is a new one after these change: open it on the latest message
     useEffect(() => {
         if (!chatHidden) chatEnd.stick();
-    }, [chatHidden, isDesktop, pinnedPlayer, chatEnd]);
+    }, [chatHidden, isDesktop, chatEnd]);
     const Container = isWeb ? View : SafeAreaView;
-    const Wrapper = isWeb ? View : KeyboardAvoidingView;
-    const wrapperProps = isWeb ? {} : { behavior: 'padding' as const };
+    // Mobile: the chat input sits right above the keyboard
+    const keyboardPadding = useKeyboardPadding();
+    // Phones: turned sideways while a video shows, the player fills the screen
+    const videoShown = !!cinemaVideo || (!!roomState.currentVideo && !coverOnly);
+    const fullscreen = useRotateToFullscreen(videoShown);
+    useEffect(() => {
+        if (fullscreen) playerScrollRef.current?.scrollTo({ y: 0, animated: false });
+    }, [fullscreen]);
     const hangingSpace = christmas ? 32 : decor.hanging ? Math.max(56, decor.hanging.height) - 12 : 0;
-    // Phones: the heights of what shares the screen, as they are laid out
-    const [heights, setHeights] = useState<Record<string, number>>({});
     const measured = (block: string) => (e: LayoutChangeEvent) => {
         const { height } = e.nativeEvent.layout;
-        setHeights(prev => (prev[block] === height ? prev : { ...prev, [block]: height }));
+        // Hidden things measure 0
+        if (!fullscreen && (height || block === 'scene')) setHeights(prev => (prev[block] === height ? prev : { ...prev, [block]: height }));
     };
-    const phone = phoneRoom(heights.space ?? windowHeight - 170, {
-        scene: heights.scene ?? 0,
-        player: heights.player ?? width * 9 / 16,
-        under: [heights.status ?? 0, heights.input ?? 0],
-    });
-    // A screen too small for the scene and the player opens on the player; the scene is a swipe away
-    const firstLook = phone.sceneFits ? 0 : heights.scene ?? 0;
+    // Where the phone's card is on the page
+    const cardRef = useRef<View>(null);
+    const [card, setCard] = useState({ x: 0, y: 0 });
+    const placeCard = () => cardRef.current?.measureInWindow((x, y) => setCard(prev => (prev.x === x && prev.y === y ? prev : { x, y })));
+    const typing = keyboardPadding > 0;
+    const songsOpen = searching || searchResults.length > 0;
+    // One at a time while the keyboard is up: the song box or the chat
+    const boxShown = tracksOn && !picking && (!typing || songFocused || songsOpen);
+    const chatShown = !songsOpen && !(typing && songFocused);
+    const scene = heights.scene ?? 0;
+    const player = heights.player ?? width * 9 / 16;
+    const space = heights.space ?? windowHeight - 170;
+    const box = boxShown ? heights.box ?? SONG_BOX : 0;
+    const phone = phoneRoom(space, { scene, player, box, under: chatFirst ? [] : [heights.status ?? 0, QUEUE_HEAD] }, chatHeight);
+    const phoneChat = picking ? phone.picking : phone.chat;
+    // Unless the queue is being looked through, the scene is there when all of it fits
+    const [playerSpace, setPlayerSpace] = useState(0);
     useEffect(() => {
-        if (!isDesktop && !pinnedPlayer) playerScrollRef.current?.scrollTo({ y: firstLook, animated: false });
-    }, [firstLook, isDesktop, pinnedPlayer]);
+        if (isDesktop || fullscreen || playerEdgeScroll.scroller.offset() > scene + 1) return;
+        playerScrollRef.current?.scrollTo({ y: sceneOffset(playerSpace, scene, player), animated: false });
+    }, [playerSpace, scene, player, isDesktop, fullscreen, playerEdgeScroll]);
+
+    // Phones: the chat folds, and the queue takes the space under the player; and back
+    const toggleUpNext = () => {
+        const queueShown = phone.chat <= GRIP && playerEdgeScroll.scroller.offset() > scene + 1;
+        playerScrollRef.current?.scrollTo({ y: scene + (queueShown ? 0 : heights.status ?? 0), animated: false });
+        if (queueFolded && !queueShown) toggleQueue();
+        sizeChat(queueShown ? null : GRIP);
+    };
 
     const renderDjRequestBanner = () => djRequest && (
         <View className="bg-surface border border-primary/60 rounded-xl p-3 mb-3 flex-row items-center justify-between">
@@ -686,11 +759,29 @@ export default function Room() {
 
     const renderQueue = () => (
         <PaperContext.Provider value={den}>
-        <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3" style={den ? PAPER_STYLE : undefined}>
-            <View className="flex-row justify-between items-center mb-2">
-                <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
+        <View className="bg-surface rounded-xl border border-gray-800 p-3 mb-3" style={den ? paperStyle() : undefined}>
+            <View className={`flex-row justify-between items-center ${queueMinimized ? '' : 'mb-2'}`}>
+                {isDesktop ? (
+                    <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
+                ) : (
+                    <TouchableOpacity
+                        onPress={toggleQueue}
+                        className="flex-1 flex-row items-center py-2 mr-2"
+                        accessibilityRole="button"
+                        accessibilityLabel={queueMinimized ? 'Show the queue' : 'Minimize the queue'}
+                        accessibilityState={{ expanded: !queueMinimized }}
+                    >
+                        <Ionicons name={queueMinimized ? 'chevron-forward' : 'chevron-down'} size={18} color={paperIcon.soft} />
+                        <View className="flex-1 ml-2">
+                            <Text className="text-gray-300 font-bold">Up Next ({roomState.queue.length})</Text>
+                            {queueMinimized && roomState.queue.length > 0 && (
+                                <Text className="text-gray-400 text-xs" numberOfLines={1}>{roomState.queue[0].title}</Text>
+                            )}
+                        </View>
+                    </TouchableOpacity>
+                )}
                 <View className="flex-row items-center gap-2">
-                    {isDJ && roomState.queue.some(item => !item.rotation) && (
+                    {isDJ && !queueMinimized && roomState.queue.some(item => !item.rotation) && (
                         <TouchableOpacity onPress={handleClearQueue} className="flex-row items-center bg-gray-800 px-3 py-1 rounded-full">
                             <Ionicons name="trash-outline" size={12} color={paperIcon.button} />
                             <Text className="text-gray-300 text-xs ml-1 font-bold">Clear</Text>
@@ -699,6 +790,7 @@ export default function Room() {
                     {renderSkip()}
                 </View>
             </View>
+            {!queueMinimized && <>
             {cinemaVideo && (
                 <CinemaRow
                     title={cinemaVideo.title || 'Film'}
@@ -765,6 +857,7 @@ export default function Room() {
                     )}
                 />
             )}
+            </>}
         </View>
         </PaperContext.Provider>
     );
@@ -778,16 +871,17 @@ export default function Room() {
     };
 
     // Search by name or paste a link; the DJ can play instantly, everyone can queue
-    const renderTrackInput = () => tracksOn && (
-        <View className="mb-4">
+    const renderSongBox = () => (
             <View className="flex-row">
                 <TextInput
                     className={`flex-1 min-w-0 bg-surface text-white p-3 rounded-l-xl border border-gray-700 border-r-0 ${isWeb ? 'outline-none' : ''}`}
-                    placeholder="Search a song, or paste a YouTube or Spotify link"
+                    placeholder={isDesktop ? 'Search a song, or paste a YouTube or Spotify link' : 'Song or link'}
                     placeholderTextColor="#666"
                     value={videoInput}
                     onChangeText={setVideoInput}
                     onSubmitEditing={isDJ ? handlePlayNow : handleAddToQueue}
+                    onFocus={() => setSongFocused(true)}
+                    onBlur={() => setSongFocused(false)}
                     autoCapitalize="none"
                 />
                 {isDJ && (
@@ -805,16 +899,17 @@ export default function Room() {
                     <Text className="text-white font-bold">{lists ? 'Add' : 'Queue'}</Text>
                 </TouchableOpacity>
             </View>
+    );
 
-            {/* Search results: tap + to queue (list stays open for adding several) */}
-            {(searching || searchResults.length > 0) && (
+    /** Search results: tap + to queue (list stays open for adding several). */
+    const renderSongs = () => (
                 <View className="bg-surface border border-gray-700 rounded-xl mt-2 overflow-hidden">
                     <View className="flex-row justify-between items-center px-3 py-2 border-b border-gray-800">
                         <Text className="text-gray-400 text-xs font-bold">
                             {searching ? 'Searching…' : `Results (${searchResults.length})`}
                         </Text>
                         {!searching && (
-                            <TouchableOpacity onPress={clearSearch} className="p-1">
+                            <TouchableOpacity onPress={clearSearch} accessibilityLabel="Close the results" className="p-1">
                                 <Ionicons name="close" size={16} color="#666" />
                             </TouchableOpacity>
                         )}
@@ -863,13 +958,18 @@ export default function Room() {
                         ))
                     )}
                 </View>
-            )}
+    );
+
+    const renderTrackInput = () => tracksOn && (
+        <View className="mb-4">
+            {renderSongBox()}
+            {songsOpen && renderSongs()}
         </View>
     );
 
     const renderStatus = () => (
-            <View style={christmas && isDesktop ? LABEL_STYLE : world && isDesktop ? { ...LABEL_STYLE, backgroundColor: `${WORLDS[world].colors.dark}C7`, marginBottom: 8 } : undefined}>
-            {(isDesktop || pinnedPlayer) && renderDjRequestBanner()}
+            <View style={fullscreen ? HIDDEN : christmas && isDesktop ? LABEL_STYLE : world && isDesktop ? { ...LABEL_STYLE, backgroundColor: `${WORLDS[world].colors.dark}C7`, marginBottom: 8 } : undefined}>
+            {isDesktop && renderDjRequestBanner()}
 
             {/* Status row */}
             <View className="flex-row justify-between items-center mb-2 px-1">
@@ -923,8 +1023,8 @@ export default function Room() {
                 />
             )}
 
-            {/* Now playing title */}
-            {roomState.currentVideo && (
+            {/* Now playing title (on phones the cover already shows it) */}
+            {roomState.currentVideo && (isDesktop || cinemaVideo || !coverOnly) && (
                 <View className="flex-row items-center mb-2 px-1">
                     <Text className="text-white font-bold flex-1" numberOfLines={1}>
                         <Ionicons name={cinemaVideo ? 'film' : 'musical-note'} size={14} color="#E11D48" />{' '}
@@ -959,8 +1059,8 @@ export default function Room() {
     /** What stands on the player's frame. */
     const renderScene = () => (
             <>
-            {den && <DenShelf view={decor.view} items={decor.shelf} playing={somethingPlays} />}
-            {world && (
+            {den && !fullscreen && <DenShelf view={decor.view} items={decor.shelf} playing={somethingPlays} />}
+            {world && !fullscreen && (
                 <WorldScene
                     world={world}
                     roomId={roomId}
@@ -975,13 +1075,13 @@ export default function Room() {
     );
 
     const renderPlayer = () => (
-            <View className="mb-3" style={den ? RADIO_STYLE : christmas ? HEARTH_STYLE : world ? frameStyle(world, isDesktop) : undefined}>
-                {den && <DenRadio />}
-                {christmas && <Garland />}
-                {world && <WorldFrame world={world} desktop={isDesktop} playing={somethingPlays} />}
+            <View className={fullscreen ? '' : 'mb-3'} style={fullscreen ? undefined : den ? RADIO_STYLE : christmas ? HEARTH_STYLE : world ? frameStyle(world, isDesktop) : undefined}>
+                {den && !fullscreen && <DenRadio />}
+                {christmas && !fullscreen && <Garland />}
+                {world && !fullscreen && <WorldFrame world={world} desktop={isDesktop} playing={somethingPlays} />}
                 {cinemaVideo ? (
                     <PlayerBoundary>
-                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} large={largeVideo} />
+                        <CinemaStage key={cinemaVideo.videoId} video={cinemaVideo} isDJ={isDJ} roomId={roomId} fullscreen={fullscreen} large={largeVideo} />
                     </PlayerBoundary>
                 ) : roomState.currentVideo ? (
                     <PlayerBoundary>
@@ -993,7 +1093,10 @@ export default function Room() {
                             isDJ={isDJ}
                             roomId={roomId}
                             audioAvailable={roomState.audioAvailable}
-                            hideVideo={settings.hideVideo}
+                            hideVideo={coverOnly}
+                            transportOnly={transportOnly}
+                            nativePlayback={nativePlayback}
+                            fullscreen={fullscreen}
                             onDuration={onDuration}
                             large={largeVideo}
                         />
@@ -1013,24 +1116,23 @@ export default function Room() {
                         )}
                     </View>
                 )}
-                {roomState.currentVideo && !cinemaVideo && (
-                    <View className={den || world ? 'bg-dark rounded-2xl mt-3 px-2 pb-2' : ''}>
-                        <TransportBar
+                {roomState.currentVideo && !cinemaVideo && !fullscreen && (
+                    <TransportBar
                             currentVideo={roomState.currentVideo}
                             isDJ={isDJ}
                             roomId={roomId}
-                            hideVideo={settings.hideVideo}
+                            hideVideo={transportOnly}
                             playerDuration={playerDuration}
+                            framed={den || christmas || !!world}
                         />
-                    </View>
                 )}
             </View>
     );
 
     const renderTools = () => (
-            <View>
-            {/* Phones: adding a song comes first, right under the player */}
-            {!isDesktop && !inputInChat && <View onLayout={measured('input')}>{renderTrackInput()}</View>}
+            <View style={fullscreen ? HIDDEN : undefined}>
+            {/* Phones: the queue comes first, right under the player */}
+            {!isDesktop && renderQueue()}
 
             {!cinemaVideo && mixOn && <MixPanel
                 settings={mixSettings}
@@ -1042,7 +1144,7 @@ export default function Room() {
                 onClearCustom={handleClearCustom}
             />}
 
-            {renderQueue()}
+            {isDesktop && renderQueue()}
 
             {lists && (
                 <MyListPanel
@@ -1069,46 +1171,6 @@ export default function Room() {
         </View>
     );
 
-    // Group chat on phones: everything but the conversation, above it
-    const renderPinnedPlayer = () => (
-        <View className="px-1">
-            {renderStatus()}
-            {renderScene()}
-            {renderPlayer()}
-            <View className="bg-surface rounded-xl border border-gray-800 mb-3">
-                <View className="flex-row items-center px-3">
-                    <TouchableOpacity
-                        onPress={() => setToolsOpen(open => !open)}
-                        className="flex-1 flex-row items-center py-3 mr-2"
-                        accessibilityRole="button"
-                        accessibilityLabel={toolsOpen ? 'Hide the queue and mix' : 'Show the queue and mix'}
-                        accessibilityState={{ expanded: toolsOpen }}
-                    >
-                        <Text className="text-white font-bold mr-2">Next</Text>
-                        <Text className="text-gray-400 flex-1" numberOfLines={1}>
-                            {roomState.queue.length === 0 ? 'Nothing yet'
-                                : roomState.queue[0].title + (roomState.queue.length > 1 ? ` (+${roomState.queue.length - 1})` : '')}
-                        </Text>
-                        <Ionicons name={toolsOpen ? 'chevron-up' : 'chevron-down'} size={18} color="#9CA3AF" />
-                    </TouchableOpacity>
-                    {!toolsOpen && renderSkip()}
-                </View>
-                {toolsOpen && (
-                    <ScrollView
-                        ref={playerScrollRef}
-                        {...playerEdgeScroll.listeners}
-                        scrollEnabled={!queueDragging}
-                        style={{ maxHeight: windowHeight * 0.38 }}
-                        className="px-2"
-                        keyboardShouldPersistTaps="handled"
-                    >
-                        {renderTools()}
-                    </ScrollView>
-                )}
-            </View>
-        </View>
-    );
-
     const renderChatMessage = ({ item }: { item: ChatMessage }) => (
         <ChatMessageItem
             message={item}
@@ -1126,6 +1188,7 @@ export default function Room() {
             onSendImage={handleSendImage}
             onError={(message) => showAlert('Image', message)}
             pickerHeight={isDesktop ? undefined : phone.picker}
+            onPicker={setPicking}
         />
     );
 
@@ -1159,8 +1222,8 @@ export default function Room() {
             vars(den ? woodVars(palette) : christmas ? christmasVars(palette) : world ? worldVars(world, palette) : paletteVars(palette)),
         ]}>
         {den && <DenWall palette={palette} hasBackground={!!background} />}
-        {christmas && <ChristmasScene palette={palette} hasBackground={!!background} />}
-        {world && <WorldPage world={world} palette={palette} hasBackground={!!background} air={decor.air} />}
+        {christmas && !fullscreen && <ChristmasScene palette={palette} hasBackground={!!background} />}
+        {world && !fullscreen && <WorldPage world={world} palette={palette} hasBackground={!!background} air={decor.air} />}
         {background && (
             <Image
                 source={{ uri: background }}
@@ -1169,7 +1232,9 @@ export default function Room() {
                 accessibilityIgnoresInvertColors
             />
         )}
-        <Container className="flex-1">
+        <Container className="flex-1" edges={fullscreen ? [] : undefined}>
+            {fullscreen && <StatusBar hidden />}
+            {fullscreen && <NavigationBar hidden />}
             {editingTransitionItem && (
                 <TransitionEditor
                     key={editingTransitionItem.uid}
@@ -1227,13 +1292,13 @@ export default function Room() {
                     onClose={() => setEditingMetaUid(null)}
                 />
             )}
-            <View className="flex-1 p-4" style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
+            <View className={fullscreen ? "flex-1" : "flex-1 p-4"} style={isWeb && isDesktop ? { height: '100vh', maxHeight: '100vh' } as any : { flex: 1 }}>
 
-                {christmas && <ChristmasLights />}
-                {decorStyle && decor.hanging && <Hanging style={decorStyle} item={decor.hanging} />}
+                {christmas && !fullscreen && <ChristmasLights />}
+                {decorStyle && decor.hanging && !fullscreen && <Hanging style={decorStyle} item={decor.hanging} />}
 
                 {/* Header */}
-                <View className="flex-row justify-between items-center mb-4" style={{ marginTop: hangingSpace }}>
+                {!fullscreen && <View className="flex-row justify-between items-center mb-4" style={{ marginTop: hangingSpace }}>
                     <View className={(den || christmas || world) && isDesktop ? 'mr-2 flex-shrink bg-dark/80 rounded-2xl px-4 py-2' : 'flex-1 mr-2'} style={christmas && !isDesktop ? LABEL_STYLE : undefined}>
                         <Text className={`text-white text-xl ${fonts.title ? '' : 'font-bold'}`} style={fonts.title ? { fontFamily: fonts.title, ...(fonts.titleSize ? { fontSize: fonts.titleSize } : null) } : undefined} numberOfLines={1}>
                             {settings.visibility === 'private' && <Ionicons name="lock-closed" size={16} color="#9CA3AF" />}
@@ -1261,7 +1326,7 @@ export default function Room() {
                                 <Ionicons name={theater ? 'contract-outline' : 'expand-outline'} size={14} color="white" />
                             </TouchableOpacity>
                         )}
-                        {(isWeb || isDesktop) && (
+                        {isDesktop && (
                             <TouchableOpacity
                                 className={`px-3 py-2 rounded-full border ${chatHidden ? 'bg-primary/20 border-primary' : 'bg-surface border-gray-700'}`}
                                 onPress={() => setChatHidden(h => !h)}
@@ -1304,9 +1369,10 @@ export default function Room() {
                             <Text className="text-white font-bold text-xs">Leave</Text>
                         </TouchableOpacity>
                     </View>
-                </View>
+                </View>}
 
-                <Wrapper {...wrapperProps} style={{ flex: 1, paddingLeft: christmas && !background && !theater ? treeSpace(width, windowHeight) : 0 }}>
+                <View style={{ flex: 1, paddingBottom: fullscreen ? 0 : keyboardPadding, paddingLeft: christmas && !background && !theater && !fullscreen ? treeSpace(width, windowHeight) : 0 }}>
+                    {!fullscreen && <ConnectionBanner />}
                     {isDesktop ? (
                         <View className={`flex-1 ${chatFirst ? 'flex-row-reverse' : 'flex-row'} gap-4 h-full`}>
                             {/* Scrollable player column: queue + track input must stay reachable
@@ -1323,7 +1389,7 @@ export default function Room() {
                                 {renderPlayerSection()}
                             </ScrollView>
                             {!chatHidden && <View className={`${chatLarge ? 'flex-[2]' : 'flex-1'} h-full`}>
-                                <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full" style={den ? PAPER_STYLE : christmas ? CHAT_STYLE : world ? worldChat(world) : undefined}>
+                                <View className="flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden shadow-lg h-full" style={den ? paperStyle() : christmas ? CHAT_STYLE : world ? worldChat(world) : undefined}>
                                     <FlatList
                                         ref={flatListRef}
                                         data={messages}
@@ -1337,60 +1403,83 @@ export default function Room() {
                             </View>}
                         </View>
                     ) : (
-                        <View className="flex-1" onLayout={measured('space')}>
-                            {pinnedPlayer && renderPinnedPlayer()}
-                            <View className={den ? "flex-1 rounded-2xl overflow-hidden" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"} style={christmas ? CHAT_STYLE : world ? worldChat(world) : undefined}>
-                                {!pinnedPlayer && (
-                                    // The player stays at the top while the queue scrolls under it
-                                    <ScrollView
-                                        ref={playerScrollRef}
-                                        {...playerEdgeScroll.listeners}
-                                        style={chatHidden ? { flex: 1 } : { flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: Math.min(phone.top, heights.player ?? phone.top) }}
-                                        className={den ? '' : 'px-2'}
-                                        stickyHeaderIndices={[1]}
-                                        scrollEnabled={!queueDragging}
-                                        keyboardShouldPersistTaps="handled"
-                                    >
-                                        <View onLayout={measured('scene')}>
-                                            {renderDjRequestBanner()}
-                                            {renderScene()}
-                                        </View>
-                                        <View
-                                            onLayout={measured('player')}
-                                            className={world ? '' : den ? 'overflow-hidden' : 'pt-2'}
-                                            // What scrolls under the player must not show around it
-                                            style={{ backgroundColor: den ? WALL : christmas ? '#380910' : world ? WORLDS[world].colors.surface : palette.surface }}
-                                        >
-                                            {den && <DenWall palette={palette} hasBackground={!!background} />}
-                                            {renderPlayer()}
-                                        </View>
-                                        <View>
-                                            <View onLayout={measured('status')}>{renderStatus()}</View>
-                                            {renderTools()}
-                                        </View>
-                                    </ScrollView>
-                                )}
-                                {!chatHidden && (
+                        <>
+                        {!fullscreen && renderDjRequestBanner()}
+                        <View ref={cardRef} className="flex-1" onLayout={e => { measured('space')(e); placeCard(); }}>
+                            <View className={fullscreen ? "flex-1 bg-black overflow-hidden" : den ? "flex-1" : "flex-1 bg-surface rounded-2xl border border-gray-800 overflow-hidden"} style={christmas && !fullscreen ? CHAT_STYLE : world && !fullscreen ? worldChat(world) : undefined}>
+                                {/* The player stays at the top while the queue scrolls under it */}
+                                <ScrollView
+                                    ref={playerScrollRef}
+                                    {...playerEdgeScroll.listeners}
+                                    onLayout={e => { playerEdgeScroll.listeners.onLayout(e); setPlayerSpace(e.nativeEvent.layout.height); }}
+                                    // Web: a line that appears under the player must not scroll it by its height
+                                    style={isWeb ? { flex: 1, overflowAnchor: 'none' } as any : { flex: 1 }}
+                                    className={fullscreen || den ? '' : 'px-2'}
+                                    stickyHeaderIndices={[1]}
+                                    scrollEnabled={!queueDragging && !fullscreen}
+                                    keyboardShouldPersistTaps="handled"
+                                >
+                                    <View style={fullscreen ? HIDDEN : undefined} onLayout={measured('scene')}>
+                                        {renderScene()}
+                                    </View>
                                     <View
-                                        className={pinnedPlayer ? 'flex-1' : 'shrink rounded-t-2xl border-t border-gray-700 overflow-hidden'}
-                                        style={den ? PAPER_STYLE : undefined}
+                                        onLayout={measured('player')}
+                                        className={fullscreen || world ? '' : den ? 'overflow-hidden' : 'pt-2'}
+                                        // What scrolls under the player must not show around it
+                                        style={fullscreen ? undefined : { backgroundColor: den ? WALL : christmas ? '#380910' : world ? WORLDS[world].colors.surface : palette.surface }}
                                     >
-                                        <FlatList
-                                            ref={flatListRef}
-                                            data={messages}
-                                            keyExtractor={item => item.id}
-                                            {...chatEnd.listeners}
-                                            contentContainerStyle={{ padding: 8 }}
-                                            style={pinnedPlayer ? { flex: 1 } : { height: phone.list, flexGrow: 0, flexShrink: 1 }}
-                                            renderItem={renderChatMessage}
-                                        />
-                                        {renderChatInput()}
+                                        {den && !fullscreen && (
+                                            // The wall as it is behind this spot of the page
+                                            <View style={{ position: 'absolute', left: -card.x, top: -card.y - scene + sceneOffset(playerSpace, scene, player), width, height: windowHeight }}>
+                                                <DenWall palette={palette} hasBackground={!!background} />
+                                            </View>
+                                        )}
+                                        {renderPlayer()}
+                                    </View>
+                                    <View>
+                                        <View onLayout={measured('status')}>{renderStatus()}</View>
+                                        {renderTools()}
+                                    </View>
+                                </ScrollView>
+                                {/* Hidden, not unmounted: what is typed in either box survives */}
+                                {tracksOn && (
+                                    <View className={`py-2 border-t border-gray-800 ${den ? '' : 'px-2'}`} style={fullscreen || !boxShown ? HIDDEN : undefined} onLayout={measured('box')}>
+                                        {renderSongBox()}
                                     </View>
                                 )}
+                                {songsOpen && !fullscreen && (
+                                    <ScrollView style={{ flexGrow: 0, height: phone.results }} className={den ? '' : 'px-2'} contentContainerStyle={{ paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
+                                        {renderSongs()}
+                                    </ScrollView>
+                                )}
+                                <ChatPanel
+                                    height={phoneChat}
+                                    most={phone.most}
+                                    onResize={picking ? undefined : height => sizeChat(settleChat(height))}
+                                    onToggle={() => sizeChat(phone.chat <= GRIP ? null : GRIP)}
+                                    aside={!picking && (
+                                        <TouchableOpacity onPress={toggleUpNext} accessibilityRole="button" hitSlop={{ top: 10, left: 12, right: 16 }}>
+                                            <Text className="text-gray-300 text-xs font-bold">Up next ({roomState.queue.length})</Text>
+                                        </TouchableOpacity>
+                                    )}
+                                    style={fullscreen || !chatShown ? HIDDEN : den ? [...paperStyle(), { borderRadius: 16 }] : undefined}
+                                >
+                                    <FlatList
+                                        ref={flatListRef}
+                                        data={messages}
+                                        keyExtractor={item => item.id}
+                                        {...chatEnd.listeners}
+                                        contentContainerStyle={{ padding: 8, paddingTop: 0 }}
+                                        style={{ flex: 1 }}
+                                        renderItem={renderChatMessage}
+                                    />
+                                    {renderChatInput()}
+                                </ChatPanel>
                             </View>
                         </View>
+                        </>
                     )}
-                </Wrapper>
+                </View>
             </View>
             {cinemaOpen && (
                 <CinemaBrowser
@@ -1408,7 +1497,7 @@ export default function Room() {
                 onPick={(emoji) => reactingTo && handleReact(reactingTo.id, emoji)}
                 onClose={() => setReactingTo(null)}
             />
-            {decorDraft && isOwner && decorStyle && (
+            {decorDraft && isOwner && decorStyle && !fullscreen && (
                 <DecorPanel style={decorStyle} value={decorIds} onChange={handleDecorate} onClose={() => setDecorDraft(null)} />
             )}
             {optionsOpen && isOwner && (
@@ -1436,9 +1525,9 @@ export default function Room() {
                 />
             )}
         </Container>
-        {christmas && <Snowfall />}
-        {den && decor.air && <DenAir id={decor.air} />}
-        {world && decor.air && <WorldAir world={world} id={decor.air} />}
+        {christmas && !fullscreen && <Snowfall />}
+        {den && decor.air && !fullscreen && <DenAir id={decor.air} />}
+        {world && decor.air && !fullscreen && <WorldAir world={world} id={decor.air} />}
         </View>
         </RoomStyleProvider>
     );

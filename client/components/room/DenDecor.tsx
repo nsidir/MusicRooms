@@ -5,8 +5,10 @@ import { INK, PAPER, PAPER_VARS, RUST } from '../../systems/room/den';
 import type { Palette } from '../../systems/room/settings';
 
 /** The notebook: cream paper, with the shared components inside it in dark ink. */
-// One flat object: NativeWind appends an element's classes to a style array, which would leak them to every user
-export const PAPER_STYLE = { backgroundColor: PAPER, borderColor: '#A97C58', ...vars(PAPER_VARS) };
+// The variables are an object of their own (spread, they are lost in the app), and the
+// array is made for each element: NativeWind on the web appends the element's classes to it
+const INK_VARS = vars(PAPER_VARS);
+export const paperStyle = () => [INK_VARS, { backgroundColor: PAPER, borderColor: '#A97C58' }];
 
 /** The wooden frame around the player; DenRadio draws the wood, DenShelf what stands on it. */
 export const RADIO_STYLE = {
@@ -35,16 +37,15 @@ export function DenWall({ palette, hasBackground }: { palette: Palette; hasBackg
 export function DenRadio() {
     return (
         <>
-            <Image
-                source={require('../../assets/images/den/wood.jpg')}
-                style={[StyleSheet.absoluteFill, { width: '100%', height: '100%', borderRadius: 31 }]}
-                resizeMode="cover"
-            />
+            {/* In a view of its own: the app takes 100% to be the frame without its padding */}
+            <View style={StyleSheet.absoluteFill}>
+                <Image source={require('../../assets/images/den/wood.jpg')} style={{ width: '100%', height: '100%', borderRadius: 31 }} resizeMode="cover" />
+            </View>
             <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderWidth: 2, borderColor: '#D9A066', borderRadius: 31 }]} />
         </>
     );
 }
 
-/** Who wrote a note. */
+/** Who wrote a note. The slanted letters reach past the text's own width, and the app cuts them off there. */
 export const noteAuthorStyle = (handwriting?: string) =>
-    ({ color: RUST, fontFamily: handwriting, fontSize: handwriting ? 20 : 13, fontWeight: handwriting ? undefined : '700' as const });
+    ({ color: RUST, paddingRight: handwriting ? 8 : 0, fontFamily: handwriting, fontSize: handwriting ? 20 : 13, fontWeight: handwriting ? undefined : '700' as const });

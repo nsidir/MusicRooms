@@ -10,6 +10,9 @@ import { addFloating, FloatingMessage, holdTime } from '../../systems/chat/float
 import type { ChatMessage } from '../../systems/chat/types';
 import type { RoomStyle } from '../../systems/room/settings';
 import { useRoomStyle } from '../room/roomStyle';
+import { useKeyboardPadding } from '../../hooks/use-keyboard-padding';
+
+const NATIVE = Platform.OS !== 'web';
 
 const HIDDEN_KEY = 'musicrooms.fullscreenChatHidden';
 const MEDIA_MAX_W = 150;
@@ -36,7 +39,7 @@ function Floating({ message, leaving, onGone }: FloatingMessage & { onGone: (id:
     const { style, handwriting, titleFont } = useRoomStyle();
     const [opacity] = useState(() => new Animated.Value(0));
     useEffect(() => {
-        const fade = (toValue: number, duration: number) => Animated.timing(opacity, { toValue, duration, useNativeDriver: Platform.OS !== 'web' });
+        const fade = (toValue: number, duration: number) => Animated.timing(opacity, { toValue, duration, useNativeDriver: NATIVE });
         const life = leaving
             ? fade(0, 300)
             : Animated.sequence([fade(1, 300), Animated.delay(holdTime(message.text)), fade(0, 700)]);
@@ -99,7 +102,7 @@ function MessageBox({ roomId, onTyping }: { roomId: string; onTyping: (typing: b
         <View className={`flex-row items-center bg-black/50 rounded-full border pl-4 pr-1 ${focused ? 'border-primary' : 'border-white/25'}`} style={{ height: BOX_HEIGHT }}>
             <TextInput
                 ref={input}
-                className={`flex-1 text-white text-sm ${Platform.OS === 'web' ? 'outline-none' : ''}`}
+                className={`flex-1 text-white text-sm ${NATIVE ? '' : 'outline-none'}`}
                 style={{ minWidth: 0, paddingVertical: 0 }}
                 placeholder="Say something..."
                 placeholderTextColor="rgba(255, 255, 255, 0.65)"
@@ -110,6 +113,8 @@ function MessageBox({ roomId, onTyping }: { roomId: string; onTyping: (typing: b
                 onFocus={() => setFocused(true)}
                 onBlur={() => setFocused(false)}
                 blurOnSubmit={false}
+                // Android would cover a sideways screen with an editor of its own
+                disableFullscreenUI
             />
             <TouchableOpacity onPress={send} accessibilityRole="button" accessibilityLabel="Send" className="w-8 h-8 rounded-full bg-primary items-center justify-center ml-2">
                 <Ionicons name="send" size={14} color="white" />
@@ -122,8 +127,8 @@ interface Props {
     roomId: string;
     /** Show the buttons and the message box (see useFullscreenFrame). */
     awake: boolean;
-    /** Leaves full screen. */
-    onExit: () => void;
+    /** Web: leaves full screen. Phones are turned back upright instead. */
+    onExit?: () => void;
 }
 
 /**
@@ -133,6 +138,7 @@ interface Props {
  */
 export default function FullscreenChat({ roomId, awake, onExit }: Props) {
     const insets = useSafeAreaInsets();
+    const keyboard = useKeyboardPadding();
     const [hidden, setHidden] = useState(false);
     const [typing, setTyping] = useState(false);
     const [floating, setFloating] = useState<FloatingMessage[]>([]);
@@ -161,8 +167,8 @@ export default function FullscreenChat({ roomId, awake, onExit }: Props) {
     return (
         <>
             {/* An embedded player keeps cursor moves to itself: while the buttons are away this catches the first one */}
-            {!open && <View style={[StyleSheet.absoluteFill, { zIndex: 4, cursor: 'none' } as any]} />}
-            <View pointerEvents="box-none" style={[styles.chat, { right: 16 + insets.right }]}>
+            {!NATIVE && !open && <View style={[StyleSheet.absoluteFill, { zIndex: 4, cursor: 'none' } as any]} />}
+            <View pointerEvents="box-none" style={[styles.chat, { right: 16 + insets.right }, NATIVE && { bottom: 16 + insets.bottom + keyboard }]}>
                 <View pointerEvents="none" style={styles.messages}>
                     {floating.map(f => <Floating key={f.message.id} {...f} onGone={onGone} />)}
                 </View>
@@ -177,9 +183,11 @@ export default function FullscreenChat({ roomId, awake, onExit }: Props) {
                         <Ionicons name={hidden ? 'chatbubbles-outline' : 'chatbubbles'} size={14} color="#ccc" />
                         <Text className="text-gray-200 text-xs font-bold ml-2">{hidden ? 'Show chat' : 'Hide chat'}</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={onExit} accessibilityRole="button" accessibilityLabel="Exit fullscreen" className="bg-black/60 p-2 rounded-full ml-2">
-                        <Ionicons name="contract" size={14} color="#ccc" />
-                    </TouchableOpacity>
+                    {onExit && (
+                        <TouchableOpacity onPress={onExit} accessibilityRole="button" accessibilityLabel="Exit fullscreen" className="bg-black/60 p-2 rounded-full ml-2">
+                            <Ionicons name="contract" size={14} color="#ccc" />
+                        </TouchableOpacity>
+                    )}
                 </View>
             )}
         </>

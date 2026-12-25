@@ -57,16 +57,19 @@ export const stackRows = (heights: number[]): RowLayout[] => {
     });
 };
 
-/** Edge band (px) where a held row scrolls its list, and the top speed (px per frame). */
+/** Edge band (px, and at most this share of the list) where a held row scrolls it, and the top speed (px per frame). */
 const EDGE_ZONE = 60;
+const EDGE_SHARE = 0.25;
 const MAX_EDGE_SPEED = 14;
 
 /**
  * Pixels per frame to scroll a list spanning `top`..`bottom` (window y) while
- * a dragged row is held at `y`: negative near the top, positive near the
- * bottom, growing to the cap as the finger nears or passes the edge.
+ * a row picked up at `from` is held at `y`: negative near the top, positive
+ * near the bottom, growing to the cap as the finger nears or passes the edge.
+ * Only towards the edge the finger moved to: a row picked up beside an edge stays put.
  */
-export const edgeScrollSpeed = (y: number, top: number, bottom: number): number => {
-    const depth = y < top + EDGE_ZONE ? y - (top + EDGE_ZONE) : y > bottom - EDGE_ZONE ? y - (bottom - EDGE_ZONE) : 0;
-    return Math.round(MAX_EDGE_SPEED * Math.max(-1, Math.min(1, depth / EDGE_ZONE)));
+export const edgeScrollSpeed = (y: number, top: number, bottom: number, from: number): number => {
+    const zone = Math.min(EDGE_ZONE, (bottom - top) * EDGE_SHARE);
+    const depth = y < top + zone ? Math.min(0, Math.max(y - (top + zone), y - from)) : y > bottom - zone ? Math.max(0, Math.min(y - (bottom - zone), y - from)) : 0;
+    return Math.round(MAX_EDGE_SPEED * Math.max(-1, Math.min(1, depth / zone))) || 0;
 };
