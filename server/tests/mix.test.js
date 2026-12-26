@@ -75,8 +75,10 @@ test('automation sanitizing clamps, sorts and caps points; rejects bad enums', (
         filter: { shape: 'lpf_in', outType: 'bandpass', inType: 'lowpass' }
     });
     assert.equal(a.volume.shape, 'custom');
-    assert.deepEqual(a.volume.lane.out, [[0, 0], [1, 1]]);
+    // Sorted and clamped; outside the blend tracks play as they are, so `out` starts and `in` ends at 1
+    assert.deepEqual(a.volume.lane.out, [[0, 1], [1, 1]]);
     assert.equal(a.volume.lane.in.length, 32);
+    assert.deepEqual(a.volume.lane.in[31], [1, 1]);
     assert.equal(a.filter.outType, null);
     assert.equal(a.filter.inType, 'lowpass');
     assert.equal(a.effect.shape, 'none');
@@ -85,8 +87,8 @@ test('automation sanitizing clamps, sorts and caps points; rejects bad enums', (
 });
 
 test('cue points: relative ones may reach into the silence; start positions are absolute', () => {
-    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, outroTrim: -50 }).outroTrim, -30);
-    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, introSkip: 12.3456 }).introSkip, 12.35);
+    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, outroTrim: -90 }).outroTrim, -64);
+    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, introSkip: 12.34567 }).introSkip, 12.346);
     assert.equal(mix.sanitizeResolvedTransition(resolved({ introSkip: 400 })).introSkip, 400);
     assert.equal(mix.sanitizeResolvedTransition(resolved({ introSkip: -4 })).introSkip, 0);
 });
