@@ -44,8 +44,16 @@
  *     Clients integrate it into the expected playhead (client/systems/sync/tempo.ts).
  *     Dropped by pause / resume / seek; carried into `transition.from` by a mix.
  *
+ * The next mix, worked out by the DJ's client and armed here (see client/systems/mix/planMix.ts):
+ *   mixPlan: { id, fromUid, startedAt, toUid, startAt, tempo, transition, now }
+ *     `startedAt` names the outgoing track's timeline, so a pause, seek or skip voids the
+ *     plan, as does another track coming next. The server applies its tempo ramp and starts
+ *     it on time by itself (see nextMixStep), whatever the DJ's device is doing by then.
+ *
  * A started transition stores the resolved spec (length in seconds) on the room:
- *   transition: { from, toUid, startAt, endsAt, spec }
+ *   transition: { from, toUid, startAt, endsAt, spec, undo }
+ *     `undo` (never broadcast) puts the next track back if the DJ pauses, seeks or skips
+ *     before the blend has started.
  */
 
 const MODES = ['off', 'gapless', 'crossfade', 'automix'];
@@ -74,6 +82,9 @@ const MAX_RAMP_SECONDS = 120;
 // every client time to receive the new room state before the blend starts.
 const MIN_START_LEAD_MS = 400;
 const MAX_START_LEAD_MS = 6000;
+// An armed mix is put on screen this far ahead of its start
+const PLAN_LEAD_MS = 2000;
+const MAX_PLAN_AHEAD_MS = 24 * 3600 * 1000;
 
 const DEFAULT_MIX_SETTINGS = Object.freeze({
     mode: 'off',
@@ -162,17 +173,24 @@ const sanitizeTempoMatch = (input) => {
     return tempo;
 };
 
-/** Validate a tempo ramp request ({ at, length, rate }). Returns null if unusable. */
-const sanitizeTempoRamp = (input, now = Date.now()) => {
+/** Validate a tempo ramp ({ at, length, rate }), without judging when it starts. Returns null if unusable. */
+const sanitizeRamp = (input) => {
     if (!input || typeof input !== 'object') return null;
-    const { rate, length } = input;
+    const { at, rate, length } = input;
+    if (typeof at !== 'number' || !Number.isFinite(at)) return null;
     if (typeof rate !== 'number' || !Number.isFinite(rate) || Math.abs(rate - 1) > MAX_TEMPO_SHIFT + 1e-9) return null;
     if (typeof length !== 'number' || !Number.isFinite(length) || length < 0) return null;
     return {
-        at: Math.round(clampStartAt(input.at, now)),
+        at: Math.round(at),
         length: Math.round(Math.min(MAX_RAMP_SECONDS, length) * 1000) / 1000,
         rate: Math.round(rate * 1e6) / 1e6
     };
+};
+
+/** A tempo ramp to apply right away: its start is clamped into the scheduling window. */
+const sanitizeTempoRamp = (input, now = Date.now()) => {
+    const ramp = sanitizeRamp(input && { ...input, at: clampStartAt(input.at, now) });
+    return ramp && { ...ramp, at: Math.round(ramp.at) };
 };
 
 /** Validate a stored (unresolved) per-track transition. Returns null if unusable. */
@@ -210,9 +228,38 @@ const sanitizeResolvedTransition = (input) => {
         preset: input.preset,
         automation: sanitizeAutomation(input.automation),
         length: clampNumber(input.length, 0, MAX_TRANSITION_SECONDS, 0),
-        // absolute position (seconds) the incoming track starts from
-        introSkip: roundCue(clampNumber(input.introSkip, 0, MAX_START_POSITION, 0))
+        // absolute position (seconds) of the incoming track as the blend starts (negative = it starts that much later)
+        introSkip: roundCue(clampNumber(input.introSkip, -MAX_TRANSITION_SECONDS, MAX_START_POSITION, 0))
     };
+};
+
+const isId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 100;
+
+/** Validate a mix to arm (see mixPlan above). Returns null if unusable. */
+const sanitizeMixPlan = (input, now = Date.now()) => {
+    if (!input || typeof input !== 'object') return null;
+    const { id, fromUid, toUid, startedAt, startAt } = input;
+    if (![id, fromUid, toUid].every(isId) || !Number.isFinite(startedAt)) return null;
+    if (!Number.isFinite(startAt) || startAt < now || startAt > now + MAX_PLAN_AHEAD_MS) return null;
+    const transition = sanitizeResolvedTransition(input.transition);
+    if (!transition) return null;
+    return { id, fromUid, toUid, startedAt, startAt, transition, tempo: sanitizeRamp(input.tempo), now: input.now === true };
+};
+
+/** Whether the armed mix still belongs to what is playing and what comes next. */
+const mixPlanFits = (room, plan = room.mixPlan) => {
+    const cur = room.currentVideo;
+    const next = room.queue[0];
+    return !!plan && !!cur && !cur.paused && cur.kind !== 'cinema' && !!next && next.kind !== 'cinema'
+        && plan.fromUid === cur.uid && plan.startedAt === cur.startedAt && plan.toUid === next.uid;
+};
+
+/** What the armed mix needs next, and when: its tempo ramp, then its start. Null without one. */
+const nextMixStep = (room) => {
+    if (!mixPlanFits(room)) return null;
+    const { id, tempo, startAt } = room.mixPlan;
+    const step = tempo && !room.currentVideo.tempo ? 'tempo' : 'start';
+    return { id, step, at: (step === 'tempo' ? tempo.at : startAt) - PLAN_LEAD_MS };
 };
 
 const VIDEO_ID = /^[\w-]{11}$/;
@@ -245,12 +292,16 @@ module.exports = {
     MODES,
     PRESETS,
     MAX_TEMPO_SHIFT,
+    MIN_START_LEAD_MS,
     DEFAULT_MIX_SETTINGS,
     sanitizeMixSettings,
     sanitizeTransition,
     sanitizeTempoRamp,
     sanitizeAutomation,
     sanitizeResolvedTransition,
+    sanitizeMixPlan,
+    mixPlanFits,
+    nextMixStep,
     sanitizeBpm,
     sanitizeKey,
     clampStartAt,

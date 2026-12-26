@@ -21,6 +21,8 @@ const {
     setTrackMeta,
     startTransition,
     setTempo,
+    planMix,
+    advanceMix,
     applyAnalysis,
     pendingAnalysis,
     playCinema,
@@ -52,6 +54,7 @@ const torrentEngine = require('../services/cinema/torrentEngine');
 const { magnetFromStream } = require('../services/cinema/stremio');
 const audioConverter = require('../services/cinema/audioConverter');
 const { rememberMagnet, localUrl } = require('./cinemaController');
+const { nextMixStep } = require('../services/mixService');
 const analysisService = require('../services/analysisService');
 const chatService = require('../services/chatService');
 const gifService = require('../services/gifService');
@@ -97,6 +100,7 @@ const broadcastRoomList = (io) => {
 // Personal lists are never in the broadcast: each owner gets theirs as
 // 'my_list' whenever it changed (see rotation.markListChanged).
 const emitRoomState = (io, roomId, room) => {
+    armMixTimer(io, roomId, room);
     io.to(roomId).emit('room_state', room && {
         ...publicRoomState(room),
         audioAvailable: analysisService.isEnabled(),
@@ -105,6 +109,34 @@ const emitRoomState = (io, roomId, room) => {
     for (const userId of room?.listChanged || []) {
         io.to(personalRoom(userId)).emit('my_list', { roomId, items: (room.lists && room.lists[userId]) || [] });
     }
+};
+
+// The armed mix of each room (see mixService: mixPlan) runs on a timer here. Every
+// broadcast brings it in line with the room, which also picks it up again after a
+// restart, when the first client is back.
+const mixTimers = new Map();
+
+const armMixTimer = (io, roomId, room) => {
+    const step = room && nextMixStep(room);
+    const armed = mixTimers.get(roomId);
+    if (armed && armed.id === step?.id && armed.at === step.at) return;
+
+    clearTimeout(armed?.timer);
+    mixTimers.delete(roomId);
+    if (!step) return;
+    const timer = setTimeout(() => {
+        mixTimers.delete(roomId);
+        runMixStep(io, roomId, step.id).catch(err => console.error('[Mix] step failed:', err));
+    }, Math.max(0, step.at - Date.now()));
+    timer.unref();
+    mixTimers.set(roomId, { ...step, timer });
+};
+
+const runMixStep = async (io, roomId, planId) => {
+    const result = await advanceMix(roomId, planId);
+    if (!result) return;
+    emitRoomState(io, roomId, result.room);
+    if (result.started) announceMix(io, roomId, result.room);
 };
 
 const sendMyList = async (io, roomId, userId) =>
@@ -479,10 +511,10 @@ const handlePlayVideo = async (io, socket, { roomId, videoId }) => {
     analyzeUpcoming(io, roomId);
 };
 
-const handlePauseVideo = async (io, socket, { roomId, position }) => {
+const handlePauseVideo = async (io, socket, { roomId, position, uid }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
-    const room = await pauseVideo(roomId, position);
+    const room = await pauseVideo(roomId, position, uid);
     if (room) emitRoomState(io, roomId, room);
 };
 
@@ -493,10 +525,10 @@ const handleResumeVideo = async (io, socket, { roomId, position }) => {
     if (room) emitRoomState(io, roomId, room);
 };
 
-const handleSeekVideo = async (io, socket, { roomId, position }) => {
+const handleSeekVideo = async (io, socket, { roomId, position, uid }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
-    const room = await seekVideo(roomId, position);
+    const room = await seekVideo(roomId, position, uid);
     if (room) emitRoomState(io, roomId, room);
 };
 
@@ -651,8 +683,22 @@ const handleSetTrackMeta = async (io, socket, { roomId, uid, bpm, key }) => {
     if (room) emitRoomState(io, roomId, room);
 };
 
-// The DJ's client decides *when* to mix (it knows the track duration); the
-// server validates, schedules it on the shared clock and broadcasts.
+const announceMix = (io, roomId, room) => {
+    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`, trackCard(room.currentVideo));
+    analyzeUpcoming(io, roomId);
+};
+
+// The DJ's client decides *when* to mix (it knows the track duration) and arms
+// it here ahead of time; the server starts it (see armMixTimer).
+const handlePlanMix = async (io, socket, { roomId, plan = null } = {}) => {
+    if (!await requireMixDj(roomId, socket.userId)) return;
+
+    const room = await planMix(roomId, plan);
+    if (room) emitRoomState(io, roomId, room);
+};
+
+// Clients that time their own mixes (apps from before plan_mix) start them just
+// ahead of time with start_transition / set_tempo.
 const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt, transition }) => {
     if (!await requireDj(roomId, socket.userId)) return;
 
@@ -660,8 +706,7 @@ const handleStartTransition = async (io, socket, { roomId, fromVideoId, startAt,
     if (!room) return;
 
     emitRoomState(io, roomId, room);
-    systemMessage(io, roomId, `Mixing into: ${room.currentVideo.title}`, trackCard(room.currentVideo));
-    analyzeUpcoming(io, roomId);
+    announceMix(io, roomId, room);
 };
 
 const handleSetTempo = async (io, socket, { roomId, uid, at, length, rate } = {}) => {
@@ -968,6 +1013,7 @@ module.exports = {
     handleUpdateMixSettings,
     handleSetTransitions,
     handleSetTrackMeta,
+    handlePlanMix,
     handleStartTransition,
     handleSetTempo,
     handleSendMessage,
