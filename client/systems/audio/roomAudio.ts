@@ -29,7 +29,7 @@ roomAudio.setListenerVolume(listenerLevel());
 subscribeListenerVolume(() => roomAudio.setListenerVolume(listenerLevel()));
 
 // Context started / suspended → refresh "Tap to listen"
-onAudioContextStateChange(() => roomAudio.reconcile(false));
+onAudioContextStateChange(() => roomAudio.reconcile());
 
 const SERVER_SNAPSHOT: EngineSnapshot = { active: [false, false], needsUnlock: false, duck: 1 };
 
@@ -67,4 +67,4 @@ export const useRoomAudio = ({ roomId, currentVideo, transition, queue, isDJ, en
 };
 
 /** "Tap to listen": resume the context from the press. */
-export const unlockRoomAudio = () => resumeAudioContext().then(() => roomAudio.reconcile(true));
+export const unlockRoomAudio = () => resumeAudioContext().then(() => roomAudio.reconcile());

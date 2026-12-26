@@ -75,8 +75,10 @@ test('automation sanitizing clamps, sorts and caps points; rejects bad enums', (
         filter: { shape: 'lpf_in', outType: 'bandpass', inType: 'lowpass' }
     });
     assert.equal(a.volume.shape, 'custom');
-    assert.deepEqual(a.volume.lane.out, [[0, 0], [1, 1]]);
+    // Sorted and clamped; outside the blend tracks play as they are, so `out` starts and `in` ends at 1
+    assert.deepEqual(a.volume.lane.out, [[0, 1], [1, 1]]);
     assert.equal(a.volume.lane.in.length, 32);
+    assert.deepEqual(a.volume.lane.in[31], [1, 1]);
     assert.equal(a.filter.outType, null);
     assert.equal(a.filter.inType, 'lowpass');
     assert.equal(a.effect.shape, 'none');
@@ -85,10 +87,25 @@ test('automation sanitizing clamps, sorts and caps points; rejects bad enums', (
 });
 
 test('cue points: relative ones may reach into the silence; start positions are absolute', () => {
-    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, outroTrim: -50 }).outroTrim, -30);
-    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, introSkip: 12.3456 }).introSkip, 12.35);
+    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, outroTrim: -90 }).outroTrim, -64);
+    assert.equal(mix.sanitizeTransition({ preset: 'fade', automation: AUTOMATION, introSkip: 12.34567 }).introSkip, 12.346);
     assert.equal(mix.sanitizeResolvedTransition(resolved({ introSkip: 400 })).introSkip, 400);
-    assert.equal(mix.sanitizeResolvedTransition(resolved({ introSkip: -4 })).introSkip, 0);
+    assert.equal(mix.sanitizeResolvedTransition(resolved({ introSkip: -4 })).introSkip, -4);
+});
+
+test('lengths in steps of a beat, long slow blends and effect settings survive', () => {
+    const stored = (extra) => mix.sanitizeTransition({ preset: 'echo', automation: AUTOMATION, ...extra });
+    assert.equal(stored({ bars: 2.25 }).bars, 2.25);
+    assert.equal(stored({ bars: 0.1 }).bars, 0.25);
+    assert.equal(stored({ bars: 99 }).bars, undefined);
+    assert.equal(mix.sanitizeResolvedTransition(resolved({ length: 48 })).length, 48);
+    assert.equal(stored({ fromVideoId: 'dQw4w9WgXcQ' }).fromVideoId, 'dQw4w9WgXcQ');
+    assert.equal(stored({ fromVideoId: '<script>' }).fromVideoId, undefined);
+
+    const effect = (e) => mix.sanitizeAutomation({ ...AUTOMATION, effect: e }).effect;
+    assert.deepEqual(effect({ shape: 'echo_out', start: 0.5, beats: 0.75 }), { shape: 'echo_out', start: 0.5, beats: 0.75 });
+    assert.deepEqual(effect({ shape: 'brake', start: 7, beats: 3 }), { shape: 'brake', start: 0.95 });
+    assert.deepEqual(effect({ shape: 'none', start: 0.5 }), { shape: 'none' });
 });
 
 test('track meta: DJ tags BPM / key; invalid values are ignored', async () => {
@@ -266,4 +283,183 @@ test('stored transitions keep their tempo match settings', () => {
     assert.deepEqual(spec.tempo, { rampBars: 16, holdBars: 2 });
     assert.deepEqual(mix.sanitizeTransition({ preset: 'blend', automation: AUTOMATION, tempo: { rampBars: 16, holdBars: 0 } }).tempo, { rampBars: 16 });
     assert.equal(mix.sanitizeTransition({ preset: 'blend', automation: AUTOMATION, tempo: { rampBars: 3 } }).tempo, undefined);
+});
+
+// --- Armed mixes: the DJ's client plans, the server starts them on time ---
+
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+
+/** What the DJ's client sends for the mix into the next track, `inMs` from now. */
+const planFor = async (roomId, inMs, extra = {}) => {
+    const { currentVideo, queue } = await rs.getRoom(roomId);
+    return {
+        id: 'plan-1', fromUid: currentVideo.uid, startedAt: currentVideo.startedAt, toUid: queue[0].uid,
+        startAt: Date.now() + inMs, tempo: null, transition: resolved(), ...extra
+    };
+};
+
+test('an armed mix starts on time without the DJ doing anything more', async () => {
+    const { roomId, io, dj, queue } = await setupRoom();
+    const plan = await planFor(roomId, 2300);
+    await ctl.handlePlanMix(io, dj, { roomId, plan });
+    const armed = io.lastRoomState().mixPlan;
+    assert.deepEqual(armed, {
+        id: 'plan-1', fromUid: plan.fromUid, toUid: plan.toUid, startedAt: plan.startedAt, startAt: plan.startAt, tempoAt: null, now: false
+    });
+
+    await wait(450); // it goes on screen 2 s before it starts
+    const room = io.lastRoomState();
+    assert.equal(room.currentVideo.videoId, queue[0]);
+    assert.equal(room.transition.startAt, plan.startAt, 'exactly when it was planned');
+    assert.equal(room.currentVideo.startedAt, plan.startAt);
+    assert.equal(room.mixPlan, null);
+    assert.equal(room.transition.undo, undefined, 'kept to the server');
+    assert.ok(io.emitted.some(e => e.event === 'message' && /^Mixing into/.test(e.data.text)));
+});
+
+test('an armed mix applies its tempo ramp first, then starts', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    const now = Date.now();
+    const tempo = { at: now + 2200, length: 3, rate: 1.05 };
+    await ctl.handlePlanMix(io, dj, { roomId, plan: await planFor(roomId, 2500, { tempo }) });
+    assert.equal(io.lastRoomState().mixPlan.tempoAt, tempo.at);
+    await wait(350);
+    assert.deepEqual(io.lastRoomState().currentVideo.tempo, tempo);
+    assert.equal(io.lastRoomState().mixPlan.id, 'plan-1', 'still armed');
+    await wait(350);
+    assert.deepEqual(io.lastRoomState().transition.from.tempo, tempo);
+});
+
+test('changing the mix settings or the next transition voids the armed mix', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    const [next, later] = (await rs.getRoom(roomId)).queue;
+    const arm = async () => {
+        await ctl.handlePlanMix(io, dj, { roomId, plan: await planFor(roomId, 60_000) });
+        assert.ok(io.lastRoomState().mixPlan);
+    };
+    const set = (uid) => ctl.handleSetTransitions(io, dj, { roomId, transitions: { [uid]: { preset: 'cut', automation: AUTOMATION, bars: 1 } } });
+
+    await arm();
+    await set(later.uid);
+    assert.ok(io.lastRoomState().mixPlan, 'about another track');
+    await set(next.uid);
+    assert.equal(io.lastRoomState().mixPlan, null);
+    await arm();
+    await ctl.handleUpdateMixSettings(io, dj, { roomId, settings: { mode: 'off', mixEnabled: false } });
+    assert.equal(io.lastRoomState().mixPlan, null);
+});
+
+test('a plan with a ramp is refused once the track is ramping; one that is overdue is dropped', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    const now = Date.now();
+    const tempo = { at: now + 2100, length: 3, rate: 1.05 };
+    await ctl.handlePlanMix(io, dj, { roomId, plan: await planFor(roomId, 9000, { tempo }) });
+    await wait(200);
+    assert.ok(io.lastRoomState().currentVideo.tempo);
+    // "Mix now", worked out a moment before
+    await ctl.handlePlanMix(io, dj, { roomId, plan: await planFor(roomId, 5000, { id: 'plan-now', now: true, tempo: { ...tempo, at: now + 2000 } }) });
+    assert.equal(io.lastRoomState().mixPlan.id, 'plan-1');
+
+    const slow = await setupRoom();
+    await ctl.handlePlanMix(slow.io, slow.dj, { roomId: slow.roomId, plan: await planFor(slow.roomId, 200) });
+    await wait(50);
+    assert.equal(slow.io.lastRoomState().mixPlan, null, 'so that the DJ can plan again');
+    assert.equal(slow.io.lastRoomState().transition, null);
+});
+
+test('only the DJ arms mixes, and only for what is playing and what comes next', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    const plan = await planFor(roomId, 60_000);
+    const before = io.emitted.length;
+    await ctl.handlePlanMix(io, fakeSocket('other'), { roomId, plan });
+    for (const wrong of [
+        { fromUid: 'nope' }, { toUid: 'nope' }, { startedAt: plan.startedAt - 1 }, { startAt: Date.now() - 1 },
+        { startAt: Infinity }, { transition: { preset: 'fade' } }, { id: 7 }
+    ]) {
+        await ctl.handlePlanMix(io, dj, { roomId, plan: { ...plan, ...wrong } });
+    }
+    assert.equal(io.emitted.length, before);
+
+    await ctl.handlePlanMix(io, dj, { roomId, plan });
+    assert.equal(io.lastRoomState().mixPlan.id, 'plan-1');
+    await ctl.handlePlanMix(io, dj, { roomId, plan: null });
+    assert.equal(io.lastRoomState().mixPlan, null);
+});
+
+test('jumping, pausing or another track coming next voids the armed mix', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    await ctl.handlePlanMix(io, dj, { roomId, plan: await planFor(roomId, 60_000) });
+    await ctl.handleMoveInQueue(io, dj, { roomId, uid: (await rs.getRoom(roomId)).queue[1].uid, toIndex: 0 });
+    assert.equal(io.lastRoomState().mixPlan, null);
+
+    await wait(2); // a new timeline gets a new stamp
+    await ctl.handlePlanMix(io, dj, { roomId, plan: await planFor(roomId, 2150) });
+    await ctl.handleSeekVideo(io, dj, { roomId, position: 50 });
+    assert.equal(io.lastRoomState().mixPlan, null);
+    await wait(300);
+    assert.equal(io.lastRoomState().transition, null, 'its timer is off too');
+});
+
+test('pausing, jumping or skipping just before the blend acts on the track that is still playing', async () => {
+    const start = async () => {
+        const room = await setupRoom();
+        const { currentVideo, queue } = await rs.getRoom(room.roomId);
+        await rs.setTransitions(room.roomId, { [queue[0].uid]: { preset: 'fade', automation: AUTOMATION, bars: 4 } });
+        await ctl.handlePlanMix(room.io, room.dj, { roomId: room.roomId, plan: await planFor(room.roomId, 1500) });
+        await wait(30);
+        assert.equal(room.io.lastRoomState().currentVideo.uid, queue[0].uid, 'the mix is on screen');
+        return { ...room, from: currentVideo, next: queue[0] };
+    };
+    const check = (a, room) => {
+        assert.equal(room.currentVideo.uid, a.from.uid);
+        assert.equal(room.transition, null);
+        assert.deepEqual(room.queue.map(q => q.videoId), a.queue);
+        assert.equal(room.queue[0].transition.bars, 4, 'the next track keeps its transition');
+    };
+    const [paused, sought, skipped, old] = await Promise.all([start(), start(), start(), start()]);
+
+    await ctl.handlePauseVideo(paused.io, paused.dj, { roomId: paused.roomId, position: 100, uid: paused.from.uid });
+    check(paused, paused.io.lastRoomState());
+    assert.equal(paused.io.lastRoomState().currentVideo.position, 100);
+
+    await ctl.handleSeekVideo(sought.io, sought.dj, { roomId: sought.roomId, position: 20, uid: sought.from.uid });
+    check(sought, sought.io.lastRoomState());
+
+    await ctl.handlePlayNext(skipped.io, skipped.dj, { roomId: skipped.roomId });
+    assert.equal(skipped.io.lastRoomState().currentVideo.uid, skipped.next.uid, 'the next track, not the one after it');
+    assert.equal(skipped.io.lastRoomState().queue.length, 1);
+
+    // An app that doesn't say which track it means acts on the one it shows: the incoming one
+    await ctl.handlePauseVideo(old.io, old.dj, { roomId: old.roomId, position: 0 });
+    assert.equal(old.io.lastRoomState().currentVideo.uid, old.next.uid);
+});
+
+test('a track that is due late in the blend starts from its beginning then', async () => {
+    const { roomId, io, dj, playing } = await setupRoom();
+    const startAt = Date.now() + 1000;
+    await ctl.handleStartTransition(io, dj, { roomId, fromVideoId: playing, startAt, transition: resolved({ introSkip: -6 }) });
+    const { currentVideo, transition } = io.lastRoomState();
+    assert.equal(currentVideo.position, 0);
+    assert.equal(currentVideo.startedAt, startAt + 6000);
+    assert.equal(transition.startAt, startAt);
+    assert.equal(transition.endsAt, startAt + 8000);
+});
+
+test('personal lists: a mix taken back returns the song to its owner and the controls to the DJ', () => {
+    const rotation = require(path.join(root, 'services/rotation'));
+    const room = {
+        settings: { personalLists: true, djCount: 2 }, users: ['a', 'b'], djSeats: ['a', 'b'], djId: 'a', turnDj: 'a',
+        lists: { a: [{ uid: 'a2', videoId: 'x', title: 'X' }], b: [{ uid: 'b1', videoId: 'y', title: 'Y' }, { uid: 'b2', videoId: 'z', title: 'Z' }] },
+        queue: [], currentVideo: { uid: 'a1' }, stealCooldown: { c: 2 }
+    };
+    rotation.refreshOnDeck(room);
+    room.queue[0].analysis = { bpm: 120 };
+    const before = structuredClone({ ...room });
+
+    const undo = rotation.beforeTrackStart(room);
+    const item = room.queue.shift();
+    rotation.onTrackStart(room, item);
+    assert.equal(room.djId, 'b');
+    rotation.undoTrackStart(room, item, undo);
+    for (const field of ['djId', 'turnDj', 'lists', 'queue', 'stealCooldown']) assert.deepEqual(room[field], before[field], field);
 });

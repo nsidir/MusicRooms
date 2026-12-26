@@ -1,11 +1,15 @@
 import { keysCompatible, shiftKey } from './camelot';
-import { buildAutomation, PRESET_LABELS } from './automation';
+import { buildAutomation, entryPoint, pinEnds, PRESET_LABELS } from './automation';
 import {
-    Bars, MixSettings, ResolvedTempo, ResolvedTransition, TempoMatchSpec, TrackAnalysis, TrackMeta, TransitionSpec
+    Bars, MixSettings, RampBars, ResolvedTempo, ResolvedTransition, TempoMatchSpec, TrackAnalysis, TrackMeta, TransitionSpec
 } from './types';
 import { MAX_TEMPO_SHIFT, rateSemitones } from '../sync/tempo';
 
-export const MAX_TRANSITION_SECONDS = 32;
+/** Room for 16 bars down to 60 BPM. */
+export const MAX_TRANSITION_SECONDS = 64;
+
+/** Cue points reach this far into a track, and this far from its end (s). */
+export const MAX_CUE_SECONDS = 15 * 60;
 
 /** Fallback tempo when a track has no BPM set and a length is given in bars. */
 const ASSUMED_BPM = 120;
@@ -56,7 +60,7 @@ export const keyAtRate = (key: string | null | undefined, rate: number): string 
     shiftKey(key, rateSemitones(rate));
 
 /** A ramp long enough to be gentle: ~0.5% per bar at most, within 4–16 bars. */
-export const suggestedRampBars = (rate: number): Bars => {
+export const suggestedRampBars = (rate: number): RampBars => {
     const shift = Math.abs(rate - 1);
     return shift <= 0.02 ? 4 : shift <= 0.05 ? 8 : 16;
 };
@@ -74,11 +78,21 @@ export const musicEnd = (track: TrackMeta, playerDuration: number): number => {
 
 type Grid = Pick<TrackAnalysis, 'bpm' | 'beatOffset'>;
 
-const gridOf = (track: TrackMeta): { period: number; offset: number } | null => {
+/** The track's beat grid; `bar` is the beat bars are counted from: the first one of its music. */
+const gridOf = (track: TrackMeta): { period: number; offset: number; bar: number } | null => {
     const a: Grid | null | undefined = track.analysis;
     if (!a?.bpm || a.beatOffset == null) return null;
-    return { period: 60 / a.bpm, offset: a.beatOffset };
+    const period = 60 / a.bpm;
+    // The detected start of the music may lie just after the beat it starts on
+    const n = Math.max(0, Math.ceil((musicStart(track) - period / 4 - a.beatOffset) / period));
+    return { period, offset: a.beatOffset, bar: a.beatOffset + n * period };
 };
+
+/** Seconds per beat of the track's own grid, null without one. */
+export const beatPeriod = (track: TrackMeta): number | null => gridOf(track)?.period ?? null;
+
+/** The beat the track's music starts on, or simply where it starts without a grid. */
+export const firstBeat = (track: TrackMeta): number => gridOf(track)?.bar ?? musicStart(track);
 
 /** Snap `t` to the track's beat grid (every `beats` beats). Unchanged without a grid. */
 export const snapToGrid = (
@@ -89,21 +103,21 @@ export const snapToGrid = (
     const grid = gridOf(track);
     if (!grid) return t;
     const step = grid.period * beats;
-    const k = (t - grid.offset) / step;
+    const k = (t - grid.bar) / step;
     const n = direction === 'up' ? Math.ceil(k - 1e-6) : direction === 'down' ? Math.floor(k + 1e-6) : Math.round(k);
-    return grid.offset + n * step;
+    return grid.bar + n * step;
 };
 
 /** Beat times of a track between `from` and `to` (seconds). */
 export const beatTimes = (track: TrackMeta, from: number, to: number): { t: number; downbeat: boolean }[] => {
     const grid = gridOf(track);
     if (!grid) return [];
-    const first = Math.ceil((from - grid.offset) / grid.period);
+    const first = Math.ceil((Math.max(from, 0) - grid.bar) / grid.period - 1e-6);
     const out: { t: number; downbeat: boolean }[] = [];
-    for (let n = Math.max(0, first); ; n++) {
-        const t = grid.offset + n * grid.period;
+    for (let n = first; ; n++) {
+        const t = grid.bar + n * grid.period;
         if (t > to) break;
-        out.push({ t, downbeat: n % 4 === 0 });
+        if (t >= 0) out.push({ t, downbeat: n % 4 === 0 });
     }
     return out;
 };
@@ -120,16 +134,95 @@ export const materialize = (spec: TransitionSpec, outgoing: TrackMeta, incoming:
     } else {
         length = spec.seconds ?? 6;
     }
+    length = Math.min(MAX_TRANSITION_SECONDS, Math.max(0, length));
     const resolved: ResolvedTransition = {
         preset: spec.preset,
-        automation: spec.automation,
-        length: Math.min(MAX_TRANSITION_SECONDS, Math.max(0, length)),
+        automation: pinEnds(spec.automation),
+        length,
         outroTrim: spec.outroTrim || 0,
-        introSkip: Math.max(0, musicStart(incoming) + (spec.introSkip || 0))
+        introSkip: Math.max(-length, musicStart(incoming) + (spec.introSkip || 0))
     };
     if (tempo) resolved.tempo = tempo;
     return resolved;
 };
+
+/** Seconds into the blend at which the incoming track is first heard. */
+const entrySeconds = (spec: Pick<ResolvedTransition, 'automation' | 'length'>): number =>
+    entryPoint(spec.automation.volume.lane.in) * spec.length;
+
+/** The transition at another length (or shape): the incoming track is still first heard at the same spot of its music. */
+export const reshape = <T extends ResolvedTransition>(spec: T, change: Partial<Pick<T, 'automation' | 'length'>>): T => {
+    const next = { ...spec, ...change };
+    return { ...next, introSkip: Math.max(-next.length, spec.introSkip + entrySeconds(spec) - entrySeconds(next)) };
+};
+
+/** A stored transition with something about its length or shape changed (see reshape). */
+export const adjust = (
+    spec: TransitionSpec,
+    change: Partial<TransitionSpec>,
+    outgoing: TrackMeta,
+    incoming: TrackMeta
+): TransitionSpec => {
+    const next = { ...spec, ...change };
+    const { automation, length } = materialize(next, outgoing, incoming);
+    const { introSkip } = reshape(materialize(spec, outgoing, incoming), { automation, length });
+    return { ...next, introSkip: introSkip - musicStart(incoming) };
+};
+
+/** Both tracks on the beat: the blend starts on a bar line and the incoming track is first heard on a beat. */
+const onBeat = (spec: ResolvedTransition, incoming: TrackMeta): ResolvedTransition => {
+    const entry = entrySeconds(spec);
+    const heard = spec.introSkip + entry;
+    const beat = Math.abs(heard - musicStart(incoming)) < 1e-6 ? firstBeat(incoming) : snapToGrid(incoming, heard);
+    return { ...spec, introSkip: Math.max(-spec.length, beat - entry), beatSync: true };
+};
+
+/** The stored cue points that put `spec` on the beat of both tracks (what onBeat does when it plays). */
+export const alignCues = (spec: TransitionSpec, outgoing: TrackMeta, incoming: TrackMeta): Pick<TransitionSpec, 'outroTrim' | 'introSkip'> => {
+    const resolved = onBeat(materialize(spec, outgoing, incoming), incoming);
+    const duration = outgoing.analysis?.duration;
+    if (!duration) return { outroTrim: spec.outroTrim, introSkip: resolved.introSkip - musicStart(incoming) };
+    const { mixOut } = planMixOut(outgoing, duration, resolved, resolved.tempo?.rate ?? 1);
+    return { outroTrim: musicEnd(outgoing, duration) - mixOut, introSkip: resolved.introSkip - musicStart(incoming) };
+};
+
+/** The automatic transition between two tracks as a starting point for the DJ, with its cue points spelled out. */
+export const suggestTransition = (outgoing: TrackMeta, incoming: TrackMeta): TransitionSpec => {
+    const { auto, ...spec } = autoTransition(outgoing, incoming);
+    return { ...spec, ...alignCues(spec, outgoing, incoming) };
+};
+
+/** Tempos this close (relative) stay together for the length of a blend. */
+const STEADY_TEMPO = 0.003;
+
+/**
+ * How far the incoming track's beats are behind (+) or ahead of (−) the
+ * outgoing one's as it comes in, seconds as heard. Null when a beat grid is
+ * unknown or the tempos differ. `blendStart` is on the outgoing track.
+ */
+export const beatGap = (
+    spec: ResolvedTransition, outgoing: TrackMeta, incoming: TrackMeta, blendStart: number
+): number | null => {
+    const [a, b] = [gridOf(outgoing), gridOf(incoming)];
+    if (!a || !b) return null;
+    const rate = spec.tempo?.rate ?? 1;
+    const outPeriod = a.period / rate;
+    const ratio = Math.log2(outPeriod / b.period); // whole at the same, half or double tempo
+    if (Math.abs(ratio - Math.round(ratio)) > Math.log2(1 + STEADY_TEMPO)) return null;
+    const entry = entrySeconds(spec);
+    const untilOut = (a.offset - blendStart - entry * rate) / rate;
+    const untilIn = b.offset - spec.introSkip - entry;
+    const beat = Math.min(outPeriod, b.period);
+    const gap = untilIn - untilOut;
+    return gap - Math.round(gap / beat) * beat;
+};
+
+/** `spec` for any other pair of tracks: the same transition, from the end of one into the start of the other. */
+export const forOtherTracks = (spec: TransitionSpec, outgoing: TrackMeta, incoming: TrackMeta): TransitionSpec => ({
+    ...spec,
+    outroTrim: 0,
+    introSkip: -entrySeconds(materialize(spec, outgoing, incoming))
+});
 
 /** Where a mix happens on the outgoing track (buffer seconds), at a given tempo. */
 export interface MixOutPlan {
@@ -161,7 +254,7 @@ export const planMixOut = (
     if (spec.beatSync) {
         // Start the blend on a bar line of the outgoing track
         const start = snapToGrid(track, blendStart, { beats: 4, direction: 'down' });
-        if (start > 1 && start < mixOut) {
+        if (start > 1) {
             blendStart = start;
             mixOut = Math.min(duration, start + length * rate);
         }
@@ -178,7 +271,7 @@ export { rampDuration } from '../sync/tempo';
 
 /**
  * The "Auto" preset, from BPM / key (detected by analysis, or tagged by the DJ):
- *  - tempo within 6% and harmonically compatible → 8-bar DJ blend: overlap,
+ *  - tempos that can be matched and harmonically compatible → 8-bar DJ blend: overlap,
  *    bass swap at the end, low-pass in / high-pass out
  *  - tempo or key clash → short 2-bar smooth crossfade so the clash is barely audible
  *  - unknown → 4-bar smooth crossfade with a center bass swap
@@ -214,13 +307,17 @@ export const resolveTransition = (
     outgoing: TrackMeta,
     incoming: TrackMeta & { transition?: TransitionSpec }
 ): ResolvedTransition | null => {
-    if (settings.mixEnabled && incoming.transition) {
-        return materialize(incoming.transition, outgoing, incoming);
+    const custom = settings.mixEnabled ? incoming.transition : undefined;
+    if (custom && !custom.auto) {
+        const spec = materialize(custom, outgoing, incoming);
+        const moved = !!custom.fromVideoId && custom.fromVideoId !== outgoing.videoId;
+        return moved ? onBeat(spec, incoming) : spec;
+    }
+    if (custom || settings.mode === 'automix') {
+        return onBeat(materialize(autoTransition(outgoing, incoming), outgoing, incoming), incoming);
     }
     const start = musicStart(incoming);
     switch (settings.mode) {
-        case 'off':
-            return null;
         case 'gapless':
             // Straight from the last audible moment into the first one
             return { preset: 'cut', automation: buildAutomation('center_cut', 'none', 'none'), length: 0, outroTrim: 0, introSkip: start };
@@ -232,11 +329,8 @@ export const resolveTransition = (
                 outroTrim: 0,
                 introSkip: start
             };
-        case 'automix': {
-            const spec = materialize(autoTransition(outgoing, incoming), outgoing, incoming);
-            // Bring the incoming track in on a beat, and mix out on a bar line
-            return { ...spec, introSkip: Math.max(0, snapToGrid(incoming, spec.introSkip, { direction: 'up' })), beatSync: true };
-        }
+        default:
+            return null;
     }
 };
 
@@ -244,12 +338,21 @@ export const resolveTransition = (
 export const wantsPreload = (settings: MixSettings, next: { transition?: TransitionSpec } | undefined): boolean =>
     !!next && (settings.mode !== 'off' || (settings.mixEnabled && !!next.transition));
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** "8 bars", "2 bars 1 beat", "3 beats" or "6s". */
+export const describeLength = ({ bars, seconds }: Pick<TransitionSpec, 'bars' | 'seconds'>): string => {
+    if (!bars) return `${seconds ?? 0}s`;
+    const whole = Math.floor(bars);
+    const beats = Math.round((bars - whole) * 4);
+    return [whole && plural(whole, 'bar'), beats && plural(beats, 'beat')].filter(Boolean).join(' ');
+};
+
 /** Short human label, e.g. "Fade · 8 bars" or "Cut". */
 export const describeSpec = (spec: TransitionSpec): string => {
     const name = PRESET_LABELS[spec.preset];
     if (spec.preset === 'cut' && !spec.bars && !spec.seconds) return name;
-    const len = spec.bars ? `${spec.bars} bar${spec.bars === 1 ? '' : 's'}` : `${spec.seconds ?? 0}s`;
-    return `${name} · ${len}${spec.tempo ? ' · Sync' : ''}`;
+    return `${name} · ${describeLength(spec)}${spec.tempo ? ' · Sync' : ''}`;
 };
 
 export const describeMode = (settings: MixSettings): string => {

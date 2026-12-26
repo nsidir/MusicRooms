@@ -4,7 +4,7 @@
 // on a timer to advance them. Auto-memoization would cache those values on
 // their props and freeze them.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import DeckPlayer from './DeckPlayer';
@@ -14,10 +14,10 @@ import { useFullscreenFrame } from '../hooks/use-fullscreen-frame';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import { DeckRole } from '../systems/sync/useSyncPlayer';
 import { clock } from '../systems/sync/Clock';
-import { MixSettings, QueueItem, RoomTransition } from '../systems/mix/types';
+import { ArmedMix, MixSettings, QueueItem, RoomTransition } from '../systems/mix/types';
 import { resolveTransition, wantsPreload } from '../systems/mix/resolve';
 import { useRerenderAt } from '../systems/mix/useRerenderAt';
-import { useAutoTransition } from '../systems/mix/useAutoTransition';
+import { MixControls, useAutoTransition } from '../systems/mix/useAutoTransition';
 import { roomAudio, unlockRoomAudio, useRoomAudio } from '../systems/audio/roomAudio';
 import { shouldUseEngine } from '../systems/audio/mode';
 import { videoHeight } from '../systems/room/videoSize';
@@ -27,6 +27,10 @@ interface Props {
     transition: RoomTransition | null;
     queue: QueueItem[];
     mixSettings: MixSettings;
+    /** The mix the server has armed. */
+    mixPlan?: ArmedMix | null;
+    /** Set to the DJ's controls of the next mix while mounted. */
+    mixControlsRef: MutableRefObject<MixControls | null>;
     isDJ: boolean;
     roomId: string;
     /** Server hint that track audio can be fetched (false = don't try the audio engine). */
@@ -72,7 +76,7 @@ const useKeptVideo = (video: RoomVideoState | null): RoomVideoState | null => {
  *    mix or gapless switch starts instantly,
  *  - or just parks its last video, so the player stays mounted.
  */
-export default function DeckStage({ currentVideo, transition, queue, mixSettings, isDJ, roomId, audioAvailable, hideVideo, onDuration, large }: Props) {
+export default function DeckStage({ currentVideo, transition, queue, mixSettings, mixPlan, mixControlsRef, isDJ, roomId, audioAvailable, hideVideo, onDuration, large }: Props) {
     const { height: windowHeight } = useWindowDimensions();
     const [containerWidth, setContainerWidth] = useState(0);
     const onLayout = useCallback((event: any) => setContainerWidth(event.nativeEvent.layout.width), []);
@@ -120,7 +124,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     if (transitionActive && ours) {
         spare = { video: ours.from, role: 'outgoing' };
     } else if (wantsPreload(mixSettings, next)) {
-        const introSkip = resolveTransition(mixSettings, currentVideo, next)?.introSkip ?? 0;
+        const introSkip = Math.max(0, resolveTransition(mixSettings, currentVideo, next)?.introSkip ?? 0);
         spare = {
             video: { videoId: next.videoId, title: next.title, uid: next.uid, position: introSkip, startedAt: 0, paused: true },
             role: 'preload'
@@ -140,12 +144,15 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     // with DJ Mix off, or on native — stays on YouTube audio
     const audio = useRoomAudio({
         roomId, currentVideo, transition, queue, isDJ,
-        enabled: shouldUseEngine(mixSettings, queue, audioAvailable)
+        enabled: shouldUseEngine(mixSettings, queue, audioAvailable, transitionActive)
     });
 
-    useAutoTransition({
-        isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs,
-        engineTiming
+    const controls = useAutoTransition({
+        isDJ, roomId, currentVideo, transition, queue, mixSettings, armed: mixPlan, deckRefs, engineTiming
+    });
+    useEffect(() => {
+        mixControlsRef.current = controls;
+        return () => { mixControlsRef.current = null; };
     });
 
     return (

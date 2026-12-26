@@ -9,6 +9,7 @@ import DeckStage from '../../components/DeckStage';
 import PlayerBoundary from '../../components/PlayerBoundary';
 import TransportBar from '../../components/TransportBar';
 import MixPanel from '../../components/mix/MixPanel';
+import NextMix from '../../components/mix/NextMix';
 import TransitionEditor from '../../components/mix/TransitionEditor';
 import TrackMetaEditor from '../../components/mix/TrackMetaEditor';
 import { MetaBadges } from '../../components/mix/ui';
@@ -17,9 +18,10 @@ import { DraggableList } from '../../components/mix/DraggableList';
 import { useEdgeScroll } from '../../components/mix/edgeScroll';
 import { phoneRoom } from '../../systems/layout/phoneRoom';
 import TrackMenu from '../../components/mix/TrackMenu';
-import { PRESET_LABELS } from '../../systems/mix/automation';
-import { DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
-import { autoTransition, describeMode } from '../../systems/mix/resolve';
+import { ArmedMix, DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
+import { currentMix } from '../../systems/mix/planMix';
+import type { MixControls } from '../../systems/mix/useAutoTransition';
+import { autoTransition, describeMode, describeSpec, forOtherTracks, resolveTransition } from '../../systems/mix/resolve';
 import { socket, initializeSocket } from '../../services/socket';
 import ChatMessageItem from '../../components/chat/ChatMessageItem';
 import ChatComposer from '../../components/chat/ChatComposer';
@@ -82,6 +84,8 @@ interface RoomState {
     queue: QueueItem[];
     transition?: RoomTransition | null;
     mixSettings?: MixSettings;
+    /** The mix into the next track as armed on the server. */
+    mixPlan?: ArmedMix | null;
     /** The server can stream track audio to the audio engine (absent = no). */
     audioAvailable?: boolean;
     /** The server has Cinema mode (torrent streaming) enabled, and the room allows films. */
@@ -170,6 +174,7 @@ export default function Room() {
     const [addOpen, setAddOpen] = useState(false);
     const [toolsOpen, setToolsOpen] = useState(false);
     const msgCounter = useRef(0);
+    const mixControlsRef = useRef<MixControls | null>(null);
     // Personal-lists rooms: my own list (the server sends it only to me)
     const [myList, setMyList] = useState<ListSong[]>([]);
     // Private room refused us: no code yet, or a wrong one
@@ -489,6 +494,18 @@ export default function Room() {
         if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
     };
 
+    // One transition for the whole queue; between the tracks it was set for, exactly as set
+    const handleSaveTransitionAll = (spec: TransitionSpec) => {
+        const transitions: Record<string, TransitionSpec> = {};
+        roomState.queue.forEach((item, i) => {
+            if (!isMixable(i)) return;
+            transitions[item.uid] = item.uid === editingTransitionUid ? spec : forOtherTracks(spec, trackBefore(i) || {}, item);
+        });
+        setTransitions(transitions);
+        if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
+        setEditingTransitionUid(null);
+    };
+
     const handleClearCustom = () => {
         const transitions: Record<string, null> = {};
         roomState.queue.forEach(item => { if (item.transition) transitions[item.uid] = null; });
@@ -650,17 +667,36 @@ export default function Room() {
         </View>
     );
 
+    const customTransition = (item: QueueItem) => (mixSettings.mixEnabled && item.transition ? item.transition : null);
+    // An automatic one gets its length when it plays
+    const transitionLabel = (custom: TransitionSpec | null) =>
+        (!custom ? describeMode(mixSettings) : custom.auto ? 'Auto' : describeSpec(custom));
+
+    // When the next mix starts; the DJ can also start it from here
+    const renderNextMix = () => {
+        const cur = roomState.currentVideo;
+        const next = roomState.queue[0];
+        if (!isDJ || !cur || cur.paused || !isMixable(0) || !resolveTransition(mixSettings, cur, next)) return null;
+        return (
+            <NextMix
+                label={transitionLabel(customTransition(next))}
+                armed={currentMix(roomState.mixPlan, cur, next)}
+                transition={roomState.transition ?? null}
+                onMixNow={() => mixControlsRef.current?.now()}
+                onCancel={() => mixControlsRef.current?.cancel()}
+            />
+        );
+    };
+
     // The handoff into a queued track ("✦ Auto ›"). The DJ taps it to open the editor.
     const renderTransitionRow = (item: QueueItem, index: number) => {
         if (!mixOn || !isMixable(index)) return null;
-        const custom = mixSettings.mixEnabled && item.transition ? item.transition : null;
+        const custom = customTransition(item);
         const mixing = mixSettings.mode !== 'off' || !!custom;
         if (!isDJ && !mixing) return null;
         if (index === 0 && !roomState.currentVideo) return null;
 
-        const label = custom
-            ? PRESET_LABELS[custom.preset]
-            : mixSettings.mode === 'off' ? 'Add transition' : describeMode(mixSettings);
+        const label = custom || mixSettings.mode !== 'off' ? transitionLabel(custom) : 'Add transition';
 
         return (
             <HandoffPill
@@ -990,6 +1026,8 @@ export default function Room() {
                             transition={roomState.transition || null}
                             queue={mixableQueue(roomState.queue)}
                             mixSettings={mixSettings}
+                            mixPlan={roomState.mixPlan}
+                            mixControlsRef={mixControlsRef}
                             isDJ={isDJ}
                             roomId={roomId}
                             audioAvailable={roomState.audioAvailable}
@@ -1017,6 +1055,7 @@ export default function Room() {
                     <View className={den || world ? 'bg-dark rounded-2xl mt-3 px-2 pb-2' : ''}>
                         <TransportBar
                             currentVideo={roomState.currentVideo}
+                            transition={roomState.transition || null}
                             isDJ={isDJ}
                             roomId={roomId}
                             hideVideo={settings.hideVideo}
@@ -1037,6 +1076,7 @@ export default function Room() {
                 isDJ={isDJ}
                 queueLength={roomState.queue.length}
                 customCount={customCount}
+                nextMix={renderNextMix()}
                 onChange={handleMixSettings}
                 onAutoMixQueue={handleAutoMixQueue}
                 onClearCustom={handleClearCustom}
@@ -1183,6 +1223,7 @@ export default function Room() {
                         if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
                         setEditingTransitionUid(null);
                     }}
+                    onSaveAll={handleSaveTransitionAll}
                     onRemove={() => {
                         setTransitions({ [editingTransitionItem.uid]: null });
                         setEditingTransitionUid(null);

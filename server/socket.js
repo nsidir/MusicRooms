@@ -24,6 +24,7 @@ const {
     handleUpdateMixSettings,
     handleSetTransitions,
     handleSetTrackMeta,
+    handlePlanMix,
     handleStartTransition,
     handleSetTempo,
     handleSendMessage,
@@ -187,6 +188,7 @@ const setupSocket = (io) => {
         on('update_mix_settings', handleUpdateMixSettings);
         on('set_transitions', handleSetTransitions);
         on('set_track_meta', handleSetTrackMeta);
+        on('plan_mix', handlePlanMix);
         on('start_transition', handleStartTransition);
         on('set_tempo', handleSetTempo);
 

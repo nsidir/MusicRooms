@@ -6,16 +6,17 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAutomation } from '../systems/mix/automation';
+import { buildAutomation, PRESET_AUTOMATION } from '../systems/mix/automation';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import {
-    ECHO_DEFAULT_DELAY_S, ECHO_SEND_LANE, EQ_MIN_DB, FILTER_MAX_HZ, FILTER_MIN_HZ, HIGHPASS_CLOSED_HZ,
-    echoDelay, echoSendGain, eqDb, filterCutoffs, highpassHz, lowpassHz, volumeGain
+    ECHO_DEFAULT_DELAY_S, EQ_MIN_DB, FILTER_MAX_HZ, FILTER_MIN_HZ, HIGHPASS_CLOSED_HZ,
+    echoDelay, echoSendGain, effectLane, eqDb, filterCutoffs, highpassHz, lowpassHz, volumeGain
 } from '../systems/audio/params';
 import {
     applyEvents, automationValueAt, heardPosition, makeTimeBase, outputLatencyOf, ParamEvent, ParamLike, planLane, sampleXs,
     serverToContextTime, startPoint, timelineConstant, voiceEnvelope
 } from '../systems/audio/schedule';
+import { SteadyClock } from '../systems/audio/steadyClock';
 import { loudnessGain, measureLoudness } from '../systems/audio/loudness';
 import { AsyncLRU } from '../systems/audio/lru';
 import { activeTransition, automationKey, expectedPosition, planDecks } from '../systems/audio/plan';
@@ -115,10 +116,14 @@ test('echo delay is one beat of the outgoing track, else 0.375 s', () => {
     assert.equal(echoDelay(0), ECHO_DEFAULT_DELAY_S);
     assert.equal(echoDelay(NaN), ECHO_DEFAULT_DELAY_S);
     assert.equal(echoDelay(10), 2); // clamped to the delay line
+    near(echoDelay(120, 0.5), 0.25);
 });
 
-test('echo send stays closed until the last quarter, then rises', () => {
-    const events = planLane(ECHO_SEND_LANE, echoSendGain, 10, 8, 10);
+test('an effect builds up from its start until the outgoing track is gone', () => {
+    assert.deepEqual(effectLane(0.25, 0.5), [[0, 0], [0.25, 0], [0.5, 1]]);
+    // Set to start after the track is gone: still a short build-up
+    assert.deepEqual(effectLane(0.9, 0.5), [[0, 0], [0.45, 0], [0.5, 1]]);
+    const events = planLane(effectLane(0.75, 1), echoSendGain, 10, 8, 10);
     const at = (t: number) => events.filter(e => e.time <= t + 1e-9).pop()!.value;
     assert.equal(at(10), 0);
     assert.equal(at(15.9), 0);     // x < 0.75
@@ -366,7 +371,12 @@ test('automation key changes with the transition, not with time', () => {
 
 test('preview timeline: preroll, blend, postroll', () => {
     const t = previewTimeline({ outDuration: 200, inDuration: 180, length: 8, mixStart: 150, inStart: 10, preroll: 4, postroll: 4 }, 1);
-    assert.deepEqual(t, { start: 1, outOffset: 146, blendStart: 5, length: 8, outStop: 13, end: 17, outTempo: null });
+    assert.deepEqual(t, {
+        start: 1, outOffset: 146, blendStart: 5, length: 8, outStop: 13, inStart: 5, inOffset: 10, end: 17, outTempo: null
+    });
+    // A track coming in 6 s into the blend starts from its beginning then
+    const late = previewTimeline({ outDuration: 200, inDuration: 180, length: 8, mixStart: 150, inStart: -6, preroll: 4, postroll: 4 }, 1);
+    assert.deepEqual([late.inStart, late.inOffset, late.end], [11, 0, 17]);
     // Preroll is limited by the start of the track; outgoing stops at its own end
     const s = previewTimeline({ outDuration: 10, inDuration: 180, length: 8, mixStart: 6, inStart: 0, preroll: 4, postroll: 4 }, 0);
     assert.equal(s.outOffset, 2);
@@ -528,24 +538,142 @@ test('mixed transition: outgoing keeps its timeline and stops at endsAt', () => 
     engine.clear();
 });
 
-test('drift > 60 ms triggers a resync; smaller drift does not', () => {
-    const { engine, ctx, clock } = makeEngine({ buffers: { cur: 200 } });
-    const cur = video({ startedAt: 1_000_000, position: 30 });
-    engine.update(input(cur));
-    assert.equal(ctx.sources.length, 1);
-    // Context clock runs 40 ms ahead of the room → within tolerance
-    clock.now += 1000;
-    ctx.currentTime += 1.04;
-    engine.reconcile(true);
-    assert.equal(ctx.sources.length, 1);
-    // 100 ms off → reschedule at the right offset
-    clock.now += 1000;
-    ctx.currentTime += 1.1;
-    engine.reconcile(true);
-    assert.equal(ctx.sources.length, 2);
-    const [when, offset] = ctx.sources[1].started!;
-    near(offset - when, 30 - 100.14);
-    engine.clear();
+/** Let time pass in ticks, the context clock running `ahead` s ahead of the room by the end of each. */
+const pass = (e: ReturnType<typeof makeEngine>, ticks: number, ahead: (i: number) => number, start = e.ctx.currentTime) => {
+    const room = e.clock.now;
+    for (let i = 1; i <= ticks; i++) {
+        e.clock.now = room + i * 250;
+        e.ctx.currentTime = start + i * 0.25 + ahead(i);
+        e.engine.reconcile();
+    }
+};
+
+test('real drift > 60 ms triggers one resync; smaller drift does not', () => {
+    const e = makeEngine({ buffers: { cur: 200 } });
+    e.engine.update(input(video({ startedAt: 1_000_000, position: 30 })));
+    assert.equal(e.ctx.sources.length, 1);
+    pass(e, 30, () => 0.04);
+    assert.equal(e.ctx.sources.length, 1);
+    // 100 ms off, and it stays that way → rescheduled at the right offset, once
+    pass(e, 30, () => 0.1, 107.5);
+    assert.equal(e.ctx.sources.length, 2);
+    const [when, offset] = e.ctx.sources[1].started!;
+    near(offset - when, 30 - 100.1);
+    e.engine.clear();
+});
+
+test('a jittery clock reading never restarts a playing track', () => {
+    const e = makeEngine({ buffers: { cur: 200 } });
+    e.engine.update(input(video()));
+    pass(e, 40, i => [0, -0.09, 0.02, -0.05][i % 4]);
+    assert.equal(e.ctx.sources.length, 1);
+    e.engine.clear();
+});
+
+test('a context that was suspended resyncs as soon as it runs again', () => {
+    const e = makeEngine({ buffers: { cur: 200 } });
+    e.engine.update(input(video({ position: 30, startedAt: 1_000_000 })));
+    e.clock.now += 5000; // the context stood still
+    e.engine.reconcile();
+    assert.equal(e.ctx.sources.length, 2);
+    near(e.ctx.sources[1].started![1], 35.03);
+    e.engine.clear();
+});
+
+test('both decks of a mix are scheduled on one clock, whatever each reading says', () => {
+    const e = makeEngine({ buffers: { prev: 300, cur: 200 } });
+    const prev: RoomVideoState = { videoId: 'prev', uid: 'u-prev', position: 100, startedAt: 1_000_000, paused: false, deck: 0 };
+    e.engine.update(input(prev));
+    // The room schedules the next track 10 s after the previous one started; this reading is 40 ms late
+    e.clock.now += 8000;
+    e.ctx.currentTime += 7.96;
+    const cur = video({ position: 30, startedAt: 1_010_000 });
+    e.engine.update(input(cur, transitionInto(cur, { from: prev })));
+    const [outgoing, incoming] = e.ctx.sources;
+    // Where the outgoing track is as the incoming one starts: exactly 10 s in
+    near(outgoing.started![1] + incoming.started![0] - outgoing.started![0], 110);
+    near(incoming.started![1], 30);
+    e.engine.clear();
+});
+
+test('steady clock: settles on typical readings before anything plays', () => {
+    const steady = new SteadyClock();
+    // A context clock that moves in steps of 180 ms; the first reading is the worst one
+    const lag = (i: number) => [0.18, 0.05, 0.11, 0.17, 0.01, 0.09][i % 6];
+    for (let i = 0; i < 12; i++) steady.read(100 + i * 0.25 - lag(i), 1_000_000 + i * 250, 0, 'idle');
+    const { toCtx } = steady.read(103 - lag(1), 1_003_000, 0);
+    near(toCtx(1_004_000), 104 - 0.09, 0.021);
+    const { epoch } = steady;
+    for (let i = 0; i < 100; i++) steady.read(104 + i * 0.25 - lag(i), 1_004_000 + i * 250, 0);
+    assert.equal(steady.epoch, epoch, 'and stays there');
+});
+
+test('steady clock: follows jumps, holds still during a blend', () => {
+    const steady = new SteadyClock();
+    steady.read(100, 1_000_000, 0);
+    near(steady.read(101, 1_001_000, 0).toCtx(1_002_000), 102);
+    for (let i = 0; i < 40; i++) steady.read(102, 1_001_900, 0, 'blending');
+    assert.equal(steady.epoch, 1, 'held');
+    steady.read(102, 1_001_900, 0);
+    assert.equal(steady.epoch, 2, 'moved afterwards');
+    near(steady.read(200, 2_000_000, 0).toCtx(2_000_000), 200);
+});
+
+// --- Effects and curves on a deck ---
+
+const deckWithBlend = (automation: ReturnType<typeof buildAutomation>, side: 'out' | 'in' = 'out') => {
+    const ctx = new FakeCtx();
+    const deck = new DeckGraph(ctx, new FakeNode());
+    deck.start({ duration: 200 }, 100, 0, { videoId: 'a', fadeIn: 0, tempo: { at: 90, length: 0, rate: 1.1 } });
+    deck.applyBlend({ side, startAt: 102_000, length: 8, automation, bpm: 120 }, makeTimeBase(100, 100_000, 0));
+    return { ctx, deck, source: ctx.sources[0] };
+};
+const valueAt = (param: unknown, t: number): number => {
+    const calls = (param as FakeParam).calls;
+    const from = calls.map(c => c[0]).lastIndexOf('cancel') + 1;
+    const events = calls.slice(from).map(([type, value, time]) => ({ type, value, time }) as ParamEvent);
+    return automationValueAt({ value: 0, time: 0 }, events, t);
+};
+
+test('vinyl stop: the source slows down to a halt as the track goes', () => {
+    const { source } = deckWithBlend(PRESET_AUTOMATION.brake());
+    near(valueAt(source.playbackRate, 101), 1.1);
+    near(valueAt(source.playbackRate, 106), 1.1, 1e-6); // sets in halfway
+    near(valueAt(source.playbackRate, 108), 0.55, 1e-6);
+    near(valueAt(source.playbackRate, 110), 0, 1e-6);
+});
+
+test('vinyl stop: a tempo ramp ahead of it runs its course first', () => {
+    const ctx = new FakeCtx();
+    const deck = new DeckGraph(ctx, new FakeNode());
+    const tempo = { at: 104, length: 6, rate: 1.05 };
+    const blend = { side: 'out' as const, startAt: 110_000, length: 4, automation: PRESET_AUTOMATION.brake(), bpm: 126 };
+    const check = (rate: unknown) => {
+        near(valueAt(rate, 103), 1);
+        near(valueAt(rate, 107), 1.025);
+        near(valueAt(rate, 111.9), 1.05);
+        near(valueAt(rate, 113), 0.525, 1e-6);
+        near(valueAt(rate, 114), 0, 1e-6);
+    };
+    // Laid out before the source starts (preview) …
+    deck.applyBlend(blend, makeTimeBase(100, 100_000, 0));
+    deck.start({ duration: 200 }, 100, 0, { videoId: 'a', fadeIn: 0, tempo });
+    check(ctx.sources[0].playbackRate);
+    // … or while it plays (room)
+    deck.applyBlend(blend, makeTimeBase(100, 100_000, 0));
+    check(ctx.sources[0].playbackRate);
+});
+
+test('echo: fed only until the outgoing track is cut, then the tail rings on its own', () => {
+    const cut = buildAutomation('center_cut', 'none', 'none', { shape: 'echo_out', start: 0.25, beats: 0.5 });
+    const { deck } = deckWithBlend(cut);
+    near((deck.echoDelay.delayTime as FakeParam).value, 0.25);
+    assert.equal(valueAt(deck.echoSend.gain, 103.9), 0);
+    near(valueAt(deck.echoSend.gain, 106), 0.9, 1e-6);
+    assert.equal(valueAt(deck.echoSend.gain, 106.03), 0);
+    assert.equal(valueAt(deck.echoSend.gain, 109.9), 0);
+    // The incoming deck never gets the effect
+    assert.equal(valueAt(deckWithBlend(cut, 'in').deck.echoSend.gain, 106), 0);
 });
 
 test('pause stops the deck; resume restarts from the paused position', () => {
@@ -607,7 +735,7 @@ test('handover: switching the engine on mid-track cross-fades in at the room pla
 
     // A later resync is a short click-free fade, not another handover
     ctx.currentTime += 1.2;
-    engine.reconcile(true);
+    engine.reconcile();
     const resync = ctx.sources[1];
     assert.ok(resync, 'drifted → restarted');
     const g2 = (engine as unknown as { decks: { voice: { gain: { gain: FakeParam } } }[] }).decks[1].voice.gain.gain;
@@ -615,12 +743,35 @@ test('handover: switching the engine on mid-track cross-fades in at the room pla
     engine.clear();
 });
 
-test('handover: switching the engine off fades it out over 150 ms', () => {
-    const { engine, ctx } = makeEngine({ buffers: { cur: 200 } });
+test('switching the engine off lets the playing track finish and hands over at the next', () => {
+    const { engine, ctx } = makeEngine({ buffers: { cur: 200, next: 200 } });
     engine.update(input(video()));
     engine.update({ ...input(video()), enabled: false });
+    assert.deepEqual(engine.getSnapshot().active, [false, true]);
+    assert.equal(ctx.sources[0].stopped, null);
+    engine.update({ ...input(video({ videoId: 'next', uid: 'u-next' })), enabled: false });
     assert.deepEqual(engine.getSnapshot().active, [false, false]);
     near(ctx.sources[0].stopped!, 100 + 0.15 + 0.002);
+    engine.clear();
+});
+
+test('a custom transition in Standard mode plays through the engine to its end, and on', () => {
+    const { engine, ctx, clock } = makeEngine({ buffers: { prev: 300, cur: 200 } });
+    const prev: RoomVideoState = { videoId: 'prev', uid: 'u-prev', position: 100, startedAt: 900_000, paused: false, deck: 0 };
+    const standard = settings();
+    const update = (cur: RoomVideoState, t: RoomTransition | null, queue: { transition?: unknown }[]) =>
+        engine.update({ ...input(cur, t), enabled: shouldUseEngine(standard, queue, true, !!t, true) });
+
+    update(prev, null, [{ transition: {} }]);
+    // The track leaves the queue, taking the only custom transition with it
+    const cur = video({ position: 30, startedAt: 1_002_000 });
+    update(cur, transitionInto(cur, { from: prev }), []);
+    assert.deepEqual(engine.getSnapshot().active, [true, true]);
+    clock.now += 11_000;
+    ctx.currentTime += 11;
+    update(cur, null, []);
+    assert.deepEqual(engine.getSnapshot().active, [false, true]);
+    assert.equal(ctx.sources.length, 2, 'nothing restarted');
     engine.clear();
 });
 
@@ -640,11 +791,12 @@ test('DJ Mix is on with a transition mode, or honored custom transitions in the 
 
 test('engine only with DJ Mix on, audio available and Web Audio supported', () => {
     const on = settings({ mode: 'crossfade' });
-    assert.equal(shouldUseEngine(on, [], true, true), true);
-    assert.equal(shouldUseEngine(on, [], undefined, true), false);
-    assert.equal(shouldUseEngine(on, [], false, true), false);
-    assert.equal(shouldUseEngine(on, [], true, false), false);
-    assert.equal(shouldUseEngine(settings(), [], true, true), false);
+    assert.equal(shouldUseEngine(on, [], true, false, true), true);
+    assert.equal(shouldUseEngine(on, [], undefined, false, true), false);
+    assert.equal(shouldUseEngine(on, [], false, false, true), false);
+    assert.equal(shouldUseEngine(on, [], true, false, false), false);
+    assert.equal(shouldUseEngine(settings(), [], true, false, true), false);
+    assert.equal(shouldUseEngine(settings(), [], true, true, true), true, 'while a blend is on');
     // Default support check: no Web Audio under node
     assert.equal(shouldUseEngine(on, [], true), false);
 });
@@ -686,7 +838,7 @@ test('a ramped source is not mistaken for drift', () => {
     for (let i = 0; i < 10; i++) {
         clock.now += 1000;
         ctx.currentTime += 1;
-        engine.reconcile(true);
+        engine.reconcile();
     }
     engine.clear();
     assert.equal(ctx.sources.length, 1);

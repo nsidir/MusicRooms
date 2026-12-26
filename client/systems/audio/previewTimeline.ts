@@ -8,6 +8,7 @@ export interface PreviewTimelineInput {
     /** Blend length (s). */
     length: number;
     mixStart: number;
+    /** Incoming position at the blend start; negative = it starts that much later. */
     inStart: number;
     preroll: number;
     postroll: number;
@@ -20,9 +21,11 @@ export interface PreviewTimeline {
     start: number;
     /** … from this offset (mixStart − preroll, clamped at 0). */
     outOffset: number;
-    /** Blend start: the incoming source begins here (from inStart). */
     blendStart: number;
     length: number;
+    /** The incoming source begins here, from this offset. */
+    inStart: number;
+    inOffset: number;
     /** The outgoing source stops here (blend end, or the track's own end). */
     outStop: number;
     /** Tempo ramp of the outgoing source (context time), null without one. */
@@ -34,7 +37,8 @@ export interface PreviewTimeline {
 export const previewTimeline = (i: PreviewTimelineInput, start: number): PreviewTimeline => {
     const nonNeg = (x: number) => (Number.isFinite(x) ? Math.max(0, x) : 0);
     const mixStart = Math.min(nonNeg(i.mixStart), i.outDuration);
-    const inStart = Math.min(nonNeg(i.inStart), Math.max(0, i.inDuration - 0.01));
+    const inOffset = Math.min(nonNeg(i.inStart), Math.max(0, i.inDuration - 0.01));
+    const late = nonNeg(-i.inStart);
     const length = nonNeg(i.length);
 
     // The ramp (if any) finishes `hold` of outgoing audio before the blend.
@@ -62,8 +66,10 @@ export const previewTimeline = (i: PreviewTimelineInput, start: number): Preview
     const outOffset = Math.max(0, mixStart - covered(pre));
     const blendEnd = blendStart + length;
     const outStop = Math.min(blendEnd, rampTimeToAdvance(ramp, start, i.outDuration - outOffset));
-    const post = Math.min(nonNeg(i.postroll), Math.max(0, i.inDuration - inStart - length));
-    return { start, outOffset, blendStart, length, outStop, end: blendEnd + post, outTempo: ramp };
+    const post = Math.min(nonNeg(i.postroll), Math.max(0, i.inDuration - inOffset - length + late));
+    return {
+        start, outOffset, blendStart, length, outStop, inStart: blendStart + late, inOffset, end: blendEnd + post, outTempo: ramp
+    };
 };
 
 /** Preroll that lets a preview play the whole tempo ramp (capped), else `base`. */
