@@ -43,7 +43,7 @@ Built with **React Native (Expo)** on the client — so it runs on **web, iOS, a
 - **The DJ seat** — one DJ at a time controls play, pause, seek, and skip. Listeners can request the seat; the current DJ approves or denies. If the DJ leaves, the seat automatically passes to another member.
 - **Shared queue** — anyone in the room can queue tracks (resolved to real YouTube titles); the DJ can skip, remove and reorder (drag a row by its ≡ grip to any position, or *Move to top / bottom* from its menu). When a track ends, the next one auto-plays for everyone. Everyone also has their own volume slider under the player, which only changes what they hear (a level on top of the mix, shared with Cinema mode).
 - **Spotify playlists** — paste a public Spotify playlist or album link into the song box: each song (the first 100) is looked up on YouTube Music by artist, title and length, and queued in order. Songs without a match are left out, and you are told how many. It reads Spotify's public embed page, so it needs no account or key; it stops working if Spotify changes that page.
-- **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions (Fade / Rise / Overlap / Center cut / Cut presets, volume curves, length in bars or seconds, mix-in/mix-out cue points). An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
+- **DJ mix transitions** — Spotify-style track transitions for the whole room: *Gapless*, *Crossfade* (1–12 s), and *Automix*, plus per-track custom transitions: eleven presets (fade, blend, bass swap, filter sweep, echo out, reverb wash, vinyl stop, …), hand-drawn volume, EQ and filter curves, lengths to the beat, cue points to 10 ms, and a preview that sounds like the real mix. The DJ sees when the next mix is due and can start it right away or cancel it. An optional analysis service detects BPM, key (Camelot), beat grid and where the music actually starts/ends, and draws waveforms you can slide against each other DJ-software style to place each blend. BPM/key can also be tagged by hand (tap tempo), and the whole queue can be auto-mixed in one tap.
 - **Track search** — type a song name to search YouTube Music (via [ytmusic-api](https://github.com/zS1L3NT/ts-npm-ytmusic-api), in-process on the server) and add results to the queue with one tap — no need to leave the app to find a link.
 - **Live chat** — per-room chat with join/leave and now-playing notices, Discord-style emoji reactions (long-press a message on mobile, hover button on web), an emoji picker, a GIF picker powered by [KLIPY](https://klipy.com) and image uploads. Recent messages (with reactions) are kept for late joiners.
 - **Cinema mode** — Stremio-style movie nights: the DJ searches movies and series (Cinemeta, or TMDB with a key), picks an episode and a torrent stream from [torrentio](https://torrentio.strem.fun), and the whole room watches it in sync. The server streams the torrent over HTTP, so nobody needs a torrent client. Films and episodes can be queued alongside songs. Each viewer sets their own volume and subtitles (from the torrent or OpenSubtitles). Opt-in (`CINEMA_ENABLED=true`).
@@ -106,34 +106,34 @@ transition: {
   toUid,      // the incoming track (now `currentVideo`, on the other deck)
   startAt,    // server time (ms) the blend begins
   endsAt,     // server time (ms) the blend ends
-  spec        // { preset, curve, length (s), introSkip (s) }
+  spec        // { preset, automation, length (s), introSkip (s) }
 }
 ```
 
-1. **Scheduling.** Only the DJ's player knows the track's duration, so the DJ client watches the current deck and, ~2 s before the mix point, sends `start_transition` with the desired `startAt`. The server validates it (DJ only, correct track, nothing already blending), clamps `startAt` to 0.4–6 s ahead, and broadcasts.
-2. **Blending.** Each client ramps both decks' volume from the transition's gain curves against the shared clock, so everyone hears the same blend. The incoming deck is held at its cue point until `startAt`.
+1. **Scheduling.** Only the DJ's client knows the track's duration, so it lays out the mix as soon as both tracks are known and arms it on the server with `plan_mix`. The server checks it (DJ only, the current and next track, nothing already blending) and starts the tempo ramp and the blend itself, each ~2 s ahead, so the mix happens even if the DJ's tab is asleep or gone by then. Changing the queue, the mix settings or the next transition voids the plan, and the DJ's client sends another. `room_state` carries a summary of it as `mixPlan`.
+2. **Blending.** Each client ramps both decks' volume from the transition's gain curves against the shared clock, so everyone hears the same blend; with the audio engine the EQ, filter and effect follow the same clock. The incoming deck is held at its cue point until `startAt`.
 3. **Preloading.** When transitions are enabled, the idle deck silently loads the next queued track and parks on it, so gapless and mixed starts are instant.
 
-Pausing, seeking, skipping, or playing a new track mid-blend cancels it.
+Pausing, seeking, skipping, or playing a new track mid-blend cancels it. In the ~2 s between scheduling and `startAt` the outgoing track is still the one playing, so those commands take the mix back and apply to it.
 
 #### Beat-matching (tempo ramps)
 
 A transition can **match tempo**: before the blend, the outgoing track speeds up or slows down to the incoming track's BPM (half/double time when that's closer, up to ±16%), so the two play beat-for-beat while they overlap. In the editor's *Tempo* section you choose how long the ramp takes (1–16 bars of the outgoing track) and when the target tempo is reached (as the mix starts, or 1–4 bars before). Automix turns it on whenever both BPMs are known and within 12%. Without a known BPM for both tracks there's nothing to match.
 
 - **Timeline.** The ramp lives on the playing track as `currentVideo.tempo = { at, length, rate }`: normal speed until `at` (server ms), linear to `rate` over `length` s, then held. Every client derives the playhead from the same closed form (`client/systems/sync/tempo.ts`), so a ramping track stays in sync like any other. A mix copies it into `transition.from`; pause, resume and seek drop it.
-- **Scheduling.** The DJ client lays out the end of the track (`planMixOut`): the blend ends at the mix-out cue, starts on a bar line, and covers `length × rate` of the outgoing audio; the ramp ends `hold` before it. ~2 s before the ramp it sends `set_tempo` (DJ only, current track, no ramp yet, clamped to 0.4–6 s ahead), then times `start_transition` against the ramped clock. If the DJ scrubs late, the ramp is squeezed into what's left, or skipped.
+- **Scheduling.** The DJ client lays out the end of the track (`planMixOut`): the blend ends at the mix-out cue, starts on a bar line, and covers `length × rate` of the outgoing audio; the ramp ends `hold` before it. Both go to the server in one `plan_mix`, with the blend timed against the ramped clock. If the DJ scrubs late, the ramp is squeezed into what's left, or skipped.
 - **Playback.** The audio engine drives each source's `playbackRate` AudioParam with the same ramp: sample-accurate and identical on every client. It is a resampling rate, so **pitch follows tempo** like a turntable (+11% ≈ +1.8 semitones); the editor shows the pitch shift and the key as heard, and Automix judges harmonic compatibility on that shifted key.
 - **YouTube fallback.** YouTube embeds only offer coarse playback rates and can't ramp, so ramps are only scheduled while the DJ's engine plays the track. Muted YouTube decks (and listeners without the engine) follow the room's rate in 0.05 steps, with the usual drift correction.
 
 #### Audio engine (web)
 
-YouTube's IFrame players don't expose their audio, so while **DJ Mix is on** (a transition mode, or honored custom transitions in the queue) and the server reports `audioAvailable`, the web client plays the room through a Web Audio engine (`client/systems/audio/`) fed by `GET /api/audio/:videoId`. With DJ Mix off, playback is the plain YouTube embeds. Toggling it mid-track cross-fades between the YouTube audio and the engine (~150 ms) at the room's playhead.
+YouTube's IFrame players don't expose their audio, so while **DJ Mix is on** (a transition mode, or honored custom transitions in the queue) and the server reports `audioAvailable`, the web client plays the room through a Web Audio engine (`client/systems/audio/`) fed by `GET /api/audio/:videoId`. With DJ Mix off, playback is the plain YouTube embeds. Switching it on mid-track cross-fades from the YouTube audio to the engine (~150 ms) at the room's playhead; once the engine plays a track it keeps it until the track is over, whatever the settings change to.
 
-- Each deck is `source → track level → highpass → lowpass → low/mid/high EQ → gain`, plus an echo send for *Echo out*. A transition's volume, EQ and filter lanes are sampled onto the AudioParams against the shared clock, so the blend is identical on every client; gapless starts are sample-accurate.
+- Each deck is `source → track level → highpass → lowpass → low/mid/high EQ → gain`, plus sends for *Echo out* and *Reverb wash*; *Vinyl stop* slows the source itself down. Both decks share a limiter, so two loud tracks don't clip. A transition's volume, EQ and filter lanes are sampled onto the AudioParams against the shared clock, so the blend is identical on every client; gapless starts are sample-accurate.
 - YouTube's player turns tracks louder than −14 LUFS down (and never boosts quiet ones), but the downloaded audio is not adjusted. Each track's loudness is measured once when it is decoded (`systems/audio/loudness.ts`, ITU-R BS.1770) and the *track level* applies the same cut, so the volume doesn't jump when the engine takes over from YouTube.
-- The engine follows the room exactly like the YouTube followers (scheduled starts, the outgoing deck playing until `endsAt`, a drift check every 2 s with 60 ms tolerance). The YouTube players stay on screen, muted, as followers; the DJ drives the room from the transport bar under the player.
+- The engine follows the room exactly like the YouTube followers (scheduled starts, the outgoing deck playing until `endsAt`, a drift check with 60 ms tolerance). Both decks are scheduled on one smoothed mapping from server time to the sound card's clock (`systems/audio/steadyClock.ts`), so jitter in clock readings can't pull their beats apart. The YouTube players stay on screen, muted, as followers; the DJ drives the room from the transport bar under the player.
 - Per track fallback: if the audio can't be loaded (endpoint disabled, error, decode failure — or on native), that deck plays YouTube audio as before, with volume-only mixing and the DJ leading through the YouTube controls.
-- The transition editor can preview a blend locally (`systems/audio/preview.ts`) without touching the room.
+- The transition editor can preview a blend locally (`systems/audio/preview.ts`) without touching the room, through the same graph and limiter as the live mix.
 
 #### Track analysis (optional)
 
@@ -252,7 +252,7 @@ MusicRooms/
 │   └── services/
 │       ├── analysisService.js    # Analysis service client + Redis cache
 │       ├── cinema/               # Cinema mode: Stremio addon client, catalog (Cinemeta/TMDB + torrentio), torrent → HTTP engine
-│       ├── mixService.js         # DJ mix settings / transition validation
+│       ├── mixService.js         # DJ mix settings, transition and mix plan validation
 │       ├── roomService.js        # Room state model + Redis persistence
 │       ├── searchService.js      # YouTube Music search (ytmusic-api)
 │       └── userService.js        # Users, sessions, guest accounts
@@ -262,7 +262,7 @@ MusicRooms/
     │   ├── room/[id].tsx         # Room: player, queue, chat, DJ controls
     │   └── auth/                 # Login / signup screens
     ├── components/
-    │   ├── DeckStage.tsx         # Two stacked player decks + mix scheduling
+    │   ├── DeckStage.tsx         # Two stacked player decks + mix planning
     │   ├── DeckPlayer.tsx        # One deck: sync role + volume ramp
     │   ├── TransportBar.tsx      # Progress bar; DJ play/pause/seek/skip
     │   ├── mix/                  # Mix panel, transition + BPM/key editors
@@ -271,7 +271,7 @@ MusicRooms/
     ├── systems/
     │   ├── audio/                # Web Audio engine: decks, automation, buffer cache, preview
     │   ├── cinema/               # Cinema sync (drift nudging, DJ-led play/pause/seek, buffering pauses)
-    │   ├── mix/                  # Gain curves, Camelot keys, transition resolver
+    │   ├── mix/                  # Automation curves, Camelot keys, transition resolver, mix planner
     │   ├── sync/                 # Clock, SyncManager, useSyncPlayer hook
     │   └── registry/             # Live room list manager
     └── services/
@@ -297,7 +297,7 @@ MusicRooms/
 | `list_import` | `{ roomId, listId }` | registered user | Append one of your saved lists |
 | `list_remove` / `list_move` / `list_clear` / `list_get` | `{ roomId, uid?, toIndex? }` | room member | Edit / fetch your own list |
 | `play_video` | `{ roomId, videoId }` | DJ | Start a track for the room |
-| `pause_video` / `resume_video` / `seek_video` | `{ roomId, position }` | DJ | Control the shared playhead |
+| `pause_video` / `resume_video` / `seek_video` | `{ roomId, position, uid? }` | DJ | Control the shared playhead; `uid` (pause and seek) is the track it was meant for, which takes back a mix that is scheduled but not yet audible |
 | `video_ended` / `play_next` | `{ roomId }` | DJ | Advance to the next queued track |
 | `add_to_queue` | `{ roomId, videoId }` | anyone | Append a track (title auto-resolved) |
 | `add_playlist_to_queue` | `{ roomId, playlistId }` | room member | Append up to 100 songs; `playlistId` is a YouTube playlist ID, or `spotify:playlist:<id>` / `spotify:album:<id>` (also in `list_add_playlist`) |
@@ -307,11 +307,12 @@ MusicRooms/
 | `update_mix_settings` | `{ roomId, settings: { mode, crossfadeSeconds, mixEnabled } }` | DJ | Room-wide transition mode |
 | `set_transitions` | `{ roomId, transitions: { [queueUid]: spec or null } }` | DJ | Set / clear custom transitions into queued tracks |
 | `set_track_meta` | `{ roomId, uid, bpm?, key? }` | DJ | Tag a queued or current track with BPM / key |
-| `start_transition` | `{ roomId, fromVideoId, startAt, transition }` | DJ | Schedule a blend into the next queued track |
+| `plan_mix` | `{ roomId, plan }`, `plan`: `{ id, fromUid, toUid, startedAt, startAt, transition, tempo?, now? }` or null | DJ | Arm the mix into the next queued track; the server starts its tempo ramp and blend (null disarms) |
+| `start_transition` | `{ roomId, fromVideoId, startAt, transition }` | DJ | Start a blend right away (installed mobile apps) |
 | `message` | `{ roomId, text?, gif?, gifQuery?, image? }` | room member | Room chat; `gif` is a KLIPY result from the picker (only `static.klipy.com` media is accepted); `image` is `{ url, width, height }` from `POST /api/uploads` |
 | `react` | `{ roomId, messageId, emoji }` | room member | Toggle your emoji reaction on a message |
 | `room_play` | `{ roomId, act, …fields }` | room member | Do something in the room's world style: `feed {x}`, `link {a, b}`, `launch`, `coins`, `plant {plot, seed}`, `water {plot}`, `harvest {plot}`, `confetti`, `flames`, `phones`, `wave`, `light {color}`, `candle {candle, spark}`, `owl`. Never touches playback; see `server/services/roomPlay.js` |
-| `set_tempo` | `{ roomId, uid, at, length, rate }` | DJ | Tempo ramp on the current track ahead of a beat-matched mix |
+| `set_tempo` | `{ roomId, uid, at, length, rate }` | DJ | Tempo ramp on the current track (installed mobile apps) |
 | `cinema_play` | `{ roomId, title, type, imdbId, season?, episode?, poster?, background?, stream: { infoHash, fileIdx?, sources?, filename?, quality? } }` | DJ | Resolve a torrent and put it on screen for the room (paused) |
 | `cinema_queue` | same as `cinema_play` | room member | Queue a film / episode (plays at once if the DJ queues into an idle room) |
 | `cinema_stop` | `{ roomId }` | DJ | Leave cinema mode |
