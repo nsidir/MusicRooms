@@ -6,11 +6,11 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAutomation } from '../systems/mix/automation';
+import { buildAutomation, PRESET_AUTOMATION } from '../systems/mix/automation';
 import { RoomVideoState } from '../systems/sync/SyncManager';
 import {
-    ECHO_DEFAULT_DELAY_S, ECHO_SEND_LANE, EQ_MIN_DB, FILTER_MAX_HZ, FILTER_MIN_HZ, HIGHPASS_CLOSED_HZ,
-    echoDelay, echoSendGain, eqDb, filterCutoffs, highpassHz, lowpassHz, volumeGain
+    ECHO_DEFAULT_DELAY_S, EQ_MIN_DB, FILTER_MAX_HZ, FILTER_MIN_HZ, HIGHPASS_CLOSED_HZ,
+    echoDelay, echoSendGain, effectLane, eqDb, filterCutoffs, highpassHz, lowpassHz, volumeGain
 } from '../systems/audio/params';
 import {
     applyEvents, automationValueAt, heardPosition, makeTimeBase, outputLatencyOf, ParamEvent, ParamLike, planLane, sampleXs,
@@ -115,10 +115,14 @@ test('echo delay is one beat of the outgoing track, else 0.375 s', () => {
     assert.equal(echoDelay(0), ECHO_DEFAULT_DELAY_S);
     assert.equal(echoDelay(NaN), ECHO_DEFAULT_DELAY_S);
     assert.equal(echoDelay(10), 2); // clamped to the delay line
+    near(echoDelay(120, 0.5), 0.25);
 });
 
-test('echo send stays closed until the last quarter, then rises', () => {
-    const events = planLane(ECHO_SEND_LANE, echoSendGain, 10, 8, 10);
+test('an effect builds up from its start until the outgoing track is gone', () => {
+    assert.deepEqual(effectLane(0.25, 0.5), [[0, 0], [0.25, 0], [0.5, 1]]);
+    // Set to start after the track is gone: still a short build-up
+    assert.deepEqual(effectLane(0.9, 0.5), [[0, 0], [0.45, 0], [0.5, 1]]);
+    const events = planLane(effectLane(0.75, 1), echoSendGain, 10, 8, 10);
     const at = (t: number) => events.filter(e => e.time <= t + 1e-9).pop()!.value;
     assert.equal(at(10), 0);
     assert.equal(at(15.9), 0);     // x < 0.75
@@ -366,7 +370,12 @@ test('automation key changes with the transition, not with time', () => {
 
 test('preview timeline: preroll, blend, postroll', () => {
     const t = previewTimeline({ outDuration: 200, inDuration: 180, length: 8, mixStart: 150, inStart: 10, preroll: 4, postroll: 4 }, 1);
-    assert.deepEqual(t, { start: 1, outOffset: 146, blendStart: 5, length: 8, outStop: 13, end: 17, outTempo: null });
+    assert.deepEqual(t, {
+        start: 1, outOffset: 146, blendStart: 5, length: 8, outStop: 13, inStart: 5, inOffset: 10, end: 17, outTempo: null
+    });
+    // A track coming in 6 s into the blend starts from its beginning then
+    const late = previewTimeline({ outDuration: 200, inDuration: 180, length: 8, mixStart: 150, inStart: -6, preroll: 4, postroll: 4 }, 1);
+    assert.deepEqual([late.inStart, late.inOffset, late.end], [11, 0, 17]);
     // Preroll is limited by the start of the track; outgoing stops at its own end
     const s = previewTimeline({ outDuration: 10, inDuration: 180, length: 8, mixStart: 6, inStart: 0, preroll: 4, postroll: 4 }, 0);
     assert.equal(s.outOffset, 2);
@@ -613,6 +622,63 @@ test('handover: switching the engine on mid-track cross-fades in at the room pla
     const g2 = (engine as unknown as { decks: { voice: { gain: { gain: FakeParam } } }[] }).decks[1].voice.gain.gain;
     near(g2.calls[g2.calls.length - 1][2] - resync.started![0], 0.008);
     engine.clear();
+});
+
+// --- Effects and curves on a deck ---
+
+const deckWithBlend = (automation: ReturnType<typeof buildAutomation>, side: 'out' | 'in' = 'out') => {
+    const ctx = new FakeCtx();
+    const deck = new DeckGraph(ctx, new FakeNode());
+    deck.start({ duration: 200 }, 100, 0, { videoId: 'a', fadeIn: 0, tempo: { at: 90, length: 0, rate: 1.1 } });
+    deck.applyBlend({ side, startAt: 102_000, length: 8, automation, bpm: 120 }, makeTimeBase(100, 100_000, 0));
+    return { ctx, deck, source: ctx.sources[0] };
+};
+const valueAt = (param: unknown, t: number): number => {
+    const calls = (param as FakeParam).calls;
+    const from = calls.map(c => c[0]).lastIndexOf('cancel') + 1;
+    const events = calls.slice(from).map(([type, value, time]) => ({ type, value, time }) as ParamEvent);
+    return automationValueAt({ value: 0, time: 0 }, events, t);
+};
+
+test('vinyl stop: the source slows down to a halt as the track goes', () => {
+    const { source } = deckWithBlend(PRESET_AUTOMATION.brake());
+    near(valueAt(source.playbackRate, 101), 1.1);
+    near(valueAt(source.playbackRate, 106), 1.1, 1e-6); // sets in halfway
+    near(valueAt(source.playbackRate, 108), 0.55, 1e-6);
+    near(valueAt(source.playbackRate, 110), 0, 1e-6);
+});
+
+test('vinyl stop: a tempo ramp ahead of it runs its course first', () => {
+    const ctx = new FakeCtx();
+    const deck = new DeckGraph(ctx, new FakeNode());
+    const tempo = { at: 104, length: 6, rate: 1.05 };
+    const blend = { side: 'out' as const, startAt: 110_000, length: 4, automation: PRESET_AUTOMATION.brake(), bpm: 126 };
+    const check = (rate: unknown) => {
+        near(valueAt(rate, 103), 1);
+        near(valueAt(rate, 107), 1.025);
+        near(valueAt(rate, 111.9), 1.05);
+        near(valueAt(rate, 113), 0.525, 1e-6);
+        near(valueAt(rate, 114), 0, 1e-6);
+    };
+    // Laid out before the source starts (preview) …
+    deck.applyBlend(blend, makeTimeBase(100, 100_000, 0));
+    deck.start({ duration: 200 }, 100, 0, { videoId: 'a', fadeIn: 0, tempo });
+    check(ctx.sources[0].playbackRate);
+    // … or while it plays (room)
+    deck.applyBlend(blend, makeTimeBase(100, 100_000, 0));
+    check(ctx.sources[0].playbackRate);
+});
+
+test('echo: fed only until the outgoing track is cut, then the tail rings on its own', () => {
+    const cut = buildAutomation('center_cut', 'none', 'none', { shape: 'echo_out', start: 0.25, beats: 0.5 });
+    const { deck } = deckWithBlend(cut);
+    near((deck.echoDelay.delayTime as FakeParam).value, 0.25);
+    assert.equal(valueAt(deck.echoSend.gain, 103.9), 0);
+    near(valueAt(deck.echoSend.gain, 106), 0.9, 1e-6);
+    assert.equal(valueAt(deck.echoSend.gain, 106.03), 0);
+    assert.equal(valueAt(deck.echoSend.gain, 109.9), 0);
+    // The incoming deck never gets the effect
+    assert.equal(valueAt(deckWithBlend(cut, 'in').deck.echoSend.gain, 106), 0);
 });
 
 test('handover: switching the engine off fades it out over 150 ms', () => {

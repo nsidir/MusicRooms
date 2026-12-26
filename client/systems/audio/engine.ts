@@ -9,7 +9,7 @@
  */
 import type { RoomTransition } from '../mix/types';
 import type { RoomVideoState } from '../sync/SyncManager';
-import { BufferLike, CtxLike, DeckGraph, GainLike } from './graph';
+import { BufferLike, connectLimited, CtxLike, DeckGraph, GainLike } from './graph';
 import { automationKey, DeckPlan, expectedPosition, planDecks } from './plan';
 import {
     applyEvents, CLICK_RAMP_S, HANDOVER_FADE_S, makeTimeBase, outputLatencyOf, planHold,
@@ -183,7 +183,7 @@ export class RoomAudioEngine {
         applyEvents(this.master.gain, [{ type: 'set', value: this.snapshot.duck, time: ctx.currentTime }], ctx.currentTime);
         this.listener = ctx.createGain();
         applyEvents(this.listener.gain, [{ type: 'set', value: this.listenerLevel, time: ctx.currentTime }], ctx.currentTime);
-        this.master.connect(this.listener);
+        connectLimited(ctx, this.master, this.listener);
         this.listener.connect(ctx.destination);
         this.decks = [new DeckGraph(ctx, this.master), new DeckGraph(ctx, this.master)];
     }
