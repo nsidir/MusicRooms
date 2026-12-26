@@ -120,7 +120,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     if (transitionActive && ours) {
         spare = { video: ours.from, role: 'outgoing' };
     } else if (wantsPreload(mixSettings, next)) {
-        const introSkip = resolveTransition(mixSettings, currentVideo, next)?.introSkip ?? 0;
+        const introSkip = Math.max(0, resolveTransition(mixSettings, currentVideo, next)?.introSkip ?? 0);
         spare = {
             video: { videoId: next.videoId, title: next.title, uid: next.uid, position: introSkip, startedAt: 0, paused: true },
             role: 'preload'

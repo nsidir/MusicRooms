@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Bars, HoldBars, QueueItem, TrackMeta, TransitionSpec } from '../../systems/mix/types';
+import { HoldBars, QueueItem, RampBars, TrackMeta, TransitionSpec } from '../../systems/mix/types';
 import {
     autoTransition, barsToSeconds, keyAtRate, matchRate, materialize, rampDuration, suggestedRampBars, tempoDelta
 } from '../../systems/mix/resolve';
@@ -30,7 +30,7 @@ interface Props {
 }
 
 const PRESETS: MixPreset[] = ['auto', 'fade', 'rise', 'blend', 'cut'];
-const BAR_OPTIONS: Bars[] = [1, 2, 4, 8, 16];
+const BAR_OPTIONS: RampBars[] = [1, 2, 4, 8, 16];
 const SECOND_OPTIONS = [0, 2, 4, 6, 8, 12, 16];
 const TRIM_OPTIONS = [0, 5, 10, 15, 30];
 const ZOOMS = [8, 16, 32];
