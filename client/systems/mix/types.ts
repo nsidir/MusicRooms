@@ -118,6 +118,20 @@ export interface RoomTransition {
     spec: ResolvedTransition;
 }
 
+/** The next mix as armed on the server, which starts it on time (see planMix.ts). */
+export interface ArmedMix {
+    id: string;
+    fromUid: string;
+    /** `startedAt` of the outgoing track's timeline the plan was made for. */
+    startedAt: number;
+    toUid: string;
+    startAt: number; // server ms
+    /** Server ms at which the tempo ramp starts, null without one. */
+    tempoAt: number | null;
+    /** Asked for with "Mix now". */
+    now: boolean;
+}
+
 /** Anything with optional DJ metadata (queue items and the current track). */
 export interface TrackMeta {
     videoId?: string;

@@ -2,149 +2,123 @@ import { MutableRefObject, useEffect, useRef } from 'react';
 import { socket } from '../../services/socket';
 import { clock } from '../sync/Clock';
 import { RoomVideoState } from '../sync/SyncManager';
-import { timeAtPosition } from '../sync/tempo';
-import { planMixOut, rampDuration, resolveTransition } from './resolve';
-import { MixSettings, QueueItem } from './types';
+import { currentMix, MixPlan, needsArming, planMix } from './planMix';
+import { resolveTransition } from './resolve';
+import { ArmedMix, MixSettings, QueueItem, RoomTransition } from './types';
 
 interface Params {
     isDJ: boolean;
     roomId: string;
     currentVideo: RoomVideoState | null;
-    transitionActive: boolean;
+    transition: RoomTransition | null;
     queue: QueueItem[];
     mixSettings: MixSettings;
+    /** The mix the server has armed (room_state). */
+    armed: ArmedMix | null | undefined;
     deckRefs: MutableRefObject<any>[];
     /**
-     * Duration / position of the current track from the audio engine, or null
-     * when the engine isn't playing it (then the YouTube deck is asked).
+     * Duration of the current track from the audio engine, or null when the
+     * engine isn't playing it (then the YouTube deck is asked).
      */
-    engineTiming?: () => { duration: number; position: number } | null;
+    engineTiming: () => { duration: number } | null;
 }
 
-const POLL_MS = 250;
-/** Ask the server this far ahead of the mix point so every client gets the schedule in time. */
-const SCHEDULE_AHEAD_S = 2;
-/** Shortest track we'll try to mix out of. */
-const MIN_TRACK_S = 10;
-/** A late tempo ramp starts this far ahead (the server needs ≥ 0.4 s to reach every client). */
-const RAMP_LEAD_S = 0.6;
-/** Squeezing a late ramp below this would be a pitch jump rather than a ramp: skip matching instead. */
-const MIN_RAMP_S = 1;
-/** Give up waiting for a requested ramp to show up in the room state after this long. */
-const RAMP_REPLY_MS = 3000;
+const POLL_MS = 500;
+/** An armed mix is asked for again when it hasn't shown up in the room state after this long. */
+const REPLY_MS = 2000;
+/** A mix needs the blend before it to be over this long before it starts: the server puts it on screen early. */
+const AFTER_BLEND_MS = 2500;
+
+/** What the DJ can do about the next mix. */
+export interface MixControls {
+    /** Start it at the next bar line. */
+    now(): void;
+    /** Back to where it was planned. */
+    cancel(): void;
+}
 
 /**
- * DJ only: watches the current deck and, when the mix point of the next
- * transition approaches, asks the server to schedule it.
+ * DJ only: keeps the mix into the next track armed on the server, and up to
+ * date with whatever the DJ changes (transition, queue, seeking). Only a
+ * client knows how long a track is, which is why the planning lives here.
  *
- * Only the DJ's client knows the track duration (from its player, or the
- * decoded audio when the audio engine plays the track), which is
- * why the trigger lives here rather than on the server. If the request is
- * rejected or never sent (mode off), playback falls back to the normal
+ * Without a plan (mode off, no room left) playback falls back to the normal
  * "next track when this one ends".
  */
-export const useAutoTransition = ({ isDJ, roomId, currentVideo, transitionActive, queue, mixSettings, deckRefs, engineTiming }: Params) => {
-    const latest = useRef({ currentVideo, transitionActive, queue, mixSettings, engineTiming });
-    useEffect(() => {
-        latest.current = { currentVideo, transitionActive, queue, mixSettings, engineTiming };
-    });
+export const useAutoTransition = (params: Params): MixControls => {
+    const { isDJ, roomId, deckRefs } = params;
+    const latest = useRef(params);
+    useEffect(() => { latest.current = params; });
 
-    // uid of the track we've already requested a mix out of
-    const requestedFor = useRef<string | null>(null);
-    // Tempo ramp bookkeeping for one timeline of the current track (uid + startedAt:
-    // a pause / seek drops the ramp server-side, and planning starts over)
-    const ramp = useRef<{ key: string; state: 'requested' | 'skipped'; at: number } | null>(null);
+    const sent = useRef<{ plan: MixPlan; at: number } | null>(null);
+    /** The handoff "Mix now" was asked for; anything the DJ changes about it voids that. */
+    const nowFor = useRef<string | null>(null);
+    const busy = useRef(false);
+
+    const handoff = (): string | null => {
+        const { currentVideo: cur, queue } = latest.current;
+        return cur && queue.length ? `${cur.uid}|${cur.startedAt}|${queue[0].uid}` : null;
+    };
+
+    const plan = async (immediately: boolean): Promise<MixPlan | null> => {
+        const { currentVideo: cur, transition, queue, mixSettings, engineTiming } = latest.current;
+        if (!cur || !queue.length || !resolveTransition(mixSettings, cur, queue[0])) return null;
+        const blend = transition?.toUid === cur.uid ? transition : null;
+        const base = {
+            current: cur, next: queue[0], settings: mixSettings, immediately,
+            notBefore: blend ? blend.endsAt + AFTER_BLEND_MS : 0
+        };
+        const engine = engineTiming();
+        if (engine) return planMix({ ...base, duration: engine.duration, now: clock.now() });
+
+        const player = deckRefs[cur.deck ?? 0]?.current;
+        const [duration, playerPosition] = await Promise.all([player?.getDuration?.(), player?.getCurrentTime?.()]);
+        if (!duration || clock.now() < cur.startedAt) return null;
+        return planMix({ ...base, duration, playerPosition: playerPosition ?? 0, now: clock.now() });
+    };
+
+    /** Arm the mix as it should be by now, unless it is already. */
+    const update = async () => {
+        const { isDJ: dj, currentVideo: cur, queue, mixSettings, armed } = latest.current;
+        if (!dj || busy.current || !cur?.uid || cur.paused) return;
+        const mix = currentMix(armed, cur, queue[0]);
+        if (mix?.now) return; // runs its course
+        if (mix && !resolveTransition(mixSettings, cur, queue[0])) {
+            socket.emit('plan_mix', { roomId, plan: null });
+            return;
+        }
+        busy.current = true;
+        try {
+            const next = await plan(nowFor.current !== null && nowFor.current === handoff());
+            if (!next || !needsArming(next, mix, clock.now())) return;
+            const last = sent.current;
+            if (last?.plan.id === next.id && Date.now() - last.at < REPLY_MS) return;
+            sent.current = { plan: next, at: Date.now() };
+            socket.emit('plan_mix', { roomId, plan: next });
+        } catch {
+            // player mid-load; retry next tick
+        } finally {
+            busy.current = false;
+        }
+    };
 
     useEffect(() => {
         if (!isDJ) return;
-
-        let busy = false;
-        const interval = setInterval(async () => {
-            const { currentVideo: cur, transitionActive: active, queue: q, mixSettings: settings } = latest.current;
-            if (busy || !cur || cur.paused || active || q.length === 0) return;
-            if (!cur.uid || requestedFor.current === cur.uid) return;
-
-            const spec = resolveTransition(settings, cur, q[0]);
-            if (!spec) return;
-
-            const fromEngine = latest.current.engineTiming?.() ?? null;
-            const player = deckRefs[cur.deck ?? 0]?.current;
-            if (!fromEngine && (!player?.getDuration || !player?.getCurrentTime)) return;
-
-            busy = true;
-            try {
-                const [duration, position] = fromEngine
-                    ? [fromEngine.duration, fromEngine.position]
-                    : await Promise.all([player.getDuration(), player.getCurrentTime()]);
-                if (!duration || duration < MIN_TRACK_S) return;
-
-                // Beat-matching: the outgoing track ramps to the incoming tempo before
-                // the blend. Only through the audio engine (YouTube can't ramp smoothly).
-                const timelineKey = `${cur.uid}:${cur.startedAt}`;
-                if (ramp.current && ramp.current.key !== timelineKey) ramp.current = null;
-                const r = ramp.current;
-                const replyOverdue = r?.state === 'requested' && Date.now() - r.at > RAMP_REPLY_MS;
-                // The tempo the outgoing track will blend at
-                const rate = cur.tempo
-                    ? cur.tempo.rate
-                    : spec.tempo && fromEngine && r?.state !== 'skipped' && !replyOverdue ? spec.tempo.rate : 1;
-                if (!cur.tempo && r?.state === 'requested' && !replyOverdue) return; // reply on its way
-
-                // The blend ends `outroTrim` seconds before the music does
-                // (the analysed end skips trailing silence / fade tails)
-                const plan = planMixOut(cur, duration, spec, rate);
-                let length = plan.length;
-
-                if (plan.ramp && !cur.tempo) {
-                    let untilRamp = plan.ramp.start - position;
-                    if (untilRamp > SCHEDULE_AHEAD_S) return;
-                    // Late (scrubbed close to the mix, or a short track): squeeze the ramp
-                    const from = Math.max(plan.ramp.start, position + Math.max(0, untilRamp, RAMP_LEAD_S));
-                    const seconds = rampDuration(plan.ramp.end - from, plan.ramp.rate);
-                    if (seconds < MIN_RAMP_S) {
-                        ramp.current = { key: timelineKey, state: 'skipped', at: Date.now() };
-                        return; // re-plan at normal speed next tick
-                    }
-                    untilRamp = from - position;
-                    ramp.current = { key: timelineKey, state: 'requested', at: Date.now() };
-                    socket.emit('set_tempo', {
-                        roomId,
-                        uid: cur.uid,
-                        at: clock.now() + untilRamp * 1000,
-                        length: seconds,
-                        rate: plan.ramp.rate
-                    });
-                    return;
-                }
-
-                // Time to the blend on the room clock (a ramp makes the track arrive sooner)
-                const blendAt = timeAtPosition(cur, plan.blendStart);
-                let untilStart = cur.tempo && blendAt !== null
-                    ? (blendAt - clock.now()) / 1000
-                    : plan.blendStart - position;
-
-                if (untilStart > SCHEDULE_AHEAD_S) return;
-                if (untilStart < 0) {
-                    // Past the mix point already (e.g. the DJ scrubbed near the end):
-                    // squeeze the blend into what's left.
-                    length = Math.max(0, Math.min(length, (plan.mixOut - position - 0.5) / rate));
-                    untilStart = 0;
-                }
-
-                requestedFor.current = cur.uid;
-                socket.emit('start_transition', {
-                    roomId,
-                    fromVideoId: cur.videoId,
-                    startAt: clock.now() + untilStart * 1000,
-                    transition: { preset: spec.preset, automation: spec.automation, length, introSkip: spec.introSkip }
-                });
-            } catch (e) {
-                // player mid-load; retry next tick
-            } finally {
-                busy = false;
-            }
-        }, POLL_MS);
-
+        const interval = setInterval(update, POLL_MS);
         return () => clearInterval(interval);
+        // `update` reads everything through refs
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isDJ, roomId, deckRefs]);
+
+    return {
+        now: () => {
+            nowFor.current = handoff();
+            update();
+        },
+        cancel: () => {
+            nowFor.current = null;
+            sent.current = null;
+            socket.emit('plan_mix', { roomId, plan: null });
+        }
+    };
 };

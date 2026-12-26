@@ -8,12 +8,15 @@ import React, { useCallback, useEffect, useReducer, useRef, useState } from 'rea
 import { GestureResponderEvent, LayoutChangeEvent, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { socket } from '../services/socket';
+import { clock } from '../systems/sync/Clock';
 import { RoomVideoState, SyncManager } from '../systems/sync/SyncManager';
+import { RoomTransition } from '../systems/mix/types';
 import { roomAudio, useRoomAudioSnapshot } from '../systems/audio/roomAudio';
 import VolumeControl from './VolumeControl';
 
 interface Props {
     currentVideo: RoomVideoState;
+    transition: RoomTransition | null;
     isDJ: boolean;
     roomId: string;
     /** Audio-only room: there are no player controls, so this bar is the transport. */
@@ -43,7 +46,10 @@ const formatTime = (s: number | null): string => {
  * shows the listener's volume and the DJ uses the player's controls as before.
  * The volume is everyone's own and is always there.
  */
-export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, playerDuration }: Props) {
+export default function TransportBar({ currentVideo: room, transition, isDJ, roomId, hideVideo, playerDuration }: Props) {
+    // A mix is on screen a moment before its blend starts; until then the bar
+    // shows and controls the track that is still heard
+    const currentVideo = transition && transition.toUid === room.uid && clock.now() < transition.startAt ? transition.from : room;
     const audio = useRoomAudioSnapshot();
     const engine = audio.active[currentVideo.deck ?? 0];
     const transport = engine || hideVideo;
@@ -96,7 +102,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
         const p = positionAt(e) ?? scrub;
         if (p === null) return;
         setScrub(p);
-        socket.emit('seek_video', { roomId, position: p });
+        socket.emit('seek_video', { roomId, position: p, uid: currentVideo.uid });
         // If the server ignores it, drop the scrub display after a moment
         setTimeout(() => setScrubState(cur => (cur?.value === p ? null : cur)), 2000);
     };
@@ -105,7 +111,7 @@ export default function TransportBar({ currentVideo, isDJ, roomId, hideVideo, pl
         if (currentVideo.paused) {
             socket.emit('resume_video', { roomId, position: currentVideo.position });
         } else {
-            socket.emit('pause_video', { roomId, position: SyncManager.getExpectedTime(currentVideo) });
+            socket.emit('pause_video', { roomId, position: SyncManager.getExpectedTime(currentVideo), uid: currentVideo.uid });
         }
     };
 
