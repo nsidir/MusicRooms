@@ -140,7 +140,7 @@ export default function DeckStage({ currentVideo, transition, queue, mixSettings
     // with DJ Mix off, or on native — stays on YouTube audio
     const audio = useRoomAudio({
         roomId, currentVideo, transition, queue, isDJ,
-        enabled: shouldUseEngine(mixSettings, queue, audioAvailable)
+        enabled: shouldUseEngine(mixSettings, queue, audioAvailable, transitionActive)
     });
 
     useAutoTransition({
