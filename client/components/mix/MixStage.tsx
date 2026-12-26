@@ -492,7 +492,7 @@ export default function MixStage(props: Props) {
 
                         {!hasWaves && (
                             <Text pointerEvents="none" style={{ position: 'absolute', top: LANE_HEIGHT / 2 - 8, width: '100%', textAlign: 'center', color: '#6B7280', fontSize: 11 }}>
-                                Waveforms appear once both tracks are analysed
+                                No waveforms
                             </Text>
                         )}
                     </>

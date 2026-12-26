@@ -172,6 +172,11 @@ export default function TransitionEditor({
     // Counts requests: one that was stopped or replaced while its audio loaded stays silent
     const request = useRef(0);
     const previewAvailable = engineAvailable && !!fromFull && !!toFull && !!from.videoId;
+    const analysing = fromAnalysis.status === 'pending' || toAnalysis.status === 'pending';
+    const withoutAudio = [
+        from.videoId && fromAnalysis.status === 'unavailable' && from.title,
+        toAnalysis.status === 'unavailable' && to.title
+    ].filter(Boolean);
 
     const stopPreview = () => {
         request.current++;
@@ -350,7 +355,7 @@ export default function TransitionEditor({
                                     {harmonic ? 'Harmonic' : 'Key clash'} ({fromCam.code} → {toCam.code})
                                 </Text>
                             )}
-                            {(previewError || (!previewAvailable && engineAvailable)) && (
+                            {(previewError || (analysing && engineAvailable)) && (
                                 <Text className="text-gray-500 text-xs">{previewError ?? 'Preview after analysis'}</Text>
                             )}
                         </View>
@@ -393,8 +398,14 @@ export default function TransitionEditor({
                                 beat={beatPeriod(to)}
                                 onMove={moveIn}
                             />
-                            {(fromAnalysis.status === 'pending' || toAnalysis.status === 'pending') && (
+                            {analysing && (
                                 <Text className="text-gray-500 text-xs pb-1">Analysing audio for waveforms, BPM and key…</Text>
+                            )}
+                            {withoutAudio.length > 0 && (
+                                <Text className="text-yellow-600 text-xs pb-1">
+                                    Couldn&apos;t get the audio of {withoutAudio.join(' and ')}: no waveform or preview, and
+                                    the mix only fades the volume. BPM and key can still be set by hand.
+                                </Text>
                             )}
                         </View>
 
