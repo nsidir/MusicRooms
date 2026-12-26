@@ -21,7 +21,7 @@ import TrackMenu from '../../components/mix/TrackMenu';
 import { ArmedMix, DEFAULT_MIX_SETTINGS, mixableQueue, MixSettings, QueueItem, RoomTransition, TrackMeta, TransitionSpec } from '../../systems/mix/types';
 import { currentMix } from '../../systems/mix/planMix';
 import type { MixControls } from '../../systems/mix/useAutoTransition';
-import { autoTransition, describeMode, describeSpec, resolveTransition } from '../../systems/mix/resolve';
+import { autoTransition, describeMode, describeSpec, forOtherTracks, resolveTransition } from '../../systems/mix/resolve';
 import { socket, initializeSocket } from '../../services/socket';
 import ChatMessageItem from '../../components/chat/ChatMessageItem';
 import ChatComposer from '../../components/chat/ChatComposer';
@@ -492,6 +492,18 @@ export default function Room() {
         });
         setTransitions(transitions);
         if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
+    };
+
+    // One transition for the whole queue; between the tracks it was set for, exactly as set
+    const handleSaveTransitionAll = (spec: TransitionSpec) => {
+        const transitions: Record<string, TransitionSpec> = {};
+        roomState.queue.forEach((item, i) => {
+            if (!isMixable(i)) return;
+            transitions[item.uid] = item.uid === editingTransitionUid ? spec : forOtherTracks(spec, trackBefore(i) || {}, item);
+        });
+        setTransitions(transitions);
+        if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
+        setEditingTransitionUid(null);
     };
 
     const handleClearCustom = () => {
@@ -1211,6 +1223,7 @@ export default function Room() {
                         if (!mixSettings.mixEnabled) handleMixSettings({ mixEnabled: true });
                         setEditingTransitionUid(null);
                     }}
+                    onSaveAll={handleSaveTransitionAll}
                     onRemove={() => {
                         setTransitions({ [editingTransitionItem.uid]: null });
                         setEditingTransitionUid(null);
