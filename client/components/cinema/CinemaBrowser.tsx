@@ -2,24 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
-    CinemaEpisode, CinemaMeta, CinemaResult, CinemaStream, CinemaType, Compatibility, cinemaApi, formatBytes
+    CinemaEpisode, CinemaMeta, CinemaPlayRequest, CinemaResult, CinemaStream, CinemaType, Compatibility, WatchlistItem, cinemaApi, formatBytes,
+    watchlistApi
 } from '../../services/cinema';
-
-export interface CinemaPlayRequest {
-    title: string;
-    type: CinemaType;
-    imdbId: string;
-    season?: number;
-    episode?: number;
-    poster?: string | null;
-    background?: string | null;
-    stream: Pick<CinemaStream, 'infoHash' | 'fileIdx' | 'sources' | 'filename' | 'quality'>;
-}
 
 interface Props {
     visible: boolean;
     /** The DJ can play right away; everyone can queue. */
     isDJ: boolean;
+    /** Guests have no watchlist: their account expires. */
+    isGuest: boolean;
     onClose: () => void;
     onPlay: (req: CinemaPlayRequest) => void;
     onQueue: (req: CinemaPlayRequest) => void;
@@ -41,16 +33,28 @@ const Chip = ({ label, active, onPress }: { label: string; active: boolean; onPr
     </TouchableOpacity>
 );
 
+const episodeTag = (season: number, episode: number) => `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+
+/** A request's title as the room shows it. */
+const titleOf = (r: CinemaPlayRequest) =>
+    r.season != null && r.episode != null ? `${r.title} ${episodeTag(r.season, r.episode)}` : r.title;
+
+const sameStream = (a: CinemaPlayRequest, b: CinemaPlayRequest) =>
+    a.stream.infoHash === b.stream.infoHash && (a.stream.fileIdx ?? null) === (b.stream.fileIdx ?? null)
+    && (a.season ?? null) === (b.season ?? null) && (a.episode ?? null) === (b.episode ?? null);
+
 /**
  * Cinema mode picker: search movies / series (Cinemeta or TMDB), pick an
  * episode, then a torrent stream from torrentio to play (DJ) or queue (anyone).
+ * Streams can be kept on a personal watchlist, the "My list" tab.
  */
-export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue }: Props) {
+export default function CinemaBrowser({ visible, isDJ, isGuest, onClose, onPlay, onQueue }: Props) {
     const { width } = useWindowDimensions();
     const columns = width > 900 ? 6 : width > 600 ? 4 : 3;
 
     const [type, setType] = useState<CinemaType>('movie');
     const [query, setQuery] = useState('');
+    const [listOpen, setListOpen] = useState(false);
     const [results, setResults] = useState<CinemaResult[]>([]);
     const [searching, setSearching] = useState(false);
     const [searchError, setSearchError] = useState<string | null>(null);
@@ -146,6 +150,34 @@ export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue 
         return () => clearTimeout(id);
     }, [queued]);
 
+    // The viewer's own list; null until loaded
+    const [watchlist, setWatchlist] = useState<WatchlistItem[] | null>(null);
+    const [watchlistError, setWatchlistError] = useState<string | null>(null);
+    useEffect(() => {
+        if (!visible || isGuest) return;
+        let alive = true;
+        watchlistApi.list()
+            .then(items => alive && setWatchlist(items))
+            .catch(e => alive && setWatchlistError(e?.message || 'Could not load your list'));
+        return () => { alive = false; };
+    }, [visible, isGuest]);
+
+    const toggleSaved = async (req: CinemaPlayRequest) => {
+        const saved = watchlist?.find(w => sameStream(w, req));
+        setWatchlistError(null);
+        try {
+            if (saved) {
+                await watchlistApi.remove(saved.id);
+                setWatchlist(list => (list || []).filter(w => w.id !== saved.id));
+            } else {
+                const item = await watchlistApi.add(req);
+                setWatchlist(list => [item, ...(list || []).filter(w => w.id !== item.id)]);
+            }
+        } catch (e: any) {
+            setWatchlistError(e?.message || 'Could not change your list');
+        }
+    };
+
     const requestFor = (s: CinemaStream): CinemaPlayRequest | null => {
         if (!meta) return null;
         return {
@@ -160,18 +192,73 @@ export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue 
         };
     };
 
-    const play = (s: CinemaStream) => {
-        const req = requestFor(s);
-        if (req) onPlay(req);
+    const queue = (req: CinemaPlayRequest) => {
+        onQueue(req);
+        setQueued(titleOf(req));
     };
 
-    const queue = (s: CinemaStream) => {
-        const req = requestFor(s);
-        if (!req) return;
-        onQueue(req);
-        setQueued(episode
-            ? `${req.title} S${String(episode.season).padStart(2, '0')}E${String(episode.episode).padStart(2, '0')}`
-            : req.title);
+    /** The buttons at the end of a stream's row: keep, queue and (DJ) play. */
+    const renderActions = (req: CinemaPlayRequest) => {
+        const saved = !!watchlist?.some(w => sameStream(w, req));
+        return (
+            <>
+                {!isGuest && (
+                    <TouchableOpacity
+                        onPress={() => toggleSaved(req)}
+                        accessibilityLabel={saved ? 'Remove from my list' : 'Add to my list'}
+                        className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center mr-2"
+                    >
+                        <Ionicons name={saved ? 'bookmark' : 'bookmark-outline'} size={15} color={saved ? '#E11D48' : 'white'} />
+                    </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                    onPress={() => queue(req)}
+                    accessibilityLabel="Add to queue"
+                    className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
+                >
+                    <Ionicons name="add" size={18} color="white" />
+                </TouchableOpacity>
+                {isDJ && (
+                    <TouchableOpacity
+                        onPress={() => onPlay(req)}
+                        accessibilityLabel="Play now"
+                        className="bg-primary w-8 h-8 rounded-full items-center justify-center ml-2"
+                    >
+                        <Ionicons name="play" size={15} color="white" />
+                    </TouchableOpacity>
+                )}
+            </>
+        );
+    };
+
+    const renderWatchlist = () => {
+        if (isGuest) return <Text className="text-gray-500 italic">Sign up to keep a list of streams to watch.</Text>;
+        if (!watchlist) return watchlistError ? null : <ActivityIndicator color="#E11D48" className="mt-8" />;
+        if (!watchlist.length) {
+            return <Text className="text-gray-500 italic">Nothing here yet. Tap the bookmark next to a stream to keep it.</Text>;
+        }
+        return watchlist.map(w => (
+            <TouchableOpacity
+                key={w.id}
+                onPress={() => (isDJ ? onPlay(w) : queue(w))}
+                className="flex-row items-center bg-gray-900 border border-gray-800 rounded-xl px-3 py-2.5 mb-2"
+            >
+                {w.poster ? (
+                    <Image source={{ uri: w.poster }} style={{ width: 40, aspectRatio: 2 / 3, borderRadius: 4, backgroundColor: '#222' }} />
+                ) : (
+                    <View style={{ width: 40, aspectRatio: 2 / 3, borderRadius: 4 }} className="bg-gray-800 items-center justify-center">
+                        <Ionicons name="film-outline" size={16} color="#555" />
+                    </View>
+                )}
+                <View className="flex-1 mx-3">
+                    <Text className="text-white text-sm font-medium" numberOfLines={1}>{titleOf(w)}</Text>
+                    <Text className="text-gray-400 text-[11px] mt-0.5" numberOfLines={2}>
+                        {[w.stream.quality, w.stream.filename].filter(Boolean).join('  ·  ')}
+                    </Text>
+                </View>
+                {renderActions(w)}
+            </TouchableOpacity>
+        ));
     };
 
     const renderGrid = () => (
@@ -209,10 +296,11 @@ export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue 
             )}
             {shownStreams.map(s => {
                 const compat = COMPAT[s.compatibility];
-                return (
+                const req = requestFor(s);
+                return req && (
                     <TouchableOpacity
                         key={`${s.infoHash}-${s.fileIdx}`}
-                        onPress={() => (isDJ ? play(s) : queue(s))}
+                        onPress={() => (isDJ ? onPlay(req) : queue(req))}
                         className="flex-row items-center bg-gray-900 border border-gray-800 rounded-xl px-3 py-2.5 mb-2"
                     >
                         <View className="bg-gray-800 rounded-md px-2 py-1 mr-3" style={{ minWidth: 56 }}>
@@ -227,22 +315,7 @@ export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue 
                                 <Text className="text-[11px]" style={{ color: compat.color }}>● {compat.label}</Text>
                             </View>
                         </View>
-                        <TouchableOpacity
-                            onPress={() => queue(s)}
-                            accessibilityLabel="Add to queue"
-                            className="bg-gray-700 w-8 h-8 rounded-full items-center justify-center"
-                        >
-                            <Ionicons name="add" size={18} color="white" />
-                        </TouchableOpacity>
-                        {isDJ && (
-                            <TouchableOpacity
-                                onPress={() => play(s)}
-                                accessibilityLabel="Play now"
-                                className="bg-primary w-8 h-8 rounded-full items-center justify-center ml-2"
-                            >
-                                <Ionicons name="play" size={15} color="white" />
-                            </TouchableOpacity>
-                        )}
+                        {renderActions(req)}
                     </TouchableOpacity>
                 );
             })}
@@ -296,7 +369,7 @@ export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue 
 
                 {meta.type === 'series' && episode && (
                     <Text className="text-white font-bold mt-4">
-                        S{String(episode.season).padStart(2, '0')}E{String(episode.episode).padStart(2, '0')} · {episode.title}
+                        {episodeTag(episode.season, episode.episode)} · {episode.title}
                     </Text>
                 )}
 
@@ -330,24 +403,30 @@ export default function CinemaBrowser({ visible, isDJ, onClose, onPlay, onQueue 
                     {!selected && (
                         <View className="px-4 pt-3">
                             <View className="flex-row mb-2">
-                                <Chip label="Movies" active={type === 'movie'} onPress={() => setType('movie')} />
-                                <Chip label="Series" active={type === 'series'} onPress={() => setType('series')} />
+                                <Chip label="Movies" active={!listOpen && type === 'movie'} onPress={() => { setType('movie'); setListOpen(false); }} />
+                                <Chip label="Series" active={!listOpen && type === 'series'} onPress={() => { setType('series'); setListOpen(false); }} />
+                                <Chip label="My list" active={listOpen} onPress={() => setListOpen(true)} />
                             </View>
-                            <TextInput
-                                className={`bg-surface text-white p-3 rounded-xl border border-gray-700 ${Platform.OS === 'web' ? 'outline-none' : ''}`}
-                                placeholder={type === 'movie' ? 'Search movies' : 'Search series'}
-                                placeholderTextColor="#666"
-                                value={query}
-                                onChangeText={setQuery}
-                                autoCapitalize="none"
-                                autoFocus={Platform.OS === 'web'}
-                            />
-                            <Text className="text-gray-500 text-xs mt-2 mb-1">{query.trim() ? 'Results' : 'Popular right now'}</Text>
+                            {!listOpen && (
+                                <>
+                                    <TextInput
+                                        className={`bg-surface text-white p-3 rounded-xl border border-gray-700 ${Platform.OS === 'web' ? 'outline-none' : ''}`}
+                                        placeholder={type === 'movie' ? 'Search movies' : 'Search series'}
+                                        placeholderTextColor="#666"
+                                        value={query}
+                                        onChangeText={setQuery}
+                                        autoCapitalize="none"
+                                        autoFocus={Platform.OS === 'web'}
+                                    />
+                                    <Text className="text-gray-500 text-xs mt-2 mb-1">{query.trim() ? 'Results' : 'Popular right now'}</Text>
+                                </>
+                            )}
                         </View>
                     )}
 
                     <ScrollView className="flex-1" contentContainerStyle={{ padding: 16, paddingTop: 8 }}>
-                        {selected ? renderDetail() : (
+                        {watchlistError && <Text className="text-red-400 text-sm mb-2">{watchlistError}</Text>}
+                        {selected ? renderDetail() : listOpen ? renderWatchlist() : (
                             <>
                                 {searching && results.length === 0 && <ActivityIndicator color="#E11D48" className="mt-8" />}
                                 {searchError && <Text className="text-red-400">{searchError}</Text>}

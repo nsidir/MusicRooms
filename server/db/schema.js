@@ -131,6 +131,20 @@ const savedLists = pgTable('saved_lists', {
   index('saved_lists_user_id_idx').on(table.userId),
 ]);
 
+// Cinema Watchlist Table: the streams a user saved to watch later
+const cinemaWatchlist = pgTable('cinema_watchlist', {
+  id: varchar('id', { length: 255 }).primaryKey(),
+  userId: varchar('user_id', { length: 255 })
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  // Which stream it is (watchlistController streamKey): a stream is on a list once
+  streamKey: varchar('stream_key', { length: 100 }).notNull(),
+  item: jsonb('item').notNull(), // a cinema_play request, without the room
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('cinema_watchlist_user_stream_unique').on(table.userId, table.streamKey),
+]);
+
 // Relationships
 const usersRelations = relations(users, ({ one, many }) => ({
   preferences: one(userPreferences, {
@@ -222,6 +236,7 @@ module.exports = {
   roomMembers,
   watchHistory,
   savedLists,
+  cinemaWatchlist,
   usersRelations,
   userPreferencesRelations,
   friendshipsRelations,

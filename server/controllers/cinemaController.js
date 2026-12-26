@@ -5,6 +5,8 @@
 //   GET /api/cinema/streams/:type/:id              → { streams } (id: tt… or tt…:S:E)
 //   GET /api/cinema/stats/:infoHash                → peers / speeds of an active torrent
 //   GET /api/cinema/stream/:infoHash/:idx/:name    → the video file (Range / 206)
+//   GET /api/cinema/stream/:infoHash/:idx/:name/converted/:audioIdx?t=
+//                                                  → the film from t seconds on, its sound converted for browsers
 //   GET /api/cinema/subtitles?infoHash&fileIdx&type&imdbId&season&episode&fileName
 //                                                  → { subtitles } for the playing file
 //   GET /api/cinema/subtitle/torrent/:infoHash/:idx → a subtitle from the torrent, as WebVTT
@@ -17,6 +19,7 @@ const redis = require('../redisClient');
 const catalog = require('../services/cinema/catalogService');
 const torrentEngine = require('../services/cinema/torrentEngine');
 const subtitles = require('../services/cinema/subtitles');
+const audioConverter = require('../services/cinema/audioConverter');
 
 const MAGNET_TTL = 24 * 3600;
 
@@ -81,6 +84,19 @@ const streamHandler = (req, res) =>
         });
 router.get('/stream/:infoHash/:idx/:name', limiter(600), streamHandler);
 
+/** Where this server reads a film it converts: its own stream endpoint. */
+const localUrl = (streamPath) => `http://127.0.0.1:${process.env.PORT || 3000}${streamPath}`;
+
+// Each request runs its own ffmpeg; players ask again only when they seek or lose the connection
+router.get('/stream/:infoHash/:idx/:name/converted/:audioIdx', limiter(60), (req, res) => {
+    const { infoHash, idx, audioIdx } = req.params;
+    const start = Number(req.query.t ?? 0);
+    if (!/^[0-9a-f]{40}$/.test(infoHash) || !/^\d{1,6}$/.test(idx) || !/^\d{1,3}$/.test(audioIdx) || !(start >= 0 && start < 1e6)) {
+        return res.status(400).json({ error: 'Invalid stream' });
+    }
+    audioConverter.serve(res, { url: localUrl(`/api/cinema/stream/${infoHash}/${idx}/film`), audioIdx, start });
+});
+
 const intParam = (v) => (/^\d{1,6}$/.test(String(v ?? '')) ? Number(v) : 0);
 
 router.get('/subtitles', limiter(30), async (req, res) => {
@@ -123,4 +139,4 @@ router.get('/subtitle/torrent/:infoHash/:idx', limiter(60), sendVtt((req) =>
 router.get('/subtitle/os/:id', limiter(60), sendVtt((req) =>
     /^[\w.-]{1,64}$/.test(req.params.id) ? subtitles.addonVtt(req.params.id) : null));
 
-module.exports = { router, rememberMagnet, magnetFor };
+module.exports = { router, rememberMagnet, magnetFor, localUrl };

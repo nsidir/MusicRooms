@@ -8,8 +8,12 @@ process.env.CINEMA_ENABLED = 'true';
 const rs = require(path.join(root, 'services/roomService'));
 const ctl = require(path.join(root, 'controllers/roomController'));
 const engine = require(path.join(root, 'services/cinema/torrentEngine'));
+const audioConverter = require(path.join(root, 'services/cinema/audioConverter'));
 const catalog = require(path.join(root, 'services/cinema/catalogService'));
 const { magnetFromStream, pathEscape, normalizeBaseURL } = require(path.join(root, 'services/cinema/stremio'));
+
+// No film to look into: every soundtrack counts as playable
+audioConverter.probe = async () => null;
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10';
 
@@ -140,6 +144,19 @@ test('sanitizeCinemaRequest rejects bad hashes and cleans fields', () => {
     assert.equal(req.poster, null);
     assert.equal(req.stream.infoHash, HASH);
     assert.deepEqual(req.stream.sources, ['tracker:udp://a']);
+});
+
+test('a film browsers get no sound from tells players where the converted one is', async () => {
+    const { roomId, io, dj } = await setupRoom();
+    const real = audioConverter.probe;
+    audioConverter.probe = async () => ({ audioIdx: 1, duration: 60, tsOffset: 10, mime: 'video/mp4' });
+    try {
+        await withPrepare(prepared, () => ctl.handleCinemaPlay(io, dj, request(roomId)));
+    } finally {
+        audioConverter.probe = real;
+    }
+    const { streamPath, converted } = io.lastRoomState().currentVideo.cinema;
+    assert.deepEqual(converted, { path: `${streamPath}/converted/1`, duration: 60, tsOffset: 10, mime: 'video/mp4' });
 });
 
 test('DJ puts a torrent on screen: paused cinema video, stream path, queue untouched', async () => {

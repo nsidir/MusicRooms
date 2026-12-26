@@ -1,4 +1,5 @@
 import { API_URL } from './api';
+import { authHeaders } from './authHeaders';
 import type { SubtitleOption } from '../systems/cinema/subtitles';
 
 export type CinemaType = 'movie' | 'series';
@@ -55,6 +56,30 @@ export interface CinemaStream {
     compatibility: Compatibility;
 }
 
+/** A stream to play or queue, as sent to the server. */
+export interface CinemaPlayRequest {
+    title: string;
+    type: CinemaType;
+    imdbId: string | null;
+    season?: number | null;
+    episode?: number | null;
+    poster?: string | null;
+    background?: string | null;
+    stream: Pick<CinemaStream, 'infoHash' | 'fileIdx' | 'sources' | 'filename' | 'quality'>;
+}
+
+/** A stream on the user's watchlist. */
+export type WatchlistItem = CinemaPlayRequest & { id: string };
+
+/** The same film with sound browsers can decode, playable from any second on. */
+export interface ConvertedStream {
+    path: string;
+    duration: number;
+    /** Seconds every timestamp is ahead of the film. */
+    tsOffset: number;
+    mime: string;
+}
+
 /** What the server puts on `currentVideo.cinema` while a torrent is on screen. */
 export interface CinemaInfo {
     infoHash: string;
@@ -70,6 +95,8 @@ export interface CinemaInfo {
     poster: string | null;
     background: string | null;
     quality: string | null;
+    /** Set when browsers can't decode the file's own sound. */
+    converted?: ConvertedStream | null;
 }
 
 export interface TorrentStats {
@@ -79,8 +106,8 @@ export interface TorrentStats {
     downloaded: number;
 }
 
-const getJSON = async <T>(path: string): Promise<T> => {
-    const res = await fetch(`${API_URL}${path}`);
+const getJSON = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    const res = await fetch(`${API_URL}${path}`, init);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data as T;
@@ -120,6 +147,20 @@ export const cinemaApi = {
         if (!res.ok) throw new Error(`Couldn't load the subtitle (${res.status})`);
         return res.text();
     },
+};
+
+const signedIn = async () => ({ 'Content-Type': 'application/json', ...(await authHeaders()) });
+
+/** The signed-in user's own list of streams (registered accounts only). */
+export const watchlistApi = {
+    list: async () =>
+        (await getJSON<{ items: WatchlistItem[] }>('/api/cinema/watchlist', { headers: await signedIn() })).items,
+
+    add: async (req: CinemaPlayRequest) =>
+        (await getJSON<{ item: WatchlistItem }>('/api/cinema/watchlist', { method: 'POST', headers: await signedIn(), body: JSON.stringify(req) })).item,
+
+    remove: async (id: string) =>
+        getJSON<unknown>(`/api/cinema/watchlist/${encodeURIComponent(id)}`, { method: 'DELETE', headers: await signedIn() }),
 };
 
 export const streamUrl = (info: CinemaInfo) => `${API_URL}${info.streamPath}`;

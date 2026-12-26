@@ -33,6 +33,21 @@ stubModule('repositories/roomRepository', {
 stubModule('repositories/savedListRepository', {
     findList: async () => null
 });
+// Watchlist rows, one per user and stream like the table's unique index
+const watchlistRows = [];
+stubModule('repositories/watchlistRepository', {
+    findByUser: async (userId) => watchlistRows.filter(r => r.userId === userId).reverse(),
+    countByUser: async (userId) => watchlistRows.filter(r => r.userId === userId).length,
+    add: async (userId, streamKey, item) => {
+        let row = watchlistRows.find(r => r.userId === userId && r.streamKey === streamKey);
+        if (!row) watchlistRows.push(row = { id: `w${watchlistRows.length + 1}`, userId, streamKey, item });
+        return row;
+    },
+    remove: async (id, userId) => {
+        const i = watchlistRows.findIndex(r => r.id === id && r.userId === userId);
+        return i < 0 ? null : watchlistRows.splice(i, 1)[0];
+    }
+});
 stubModule('repositories/historyRepository', { recordWatchHistory: async () => {} });
 
 // oEmbed lookups: every video is embeddable and titled "Song <id>"

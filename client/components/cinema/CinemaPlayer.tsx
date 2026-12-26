@@ -1,5 +1,7 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import type { CinemaPlayerHandle, CinemaPlayerProps } from './types';
+import { canPlayConverted, playConverted } from '../../systems/cinema/convertedStream';
+import { API_URL } from '../../services/api';
 
 const MEDIA_ERRORS: Record<number, string> = {
     1: 'Playback was aborted.',
@@ -8,9 +10,12 @@ const MEDIA_ERRORS: Record<number, string> = {
     4: "Your browser can't play this file format. Ask the DJ to pick an MP4 or x264 stream.",
 };
 
-/** Web: a plain HTML5 <video> streaming from the server's torrent endpoint. */
+/**
+ * Web: an HTML5 <video> streaming from the server's torrent endpoint, or fed
+ * the converted stream when browsers can't decode the film's sound.
+ */
 const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function CinemaPlayer(
-    { src, poster, controls, onReady, onEvent, onError },
+    { src, converted, poster, controls, onReady, onEvent, onError },
     ref
 ) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -40,6 +45,17 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
     useEffect(() => () => {
         if (subtitleUrlRef.current) URL.revokeObjectURL(subtitleUrlRef.current);
     }, []);
+
+    // By value: room updates bring an equal but new object, which must not restart the film
+    const viaServer = !!converted && canPlayConverted(converted.mime);
+    const { path, duration, tsOffset, mime } = converted ?? {};
+    const onErrorRef = useRef(onError);
+    useEffect(() => { onErrorRef.current = onError; });
+    useEffect(() => {
+        if (!viaServer || !path || !mime || !duration) return;
+        return playConverted(videoRef.current!, { url: `${API_URL}${path}`, duration, tsOffset: tsOffset ?? 0, mime },
+            () => onErrorRef.current(MEDIA_ERRORS[2]));
+    }, [viaServer, path, duration, tsOffset, mime]);
 
     useImperativeHandle(ref, () => ({
         play: async () => {
@@ -82,7 +98,7 @@ const CinemaPlayer = forwardRef<CinemaPlayerHandle, CinemaPlayerProps>(function 
     return (
         <video
             ref={videoRef}
-            src={src}
+            src={viaServer ? undefined : src}
             poster={poster || undefined}
             controls={controls}
             // The stage's own button fills the screen with its overlays too

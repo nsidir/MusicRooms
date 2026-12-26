@@ -169,6 +169,7 @@ export default function CinemaStage({ video, isDJ, roomId, large }: Props) {
                     key={video.videoId}
                     ref={playerRef}
                     src={streamUrl(info)}
+                    converted={info.converted}
                     poster={info.background || info.poster}
                     controls={isDJ}
                     onReady={onReady}

@@ -4,6 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bufferedUntil, gapJump, isFilmOver } from '../systems/cinema/buffer';
 import { followAction, leaderCommand, NUDGE_RATE, SEEK_THRESHOLD } from '../systems/cinema/sync';
 import { autoPick, groupSubtitles, shiftVtt, SubtitleOption } from '../systems/cinema/subtitles';
 
@@ -66,4 +67,25 @@ test('subtitle groups put the preferred language first, unknown last', () => {
     assert.deepEqual(groupSubtitles(options, null).map(g => g.lang), ['eng', 'fre', 'gre', 'und']);
     assert.equal(autoPick(options, 'eng')?.id, '3');
     assert.equal(autoPick(options, null), null);
+});
+
+test('converted films: how far playback can go on from here', () => {
+    const ranges = [[0, 10], [20, 35]] as const;
+    assert.equal(bufferedUntil(ranges, 5), 10);
+    assert.equal(bufferedUntil(ranges, 22), 35);
+    assert.equal(bufferedUntil(ranges, 15), 15);
+});
+
+test('converted films: only a small gap right ahead is stepped over', () => {
+    assert.equal(gapJump([[0.08, 10]], 0), 0.09);
+    assert.equal(gapJump([[0, 10]], 5), null);
+    assert.equal(gapJump([[20, 30]], 5), null);
+    assert.equal(gapJump([], 0), null);
+});
+
+test('converted films: a stream cut short is not the end of the film', () => {
+    assert.equal(isFilmOver(0, 5398, 5400), true);
+    assert.equal(isFilmOver(0, 1200, 5400), false);
+    // The file states more than it holds, and asking again brought nothing
+    assert.equal(isFilmOver(5000, 5000.2, 5400), true);
 });
