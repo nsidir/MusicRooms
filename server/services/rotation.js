@@ -166,6 +166,25 @@ const onTrackStart = (room, item = null) => {
     refreshOnDeck(room);
 };
 
+/** What onTrackStart(room, …) changes besides the lists, for undoTrackStart. */
+const beforeTrackStart = ({ djId, turnDj, pendingDjId, steal, stealCooldown }) =>
+    ({ djId, turnDj, pendingDjId, steal, stealCooldown: { ...stealCooldown } });
+
+/** Take back the start of `item`, which nobody has heard yet: it comes up next again. */
+const undoTrackStart = (room, item, before) => {
+    if (item.rotation && listsOn(room)) {
+        const { uid, videoId, title } = item;
+        room.lists = { ...room.lists, [item.djId]: [{ uid, videoId, title }, ...listOf(room, item.djId)] };
+        markListChanged(room, item.djId);
+        room.queue = [...room.queue.filter(other => !other.rotation), item];
+    } else {
+        room.queue.unshift(item);
+    }
+    Object.assign(room, before);
+    fixDj(room);
+    refreshOnDeck(room);
+};
+
 /** After the last song: nothing plays, the controls go back to a seat holder. */
 const onIdle = (room) => {
     room.steal = null;
@@ -318,6 +337,8 @@ module.exports = {
     handOverSeat,
     leaveSeat,
     onTrackStart,
+    beforeTrackStart,
+    undoTrackStart,
     onIdle,
     addToList,
     removeFromList,

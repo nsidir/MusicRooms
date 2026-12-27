@@ -3,26 +3,28 @@
  *
  *   source → voice gain → track level → highpass → lowpass → lowshelf → peaking → highshelf → volume → out
  *                                                                  └→ echo send → delay ⇄ feedback
- *                                                                                  └→ echo return → out
+ *                                                                  │               └→ echo return → out
+ *                                                                  └→ reverb send → reverb → out
  *
  * Every source gets its own small "voice" gain, so an old source can fade out
  * while a resynced one fades in, and a fixed level matching the track to
- * YouTube's loudness (see loudness.ts). The echo return bypasses the volume so an
- * echo-out tail rings on after the outgoing source has stopped.
+ * YouTube's loudness (see loudness.ts). Echo and reverb bypass the volume so
+ * their tail rings on after the outgoing source has stopped.
  *
  * Written against tiny structural interfaces (CtxLike & co.) rather than the
  * DOM types, so it runs against a fake context in unit tests.
  */
-import type { FilterType } from '../mix/automation';
+import { DEFAULT_EFFECT_START, exitPoint, FilterType } from '../mix/automation';
 import type { DeckBlend } from './plan';
 import {
-    ECHO_FEEDBACK, ECHO_MAX_DELAY_S, ECHO_SEND_LANE, EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ, EQ_MID_Q,
-    FILTER_MAX_HZ, FILTER_MIN_HZ, FILTER_Q, echoDelay, echoSendGain, eqDb, filterCutoffs, volumeGain
+    ECHO_FEEDBACK, ECHO_MAX_DELAY_S, EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ, EQ_MID_Q,
+    FILTER_MAX_HZ, FILTER_MIN_HZ, FILTER_Q, LIMITER, LIMITER_MAKEUP, REVERB_SECONDS,
+    echoDelay, echoSendGain, effectLane, eqDb, filterCutoffs, reverbSendGain, volumeGain
 } from './params';
 import {
     applyEvents, CLICK_RAMP_S, ParamEvent, ParamLike, planHold, planLane, planRate, sourcePosition, TimeBase, voiceEnvelope
 } from './schedule';
-import { Ramp, rampTimeToAdvance } from '../sync/tempo';
+import { Ramp, rampRate, rampTimeToAdvance } from '../sync/tempo';
 
 export interface NodeLike {
     connect(destination: any, ...rest: any[]): unknown;
@@ -36,6 +38,14 @@ export interface BiquadLike extends NodeLike {
     gain: ParamLike;
 }
 export interface DelayLike extends NodeLike { delayTime: ParamLike }
+export interface ConvolverLike extends NodeLike { buffer: any }
+export interface CompressorLike extends NodeLike {
+    threshold: ParamLike;
+    knee: ParamLike;
+    ratio: ParamLike;
+    attack: ParamLike;
+    release: ParamLike;
+}
 export interface BufferLike {
     duration: number;
     length?: number;
@@ -60,6 +70,11 @@ export interface CtxLike {
     createBiquadFilter(): BiquadLike;
     createDelay(maxDelayTime?: number): DelayLike;
     createBufferSource(): SourceLike;
+    // Not in every implementation: without them there is no limiter / no reverb
+    readonly sampleRate?: number;
+    createDynamicsCompressor?(): CompressorLike;
+    createConvolver?(): ConvolverLike;
+    createBuffer?(channels: number, length: number, sampleRate: number): any;
 }
 
 /** A playing (or scheduled) source on a deck. */
@@ -91,6 +106,44 @@ export interface StartOptions {
     tempoKey?: string;
 }
 
+/** Connect `input` to `output` through a limiter (straight, where there is none). */
+export const connectLimited = (ctx: CtxLike, input: NodeLike, output: NodeLike) => {
+    if (!ctx.createDynamicsCompressor) {
+        input.connect(output);
+        return;
+    }
+    const limiter = ctx.createDynamicsCompressor();
+    const t = ctx.currentTime;
+    for (const name of ['threshold', 'knee', 'ratio', 'attack', 'release'] as const) limiter[name].setValueAtTime(LIMITER[name], t);
+    const trim = ctx.createGain();
+    trim.gain.setValueAtTime(1 / LIMITER_MAKEUP, t);
+    input.connect(limiter);
+    limiter.connect(trim);
+    trim.connect(output);
+};
+
+/** Impulse response of a dark hall: decaying noise, the same on every client, made once per context. */
+const impulses = new WeakMap<CtxLike, any>();
+const hallImpulse = (ctx: CtxLike): any => {
+    let impulse = impulses.get(ctx);
+    if (!impulse && ctx.createBuffer && ctx.sampleRate) {
+        const length = Math.round(REVERB_SECONDS * ctx.sampleRate);
+        impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+        let seed = 1;
+        for (let c = 0; c < 2; c++) {
+            const data: Float32Array = impulse.getChannelData(c);
+            let dark = 0;
+            for (let i = 0; i < length; i++) {
+                seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                dark += 0.35 * (seed / 2147483648 - 1 - dark); // one-pole low-pass
+                data[i] = dark * Math.pow(1 - i / length, 3);
+            }
+        }
+        impulses.set(ctx, impulse);
+    }
+    return impulse;
+};
+
 const set = (param: ParamLike, value: number, time: number) => applyEvents(param, [{ type: 'set', value, time }], time);
 
 export class DeckGraph {
@@ -108,8 +161,13 @@ export class DeckGraph {
     voice: Voice | null = null;
     /** Identity of the automation currently applied (see plan.automationKey). */
     autoKey = '';
+    /** Built on the first reverb wash. */
+    private reverbSend: GainLike | null = null;
+    private reverbReturn: GainLike | null = null;
+    /** Vinyl stop: when it is due, and the source's speed from then on given its rate so far; null without one. */
+    private brake: { start: number; slow: (rate: number, now: number) => ParamEvent[] } | null = null;
 
-    constructor(private ctx: CtxLike, output: NodeLike) {
+    constructor(private ctx: CtxLike, private output: NodeLike) {
         this.highpass = ctx.createBiquadFilter();
         this.highpass.type = 'highpass';
         this.lowpass = ctx.createBiquadFilter();
@@ -181,8 +239,7 @@ export class DeckGraph {
 
     /**
      * Start `buffer` at context time `when` from `offset` seconds, replacing
-     * any current voice (which fades out). `fadeIn` (s) ramps mid-track
-     * starts in; scheduled starts (mix/gapless) use 0 and begin sample-exact.
+     * any current voice (which fades out), and ramp it in over `fadeIn` s.
      */
     start(buffer: BufferLike, when: number, offset: number, opts: StartOptions) {
         const now = this.ctx.currentTime;
@@ -205,6 +262,19 @@ export class DeckGraph {
             source, gain, level, buffer, videoId: opts.videoId, uid: opts.uid,
             when, offset, fadeIn: opts.fadeIn, stopAt: null, tempo, tempoKey: opts.tempoKey ?? ''
         };
+        this.applyBrake(now);
+    }
+
+    /** Slow the voice down to a stop. Its timeline stays the room's: only the sound lags behind it. */
+    private applyBrake(now: number) {
+        const v = this.voice;
+        if (!this.brake || !v?.source.playbackRate) return;
+        const { start, slow } = this.brake;
+        // A tempo ramp usually runs right up to the start (give or take a ms of rounding)
+        const before = planRate(v.tempo, now).filter(e => e.time < start + 0.005)
+            .map(e => ({ ...e, time: Math.max(now, Math.min(e.time, start)) }));
+        const rate = rampRate(v.tempo, Math.max(now, start));
+        applyEvents(v.source.playbackRate, [...before, ...slow(rate, Math.max(now, start))], now);
     }
 
     /**
@@ -263,12 +333,39 @@ export class DeckGraph {
         if (opts.killEcho) {
             applyEvents(this.echoSend.gain, planHold(0, now, fade), now);
             applyEvents(this.echoReturn.gain, planHold(0, now, fade), now);
+            if (this.reverbSend && this.reverbReturn) {
+                // The convolver keeps ringing: fade it out and leave it, the next wash gets its own
+                const [send, output] = [this.reverbSend, this.reverbReturn];
+                applyEvents(output.gain, planHold(0, now, fade), now);
+                setTimeout(() => {
+                    try { send.disconnect(); output.disconnect(); } catch { }
+                }, fade * 1000 + 200);
+                this.reverbSend = this.reverbReturn = null;
+            }
         }
     }
 
-    /** Flat EQ, open filters, full volume, no echo send. */
-    applyNeutral(now: number) {
-        const hold = (p: ParamLike, v: number) => applyEvents(p, planHold(v, now), now);
+    private reverbInput(): GainLike | null {
+        const impulse = this.reverbSend ? null : hallImpulse(this.ctx);
+        if (impulse && this.ctx.createConvolver) {
+            this.reverbSend = this.ctx.createGain();
+            this.reverbReturn = this.ctx.createGain();
+            set(this.reverbSend.gain, 0, this.ctx.currentTime);
+            set(this.reverbReturn.gain, 1, this.ctx.currentTime);
+            const reverb = this.ctx.createConvolver();
+            reverb.buffer = impulse;
+            this.high.connect(this.reverbSend);
+            this.reverbSend.connect(reverb);
+            reverb.connect(this.reverbReturn);
+            this.reverbReturn.connect(this.output);
+        }
+        return this.reverbSend;
+    }
+
+    /** Flat EQ, open filters, full volume, no effect, reached over `ramp` s. */
+    applyNeutral(now: number, ramp = CLICK_RAMP_S) {
+        this.brake = null;
+        const hold = (p: ParamLike, v: number) => applyEvents(p, planHold(v, now, ramp), now);
         hold(this.volume.gain, 1);
         hold(this.low.gain, 0);
         hold(this.mid.gain, 0);
@@ -276,6 +373,7 @@ export class DeckGraph {
         hold(this.highpass.frequency, FILTER_MIN_HZ);
         hold(this.lowpass.frequency, FILTER_MAX_HZ);
         hold(this.echoSend.gain, 0);
+        if (this.reverbSend) hold(this.reverbSend.gain, 0);
     }
 
     /** Schedule this deck's side of a transition's automation. */
@@ -296,19 +394,31 @@ export class DeckGraph {
         applyEvents(this.highpass.frequency, lane(filterPoints, y => filterCutoffs(type, y).highpass), now);
         applyEvents(this.lowpass.frequency, lane(filterPoints, y => filterCutoffs(type, y).lowpass), now);
 
-        if (side === 'out' && a.effect.shape === 'echo_out' && length > 0) {
-            const end = start + length;
-            set(this.echoDelay.delayTime, echoDelay(blend.bpm), now);
+        // The effect builds up until the outgoing track is gone
+        const effect = side === 'out' && length > 0 ? a.effect.shape : 'none';
+        const exit = exitPoint(a.volume.lane.out);
+        const build = effectLane(a.effect.start ?? DEFAULT_EFFECT_START, exit);
+        const send = (param: ParamLike, level: (y: number) => number, on: boolean) => {
+            if (!on) return applyEvents(param, planHold(0, now), now);
+            // … and is fed nothing after that; what it holds rings out
+            const gone = start + exit * length;
+            const events = lane(build, level).filter(e => e.time <= gone + 1e-6);
+            if (gone > now) events.push({ type: 'ramp', value: 0, time: gone + 0.02 });
+            applyEvents(param, gone > now ? events : [{ type: 'set', value: 0, time: now }], now);
+        };
+        if (effect === 'echo_out') {
+            set(this.echoDelay.delayTime, echoDelay(blend.bpm, a.effect.beats), now);
             set(this.echoFeedback.gain, ECHO_FEEDBACK, now);
             applyEvents(this.echoReturn.gain, planHold(1, now), now);
-            // Rise over the last quarter; close the send once the source has stopped
-            // (the tail keeps circulating in the delay loop)
-            const send = lane(ECHO_SEND_LANE, echoSendGain);
-            if (end > now) send.push({ type: 'set', value: 0, time: end + 0.02 });
-            applyEvents(this.echoSend.gain, send, now);
-        } else {
-            applyEvents(this.echoSend.gain, planHold(0, now), now);
         }
+        send(this.echoSend.gain, echoSendGain, effect === 'echo_out');
+        const reverbSend = effect === 'reverb_out' ? this.reverbInput() : this.reverbSend;
+        if (reverbSend) send(reverbSend.gain, reverbSendGain, effect === 'reverb_out');
+
+        const stop = build.map(([x, y]) => [x, 1 - y] as [number, number]);
+        this.brake = effect === 'brake'
+            ? { start, slow: (rate, from) => planLane(stop, y => rate * y, start, length, from) } : null;
+        this.applyBrake(now);
     }
 
     dispose() {

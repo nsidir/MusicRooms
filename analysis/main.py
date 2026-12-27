@@ -23,9 +23,12 @@ Files are written under a temp name and renamed into place. Every use sets
 the file's atime (mtime stays put, so Last-Modified / ETag and If-Range stay
 valid); after each new file the least recently used ones are evicted until
 the cache is under AUDIO_CACHE_MAX_MB (default 2048).
-Videos longer than MAX_DURATION and live streams are refused.
+Videos longer than MAX_DURATION and live streams are refused. A download that
+failed is not tried again for FAILURE_TTL: every listener's client keeps asking,
+and repeated requests make YouTube block a server for longer.
 """
 
+import io
 import os
 import re
 import shutil
@@ -61,6 +64,7 @@ MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 AUDIO_CACHE_DIR = os.getenv("AUDIO_CACHE_DIR", "/data/audio")
 AUDIO_CACHE_MAX_BYTES = int(float(os.getenv("AUDIO_CACHE_MAX_MB", "2048")) * 1024 * 1024)
 STALE_TEMP_AGE = 3600      # leftover download dirs older than this are removed
+FAILURE_TTL = 600          # seconds a failed download is remembered
 
 # Downloads, transcodes and DSP are heavy: cap concurrent jobs
 _slots = threading.BoundedSemaphore(int(os.getenv("MAX_CONCURRENT", "2")))
@@ -68,6 +72,8 @@ _slots = threading.BoundedSemaphore(int(os.getenv("MAX_CONCURRENT", "2")))
 # Per-video locks so concurrent requests for one video share a single download
 _video_locks: dict[str, list] = {}   # video_id -> [lock, users]
 _video_locks_guard = threading.Lock()
+
+_failures: dict[str, tuple[float, int, str]] = {}   # video_id -> (when, status, detail)
 
 
 class AnalysisError(Exception):
@@ -94,7 +100,10 @@ def download_audio(video_id: str, workdir: str) -> str:
         opts["js_runtimes"] = {name: {} for name in runtimes}
     cookies = os.getenv("YTDLP_COOKIES")
     if cookies and os.path.isfile(cookies):
-        opts["cookiefile"] = cookies
+        # yt-dlp writes its cookies back when it closes. From memory, the file can be
+        # mounted read-only and simultaneous downloads don't overwrite each other's.
+        with open(cookies, encoding="utf-8") as f:
+            opts["cookiefile"] = io.StringIO(f.read())
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     try:
@@ -193,6 +202,14 @@ def video_lock(video_id: str):
                 del _video_locks[video_id]
 
 
+def remember_failure(video_id: str, exc: AnalysisError) -> None:
+    now = time.monotonic()
+    for other, (when, _, _) in list(_failures.items()):
+        if now - when >= FAILURE_TTL:
+            _failures.pop(other, None)
+    _failures[video_id] = (now, exc.status, exc.detail)
+
+
 def ensure_audio(video_id: str) -> str:
     """Path of the cached m4a for a video, downloading it first if needed."""
     cache_dir = AUDIO_CACHE_DIR
@@ -201,12 +218,19 @@ def ensure_audio(video_id: str) -> str:
         if os.path.isfile(path):
             touch(path)
             return path
+        when, status, detail = _failures.get(video_id, (0.0, 0, ""))
+        if status and time.monotonic() - when < FAILURE_TTL:
+            raise AnalysisError(status, detail)
         with _slots:
             os.makedirs(cache_dir, exist_ok=True)
             clean_stale_downloads(cache_dir)
             # Temp dir inside the cache dir: same filesystem, so the rename is atomic
             with tempfile.TemporaryDirectory(dir=cache_dir, prefix=".dl-") as workdir:
-                src = download_audio(video_id, workdir)
+                try:
+                    src = download_audio(video_id, workdir)
+                except AnalysisError as exc:
+                    remember_failure(video_id, exc)
+                    raise
                 if os.path.splitext(src)[1].lower() != ".m4a":
                     converted = os.path.join(workdir, "converted.m4a")
                     to_m4a(src, converted)

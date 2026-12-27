@@ -8,9 +8,13 @@ const {
     sanitizeTransition,
     sanitizeResolvedTransition,
     sanitizeTempoRamp,
+    sanitizeMixPlan,
+    mixPlanFits,
+    nextMixStep,
     sanitizeBpm,
     sanitizeKey,
     clampStartAt,
+    MIN_START_LEAD_MS,
     isTransitionActive
 } = require('./mixService');
 const {
@@ -64,7 +68,7 @@ const toVideoState = (item, { position = 0, startedAt = Date.now(), deck = 0 } =
 });
 
 // Bring rooms stored by older versions up to the current shape, and drop
-// transitions whose blend has already finished.
+// transitions whose blend has already finished and mixes for another moment.
 const normalizeRoom = (room) => {
     room.settings = sanitizeSettings({}, room.settings || DEFAULT_SETTINGS);
     room.lists = room.lists || {};
@@ -76,6 +80,7 @@ const normalizeRoom = (room) => {
     if (room.transition && !isTransitionActive(room.transition)) {
         room.transition = null;
     }
+    if (room.mixPlan && !mixPlanFits(room)) room.mixPlan = null;
     return room;
 };
 
@@ -535,12 +540,26 @@ const setDjUnlocked = async (roomId, userId) => {
 
 // --- Playback (High-frequency operations in Redis; durable history in PostgreSQL) ---
 
+/**
+ * A mix goes on screen a little before its blend starts, so every client has it
+ * in time. Until then the room still hears the outgoing track: put things back,
+ * so that whatever the DJ does next applies to that one.
+ */
+const undoPendingMix = (room) => {
+    const { undo, from, startAt } = room.transition || {};
+    if (!undo || Date.now() >= startAt) return;
+    room.currentVideo = from;
+    room.transition = null;
+    rotation.undoTrackStart(room, undo.item, undo.before);
+};
+
 const playVideoUnlocked = async (roomId, videoId, meta) => {
     const room = await getRoom(roomId);
     if (!room) return null;
 
     if (!meta.embeddable) return { error: 'not_embeddable' };
 
+    undoPendingMix(room);
     // A hard switch stays on the current deck (reusing its player)
     room.currentVideo = toVideoState(
         { videoId, title: meta.title || videoId },
@@ -566,9 +585,12 @@ const playVideoUnlocked = async (roomId, videoId, meta) => {
 // A new timeline (pause / resume / seek) plays at normal speed again
 const withoutTempo = ({ tempo, ...video }) => video;
 
-const pauseVideoUnlocked = async (roomId, position) => {
+// Pause and seek name the track they mean (`uid`): around a mix the DJ may still
+// be looking at the outgoing one. Without it they mean the current track.
+const pauseVideoUnlocked = async (roomId, position, uid) => {
     const room = await getRoom(roomId);
     if (!room || !room.currentVideo) return null;
+    if (uid && uid === room.transition?.from.uid) undoPendingMix(room);
 
     room.currentVideo = {
         ...withoutTempo(room.currentVideo),
@@ -600,9 +622,10 @@ const resumeVideoUnlocked = async (roomId, position) => {
     return room;
 };
 
-const seekVideoUnlocked = async (roomId, position) => {
+const seekVideoUnlocked = async (roomId, position, uid) => {
     const room = await getRoom(roomId);
     if (!room || !room.currentVideo || typeof position !== 'number') return null;
+    if (uid && uid === room.transition?.from.uid) undoPendingMix(room);
 
     room.currentVideo = {
         ...withoutTempo(room.currentVideo),
@@ -682,6 +705,7 @@ const clearQueueUnlocked = async (roomId) => {
 const playNextUnlocked = async (roomId) => {
     const room = await getRoom(roomId);
     if (!room) return null;
+    undoPendingMix(room);
 
     // A queued film needs its torrent resolved first (seconds, outside the
     // lock): clear the screen and hand the item to the caller, which loads it
@@ -729,6 +753,7 @@ const updateMixSettingsUnlocked = async (roomId, settings) => {
     if (!room) return null;
 
     room.mixSettings = sanitizeMixSettings(settings, room.mixSettings);
+    room.mixPlan = null; // laid out for the old ones; the DJ's client follows up
     await saveRoom(roomId, room);
     return room;
 };
@@ -750,6 +775,7 @@ const setTransitionsUnlocked = async (roomId, transitions) => {
         } else {
             delete item.transition;
         }
+        if (item === room.queue[0]) room.mixPlan = null; // see updateMixSettings
         changed++;
     }
     if (!changed) return null;
@@ -913,13 +939,21 @@ const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transitio
     const spec = sanitizeResolvedTransition(transition);
     if (!spec) return null;
 
-    const begin = clampStartAt(startAt);
+    await beginTransition(room, spec, clampStartAt(startAt));
+    return room;
+};
+
+/** Put the next queued track on the other deck, blending in from `begin` (server ms), and save the room. */
+const beginTransition = async (room, spec, begin) => {
+    const { roomId } = room;
     const from = { ...room.currentVideo };
     const next = room.queue.shift();
+    const undo = { item: next, before: rotation.beforeTrackStart(room) };
 
+    // A negative introSkip: the track starts from its beginning, that much into the blend
     room.currentVideo = toVideoState(next, {
-        position: spec.introSkip,
-        startedAt: begin,
+        position: Math.max(0, spec.introSkip),
+        startedAt: begin + Math.round(Math.max(0, -spec.introSkip) * 1000),
         deck: from.deck === 1 ? 0 : 1
     });
     room.transition = {
@@ -927,8 +961,10 @@ const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transitio
         toUid: room.currentVideo.uid,
         startAt: begin,
         endsAt: begin + Math.round(spec.length * 1000),
-        spec
+        spec,
+        undo
     };
+    room.mixPlan = null;
     room.isPlaying = true;
     rotation.onTrackStart(room, next);
 
@@ -940,8 +976,47 @@ const startTransitionUnlocked = async (roomId, { fromVideoId, startAt, transitio
         videoId: next.videoId,
         title: next.title || next.videoId,
     }).catch(err => console.error('Error logging watch history:', err));
+};
 
+/** Arm the mix into the next track, or cancel it with null (see mixService: mixPlan). */
+const planMixUnlocked = async (roomId, input) => {
+    const room = await getRoom(roomId);
+    if (!room) return null;
+
+    const plan = sanitizeMixPlan(input);
+    if (input && (!plan || !mixPlanFits(room, plan))) return null;
+    // Laid out before the track began to ramp: the client sends another one once it knows
+    if (plan?.tempo && room.currentVideo.tempo) return null;
+    if (!plan && !room.mixPlan) return null;
+
+    room.mixPlan = plan;
+    await saveRoom(roomId, room);
     return room;
+};
+
+/**
+ * Take the armed mix `planId` one step further: apply its tempo ramp, or start
+ * it. Returns { room, started }, or null if it no longer applies. A step that
+ * is overdue (the server was down) drops the plan, so the DJ's client makes a
+ * new one for the time that is left.
+ */
+const advanceMixUnlocked = async (roomId, planId) => {
+    const room = await getRoom(roomId);
+    const due = room && nextMixStep(room);
+    if (due?.id !== planId || room.transition) return null;
+
+    const { tempo, startAt, transition } = room.mixPlan;
+    const ramping = due.step === 'tempo';
+    if ((ramping ? tempo.at : startAt) < Date.now() + MIN_START_LEAD_MS) {
+        room.mixPlan = null;
+    } else if (ramping) {
+        room.currentVideo.tempo = tempo;
+    } else {
+        await beginTransition(room, transition, startAt);
+        return { room, started: true };
+    }
+    await saveRoom(roomId, room);
+    return { room, started: false };
 };
 
 /**
@@ -1135,7 +1210,17 @@ const resolveStealUnlocked = async (roomId, uid) => {
 /** The room as players may see it: no one's personal list, no admission list. */
 const publicRoomState = (room) => {
     if (!room) return room;
-    const { lists, allowed, ...rest } = room;
+    const { lists, allowed, mixPlan, ...rest } = room;
+    if (rest.transition) {
+        const { undo, ...transition } = rest.transition;
+        rest.transition = transition;
+    }
+    // Clients need to know that a mix is armed and when; the transition itself follows as it starts
+    rest.mixPlan = null;
+    if (mixPlanFits(room)) {
+        const { id, fromUid, toUid, startedAt, startAt, tempo, now } = mixPlan;
+        rest.mixPlan = { id, fromUid, toUid, startedAt, startAt, tempoAt: tempo?.at ?? null, now };
+    }
     return rest;
 };
 
@@ -1163,6 +1248,8 @@ const setTrackMeta = locked(setTrackMetaUnlocked);
 const applyAnalysis = locked(applyAnalysisUnlocked);
 const startTransition = locked(startTransitionUnlocked);
 const setTempo = locked(setTempoUnlocked);
+const planMix = locked(planMixUnlocked);
+const advanceMix = locked(advanceMixUnlocked);
 const playCinema = locked(playCinemaUnlocked);
 const stopCinema = locked(stopCinemaUnlocked);
 const addCinemaToQueue = locked(addCinemaToQueueUnlocked);
@@ -1240,6 +1327,8 @@ module.exports = {
     setTrackMeta,
     startTransition,
     setTempo,
+    planMix,
+    advanceMix,
     applyAnalysis,
     pendingAnalysis,
     playCinema,

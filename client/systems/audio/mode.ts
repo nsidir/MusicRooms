@@ -6,9 +6,9 @@
 import type { MixSettings } from '../mix/types';
 import { audioContextSupported } from './context';
 
-/** DJ Mix is on: a transition mode is selected, or custom transitions are queued and honored. */
-export const isDjMixOn = (settings: MixSettings, queue: { transition?: unknown }[]): boolean =>
-    settings.mode !== 'off' || (settings.mixEnabled && queue.some(item => !!item.transition));
+/** DJ Mix is on: a transition mode is selected, custom transitions are queued and honored, or one is playing. */
+export const isDjMixOn = (settings: MixSettings, queue: { transition?: unknown }[], blending = false): boolean =>
+    blending || settings.mode !== 'off' || (settings.mixEnabled && queue.some(item => !!item.transition));
 
 /** Same as preview.ts's export (kept here so this module has no app-level imports). */
 export const isAudioEngineSupported = (): boolean => audioContextSupported();
@@ -22,5 +22,6 @@ export const shouldUseEngine = (
     settings: MixSettings,
     queue: { transition?: unknown }[],
     audioAvailable: boolean | undefined,
+    blending = false,
     supported: boolean = isAudioEngineSupported()
-): boolean => isDjMixOn(settings, queue) && !!audioAvailable && supported;
+): boolean => isDjMixOn(settings, queue, blending) && !!audioAvailable && supported;

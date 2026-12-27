@@ -28,11 +28,12 @@ services:
       context: ./analysis
     environment:
       AUDIO_CACHE_MAX_MB: 2048   # LRU-evicted audio cache, served at /api/audio/:videoId
-      # Optional: a Netscape cookies.txt for YouTube if it starts asking servers to sign in
-      # YTDLP_COOKIES: /cookies/cookies.txt
+      # Optional: a signed-in YouTube account's cookies (Netscape format), for when YouTube
+      # asks this machine to sign in. Save them as ./analysis/cookies/cookies.txt
+      YTDLP_COOKIES: /cookies/cookies.txt
     volumes:
       - analysis_audio:/data/audio
-      # - ./analysis/cookies.txt:/cookies/cookies.txt:ro
+      - ./analysis/cookies:/cookies:ro
     restart: unless-stopped
 
 volumes:

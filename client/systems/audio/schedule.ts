@@ -22,6 +22,10 @@ export type ParamEvent =
 export const AUTOMATION_STEP_S = 0.05;
 /** Short ramp used on any hard start / stop / reschedule to avoid clicks (s). */
 export const CLICK_RAMP_S = 0.008;
+/** Fade-in of a start on the beat: too short to soften the beat, long enough not to click (s). */
+export const ATTACK_RAMP_S = 0.003;
+/** Back to flat when a blend is broken off (the DJ paused or jumped), without a jump (s). */
+export const RELEASE_RAMP_S = 0.25;
 
 /** Output latency to compensate for (so what we *hear* lines up with the room clock). */
 export const outputLatencyOf = (ctx: { outputLatency?: number; baseLatency?: number }): number => {

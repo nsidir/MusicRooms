@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -104,6 +105,7 @@ class CacheTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self._saved = (main.AUDIO_CACHE_DIR, main.AUDIO_CACHE_MAX_BYTES, main.download_audio)
         main.AUDIO_CACHE_DIR = self.dir
+        main._failures.clear()
         self.downloads = []
 
     def tearDown(self):
@@ -212,6 +214,44 @@ class EnsureAudioTest(CacheTestCase):
         with self.assertRaises(main.AnalysisError):
             main.ensure_audio("aaaaaaaaaaa")
         self.assertFalse(os.path.exists(main.cache_path("aaaaaaaaaaa")))
+
+    def test_a_failed_download_is_not_repeated_for_a_while(self):
+        self.fake_download(error=main.AnalysisError(502, "Download failed: nope"))
+        for _ in range(3):
+            with self.assertRaises(main.AnalysisError) as failed:
+                main.ensure_audio("aaaaaaaaaaa")
+            self.assertEqual((failed.exception.status, failed.exception.detail), (502, "Download failed: nope"))
+        self.assertEqual(self.downloads, ["aaaaaaaaaaa"])
+        # Another video is not affected, and this one gets another chance later
+        self.fake_download()
+        main.ensure_audio("bbbbbbbbbbb")
+        when, status, detail = main._failures["aaaaaaaaaaa"]
+        main._failures["aaaaaaaaaaa"] = (when - main.FAILURE_TTL, status, detail)
+        self.assertTrue(os.path.exists(main.ensure_audio("aaaaaaaaaaa")))
+
+
+class CookiesTest(CacheTestCase):
+    def test_cookies_are_sent_and_their_file_is_left_alone(self):
+        path = os.path.join(self.dir, "cookies.txt")
+        text = "# Netscape HTTP Cookie File\n\n.youtube.com\tTRUE\t/\tTRUE\t4102444800\tSID\tabc\n"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        sent = []
+
+        def extract(ydl, url, download=True):
+            sent.append(ydl.cookiejar.get_cookie_header(url))
+            return {"duration": 10}
+
+        def process(ydl, info, download=True):
+            return {"requested_downloads": [{"filepath": "song.m4a"}]}
+
+        with mock.patch.dict(os.environ, YTDLP_COOKIES=path), \
+                mock.patch.object(main.yt_dlp.YoutubeDL, "extract_info", extract), \
+                mock.patch.object(main.yt_dlp.YoutubeDL, "process_ie_result", process):
+            self.assertEqual(main.download_audio("aaaaaaaaaaa", self.dir), "song.m4a")
+        self.assertEqual(sent, ["SID=abc"])
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
 
 
 class AudioEndpointTest(CacheTestCase):

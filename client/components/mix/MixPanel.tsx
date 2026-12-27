@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { ReactNode, useState } from 'react';
 import { Switch, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { MixMode, MixSettings } from '../../systems/mix/types';
@@ -10,6 +10,8 @@ interface Props {
     isDJ: boolean;
     queueLength: number;
     customCount: number;
+    /** The DJ's line on the next mix (see NextMix), shown even when the panel is folded. */
+    nextMix?: ReactNode;
     onChange: (settings: Partial<MixSettings>) => void;
     onAutoMixQueue: () => void;
     onClearCustom: () => void;
@@ -25,7 +27,7 @@ const MODES: { mode: MixMode; label: string; hint: string }[] = [
 const MAX_CROSSFADE = 12;
 
 /** Room-wide "Track transitions" settings plus the custom-mix toggle. */
-export default function MixPanel({ settings, isDJ, queueLength, customCount, onChange, onAutoMixQueue, onClearCustom }: Props) {
+export default function MixPanel({ settings, isDJ, queueLength, customCount, nextMix, onChange, onAutoMixQueue, onClearCustom }: Props) {
     const [open, setOpen] = useState(false);
     const active = settings.mode !== 'off' || (settings.mixEnabled && customCount > 0);
     const current = MODES.find(m => m.mode === settings.mode) || MODES[0];
@@ -45,6 +47,7 @@ export default function MixPanel({ settings, isDJ, queueLength, customCount, onC
                 </View>
                 <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color="#666" />
             </TouchableOpacity>
+            {nextMix}
 
             {open && (
                 <View>
@@ -122,7 +125,7 @@ export default function MixPanel({ settings, isDJ, queueLength, customCount, onC
 
                     <Text className="text-gray-600 text-[11px] mt-1">
                         Tag tracks with BPM and key (tap the badges in the queue) for bar-length transitions and harmonic
-                        matching. Mixing works with volume only — YouTube players don&apos;t expose EQ or filters.
+                        matching. EQ, filters, effects and tempo are heard on the web; the phone app mixes with volume only.
                     </Text>
                 </View>
             )}

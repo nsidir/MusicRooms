@@ -8,17 +8,18 @@ import { ResolvedTransition } from '../mix/types';
 import { loadTrackBuffer } from './buffers';
 import { getAudioContext, resumeAudioContext } from './context';
 import { isAudioEngineSupported as engineSupported } from './mode';
-import { DeckGraph, GainLike } from './graph';
+import { connectLimited, DeckGraph, GainLike } from './graph';
 import { roomAudio } from './roomAudio';
-import { applyEvents, CLICK_RAMP_S, planHold } from './schedule';
+import { applyEvents, ATTACK_RAMP_S, CLICK_RAMP_S, planHold } from './schedule';
 import { previewTimeline } from './previewTimeline';
+import { getListenerVolume } from './listenerVolume';
 
 export interface PreviewRequest {
     fromVideoId: string;
     toVideoId: string;
     spec: ResolvedTransition;   // automation + length (s) + tempo ramp
     mixStart: number;           // seconds into the outgoing track where the blend starts (its audio, ramp included)
-    inStart: number;            // seconds into the incoming track at the blend start
+    inStart: number;            // seconds into the incoming track at the blend start (negative: it starts that much later)
     preroll?: number;           // seconds of the outgoing track before the blend (default 4)
     postroll?: number;          // seconds of the incoming track after the blend (default 4)
     bpm?: number | null;        // outgoing tempo during the blend (echo timing)
@@ -74,8 +75,12 @@ export async function previewTransition(req: PreviewRequest): Promise<PreviewHan
         tempo: req.spec.tempo ?? null
     }, ctx.currentTime + LEAD_S);
 
+    // At the listener's own volume (asked for, so also while the room is muted), limited like the room
     const master: GainLike = ctx.createGain();
-    master.connect(ctx.destination);
+    const listener: GainLike = ctx.createGain();
+    listener.gain.value = getListenerVolume().volume;
+    connectLimited(ctx, master, listener);
+    listener.connect(ctx.destination);
     const outDeck = new DeckGraph(ctx, master);
     const inDeck = new DeckGraph(ctx, master);
 
@@ -92,7 +97,7 @@ export async function previewTransition(req: PreviewRequest): Promise<PreviewHan
 
     outDeck.start(outBuffer, t.start, t.outOffset, { videoId: req.fromVideoId, fadeIn: CLICK_RAMP_S, tempo: t.outTempo });
     outDeck.scheduleStop(t.outStop);
-    inDeck.start(inBuffer, t.blendStart, req.inStart, { videoId: req.toVideoId, fadeIn: 0 });
+    inDeck.start(inBuffer, t.inStart, t.inOffset, { videoId: req.toVideoId, fadeIn: ATTACK_RAMP_S });
     inDeck.scheduleStop(t.end);
 
     roomAudio.duck(DUCK_LEVEL);
@@ -109,7 +114,7 @@ export async function previewTransition(req: PreviewRequest): Promise<PreviewHan
         applyEvents(master.gain, planHold(0, now, 0.05), now);
         outDeck.dispose();
         inDeck.dispose();
-        setTimeout(() => { try { master.disconnect(); } catch { } }, 300);
+        setTimeout(() => { try { master.disconnect(); listener.disconnect(); } catch { } }, 300);
         roomAudio.duck(1);
         if (currentPreview === handle) currentPreview = null;
         resolveDone();

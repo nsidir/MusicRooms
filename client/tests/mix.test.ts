@@ -6,14 +6,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    buildAutomation, eqShape, filterShape, PRESET_AUTOMATION, sampleCurve, volumeShape, Lane
+    buildAutomation, entryPoint, eqShape, exitPoint, filterShape, pinEnds, PRESET_AUTOMATION, sampleCurve, volumeShape, Lane
 } from '../systems/mix/automation';
 import { ALL_KEYS, keysCompatible, toCamelot } from '../systems/mix/camelot';
 import { gainsAt, progressAt } from '../systems/mix/curves';
 import {
-    autoTransition, barsToSeconds, beatTimes, describeSpec, materialize, musicEnd, resolveTransition, snapToGrid
+    adjust, alignCues, autoTransition, beatGap, barsToSeconds, beatTimes, describeLength, describeSpec, firstBeat, forOtherTracks,
+    materialize, musicEnd, planMixOut, reshape, resolveTransition, snapToGrid, suggestTransition
 } from '../systems/mix/resolve';
-import { MixSettings, TrackAnalysis } from '../systems/mix/types';
+import { MixSettings, TrackAnalysis, TrackMeta, TransitionSpec } from '../systems/mix/types';
 
 const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`);
 const ends = (lane: Lane) => ({
@@ -104,6 +105,36 @@ test('presets combine shapes', () => {
     assert.equal(PRESET_AUTOMATION.rise().filter.shape, 'hpf_out');
 });
 
+test('every preset leaves the tracks as they are outside the blend', () => {
+    for (const [name, preset] of Object.entries(PRESET_AUTOMATION)) {
+        const a = preset();
+        assert.deepEqual(pinEnds(a), a, name);
+        for (const lane of [a.volume.lane, a.eq.low, a.eq.mid, a.eq.high, a.filter.lane]) {
+            assert.equal(sampleCurve(lane.out, 0), 1, name);
+            assert.equal(sampleCurve(lane.in, 1), 1, name);
+        }
+    }
+});
+
+test('drawn curves are pinned where a blend starts and ends', () => {
+    const drawn = buildAutomation('smooth_crossfade', 'none', 'none');
+    drawn.volume = { shape: 'custom', lane: { out: [[0, 0.5], [1, 0]], in: [[0, 0], [0.9, 0.4]] } };
+    const { lane } = pinEnds(drawn).volume;
+    assert.deepEqual(lane, { out: [[0, 1], [1, 0]], in: [[0, 0], [0.9, 0.4], [1, 1]] });
+});
+
+test('where the incoming track is first heard, and where the outgoing one is gone', () => {
+    const at = (shape: Parameters<typeof volumeShape>[0]) => {
+        const lane = volumeShape(shape);
+        return [entryPoint(lane.in), exitPoint(lane.out)];
+    };
+    assert.deepEqual(at('smooth_crossfade'), [0, 1]);
+    assert.deepEqual(at('cut_in_fade_out'), [0, 1]);
+    assert.deepEqual(at('center_cut'), [0.5, 0.5]);
+    assert.deepEqual(at('end_cut'), [1, 1]);
+    assert.equal(entryPoint([[0, 0], [0.3, 0], [1, 1]]), 0.3, 'a fade is heard from its start');
+});
+
 // --- Gains over time (YouTube fallback) ---
 
 test('gainsAt follows the volume lane against the clock', () => {
@@ -162,6 +193,122 @@ test('the Auto preset adapts to tempo and key', () => {
     assert.equal(autoTransition({ bpm: 128, key: '8A' }, { bpm: 100, key: '9A' }).bars, 2);
     assert.equal(autoTransition({}, {}).seconds, 8);
     assert.equal(blend.preset, 'auto');
+});
+
+test('changing length or shape keeps the moment the next track is first heard', () => {
+    const cut = materialize(
+        { preset: 'cut', automation: PRESET_AUTOMATION.cut(), seconds: 8, outroTrim: 0, introSkip: 6 }, {}, {});
+    const heard = (s: typeof cut) => s.introSkip + entryPoint(s.automation.volume.lane.in) * s.length;
+    assert.equal(heard(cut), 10);
+    assert.equal(heard(reshape(cut, { length: 4 })), 10);
+    assert.equal(heard(reshape(cut, { automation: PRESET_AUTOMATION.fade() })), 10);
+    assert.equal(heard(reshape(cut, { length: 2, automation: PRESET_AUTOMATION.drop() })), 10);
+});
+
+const near2 = (a: number, b: number) => near(a, b, 2e-3);
+const onGrid = (t: number, beats: number, bar: number, period: number) => {
+    const n = (t - bar) / (period * beats);
+    near(n, Math.round(n), 1e-3);
+};
+
+test('aligned cues start the blend on a bar and bring the next track in on its first beat', () => {
+    const from = { bpm: 120, analysis: analysis({ audioStart: 1.7, audioEnd: 197.3 }) };           // beats every 0.5 s from 0.25
+    const to = { bpm: 125, analysis: analysis({ bpm: 125, beatOffset: 0.1, audioStart: 2 }) };     // beats every 0.48 s from 0.1
+    for (const preset of ['blend', 'cut', 'drop'] as const) {
+        const spec: TransitionSpec = { preset, automation: PRESET_AUTOMATION[preset](), bars: 4, outroTrim: 0, introSkip: 0, tempo: { rampBars: 4 } };
+        const start = forOtherTracks(spec, from, to);
+        const cued = { ...start, ...alignCues(start, from, to) };
+        const r = materialize(cued, from, to);
+        const plan = planMixOut(from, 200, r, r.tempo!.rate);
+        onGrid(plan.blendStart, 4, 1.75, 0.5);
+        assert.ok(plan.mixOut <= 197.3 + 1e-6);
+        // Heard first exactly on the beat its music starts on
+        near2(r.introSkip + entryPoint(r.automation.volume.lane.in) * r.length, firstBeat(to));
+    }
+});
+
+test('a transition set against another track is put back on the beat', () => {
+    const to = { videoId: 'next', bpm: 120, analysis: analysis({ beatOffset: 0.2 }) };
+    const spec: TransitionSpec = {
+        preset: 'fade', automation: PRESET_AUTOMATION.fade(), bars: 4, outroTrim: 3.33, introSkip: 8.33, fromVideoId: 'a'
+    };
+    const same = resolveTransition(SETTINGS, { videoId: 'a', bpm: 120, analysis: analysis() }, { ...to, transition: spec })!;
+    near(same.introSkip, 8.33);
+    assert.equal(same.beatSync, undefined, 'exactly as it was set');
+    const other = resolveTransition(SETTINGS, { videoId: 'b', bpm: 120, analysis: analysis() }, { ...to, transition: spec })!;
+    assert.equal(other.beatSync, true);
+    onGrid(other.introSkip, 1, 0.2, 0.5);
+});
+
+test('the suggested transition sounds exactly like Automix, and changing its length keeps the next track in place', () => {
+    const from = { bpm: 126, key: '8A', analysis: analysis({ bpm: 126, beatOffset: 0.21, audioEnd: 195.3 }) };
+    const to = { bpm: 128, key: '9A', analysis: analysis({ bpm: 128, beatOffset: 0.33, audioStart: 1.1 }) };
+    const suggested = suggestTransition(from, to);
+    assert.equal(suggested.auto, undefined);
+    const set = materialize(suggested, from, to);
+    const auto = resolveTransition(SETTINGS, from, { ...to, transition: autoTransition(from, to) })!;
+    near(set.introSkip, auto.introSkip);
+    near(planMixOut(from, 200, set, set.tempo!.rate).blendStart, planMixOut(from, 200, auto, auto.tempo!.rate).blendStart);
+    assert.deepEqual(set.automation, auto.automation);
+
+    const cut = adjust(suggested, { automation: PRESET_AUTOMATION.cut(), bars: 2 }, from, to);
+    const r = materialize(cut, from, to);
+    near(r.introSkip + r.length / 2, set.introSkip);
+});
+
+test('how far apart the beats are: nothing when aligned, what was nudged afterwards', () => {
+    const from = { bpm: 126, analysis: analysis({ bpm: 126, beatOffset: 0.21, audioEnd: 195.3 }) };
+    const to = { bpm: 128, analysis: analysis({ bpm: 128, beatOffset: 0.33, audioStart: 1.1 }) };
+    const gap = (spec: TransitionSpec, a: TrackMeta = from, b: TrackMeta = to) => {
+        const r = materialize(spec, a, b);
+        return beatGap(r, a, b, planMixOut(a, 200, r, r.tempo?.rate ?? 1).blendStart);
+    };
+    const aligned = suggestTransition(from, to);
+    near(gap(aligned)!, 0, 1e-3);
+    near(gap({ ...aligned, introSkip: aligned.introSkip + 0.03 })!, -0.03, 1e-3); // further into the track: its beats come earlier
+    near(gap({ ...aligned, outroTrim: aligned.outroTrim + 0.05 })!, -0.05 / materialize(aligned, from, to).tempo!.rate, 1e-3);
+    assert.equal(gap({ ...aligned, tempo: undefined }), null, 'different tempos drift apart anyway');
+    // Double time counts as the same tempo
+    const half = { bpm: 64, analysis: analysis({ bpm: 64, beatOffset: 0.4 }) };
+    near(gap(suggestTransition(half, to), half)!, 0, 1e-3);
+});
+
+test('"Auto-mix queue" transitions are worked out from what is known when they play', () => {
+    // Generated before either track was analysed
+    const transition = autoTransition({}, {});
+    const from = { bpm: 128, key: '8A', analysis: analysis({ bpm: 128 }) };
+    const to = { bpm: 126, key: '9A', analysis: analysis({ bpm: 126 }), transition };
+    const r = resolveTransition(SETTINGS, from, to)!;
+    assert.equal(r.automation.eq.shape, 'end_bass_swap');
+    assert.ok(r.tempo);
+    assert.equal(r.beatSync, true);
+});
+
+test('one transition for every track: same sound, from each end into each start', () => {
+    const spec: TransitionSpec = { preset: 'cut', automation: PRESET_AUTOMATION.cut(), seconds: 6, outroTrim: 20, introSkip: 41, fromVideoId: 'a' };
+    const general = forOtherTracks(spec, {}, {});
+    assert.equal(general.outroTrim, 0);
+    assert.equal(general.introSkip, -3, 'the cut lands on the start of the music');
+    assert.equal(general.automation, spec.automation);
+});
+
+test('bars are counted from where the music starts, not from the silence before it', () => {
+    const track = { analysis: analysis({ audioStart: 1.7 }) }; // beats at 0.25, 0.75, 1.25, 1.75 …
+    assert.equal(firstBeat(track), 1.75);
+    assert.equal(snapToGrid(track, 9, { beats: 4 }), 9.75);
+    assert.deepEqual(beatTimes(track, 0, 4).filter(b => b.downbeat).map(b => b.t), [1.75, 3.75]);
+    // The music may be detected just after the beat it starts on
+    assert.equal(firstBeat({ analysis: analysis({ audioStart: 0.3 }) }), 0.25);
+});
+
+test('lengths go down to a beat and up to 16 slow bars', () => {
+    assert.equal(describeLength({ bars: 0.75 }), '3 beats');
+    assert.equal(describeLength({ bars: 2.25 }), '2 bars 1 beat');
+    assert.equal(describeLength({ bars: 8 }), '8 bars');
+    assert.equal(describeLength({ seconds: 2.5 }), '2.5s');
+    const spec = { preset: 'fade' as const, automation: PRESET_AUTOMATION.fade(), outroTrim: 0, introSkip: 0 };
+    near(materialize({ ...spec, bars: 0.25 }, { bpm: 120 }, {}).length, 0.5);
+    near(materialize({ ...spec, bars: 16 }, { bpm: 80 }, {}).length, 48);
 });
 
 test('lengths in bars follow the outgoing tempo', () => {
