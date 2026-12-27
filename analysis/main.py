@@ -28,6 +28,7 @@ failed is not tried again for FAILURE_TTL: every listener's client keeps asking,
 and repeated requests make YouTube block a server for longer.
 """
 
+import io
 import os
 import re
 import shutil
@@ -99,7 +100,10 @@ def download_audio(video_id: str, workdir: str) -> str:
         opts["js_runtimes"] = {name: {} for name in runtimes}
     cookies = os.getenv("YTDLP_COOKIES")
     if cookies and os.path.isfile(cookies):
-        opts["cookiefile"] = cookies
+        # yt-dlp writes its cookies back when it closes. From memory, the file can be
+        # mounted read-only and simultaneous downloads don't overwrite each other's.
+        with open(cookies, encoding="utf-8") as f:
+            opts["cookiefile"] = io.StringIO(f.read())
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     try:

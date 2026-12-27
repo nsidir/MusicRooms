@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -227,6 +228,30 @@ class EnsureAudioTest(CacheTestCase):
         when, status, detail = main._failures["aaaaaaaaaaa"]
         main._failures["aaaaaaaaaaa"] = (when - main.FAILURE_TTL, status, detail)
         self.assertTrue(os.path.exists(main.ensure_audio("aaaaaaaaaaa")))
+
+
+class CookiesTest(CacheTestCase):
+    def test_cookies_are_sent_and_their_file_is_left_alone(self):
+        path = os.path.join(self.dir, "cookies.txt")
+        text = "# Netscape HTTP Cookie File\n\n.youtube.com\tTRUE\t/\tTRUE\t4102444800\tSID\tabc\n"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        sent = []
+
+        def extract(ydl, url, download=True):
+            sent.append(ydl.cookiejar.get_cookie_header(url))
+            return {"duration": 10}
+
+        def process(ydl, info, download=True):
+            return {"requested_downloads": [{"filepath": "song.m4a"}]}
+
+        with mock.patch.dict(os.environ, YTDLP_COOKIES=path), \
+                mock.patch.object(main.yt_dlp.YoutubeDL, "extract_info", extract), \
+                mock.patch.object(main.yt_dlp.YoutubeDL, "process_ie_result", process):
+            self.assertEqual(main.download_audio("aaaaaaaaaaa", self.dir), "song.m4a")
+        self.assertEqual(sent, ["SID=abc"])
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
 
 
 class AudioEndpointTest(CacheTestCase):
