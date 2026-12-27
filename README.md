@@ -152,7 +152,7 @@ The server analyses the current track and the next 3 queued ones in the backgrou
 
 Without `ANALYSIS_SERVICE_URL` the server skips all of this (`/api/audio` answers `503`, `audioAvailable` is `false`) and the app falls back to manual BPM/key tags, chip-based cue points and the YouTube players.
 
-> **Heads-up:** downloading audio from YouTube is against YouTube's Terms of Service, and YouTube often asks datacenter IPs to sign in. Keep `yt-dlp` up to date (rebuild the image), and if downloads fail with a sign-in prompt, mount a cookies file and set `YTDLP_COOKIES` (see `docker-compose.prod.yml`). The Render blueprint doesn't include this service.
+> **Heads-up:** downloading audio from YouTube is against YouTube's Terms of Service, and YouTube often asks datacenter IPs to sign in. Keep `yt-dlp` up to date (rebuild the image), and if downloads fail with a sign-in prompt, save the cookies of a signed-in YouTube account (a spare one: it can get restricted) in Netscape format as `analysis/cookies/cookies.txt`. The next download uses them, with no restart. Treat that file like a password. The Render blueprint doesn't include this service.
 
 | Mode | Behaviour |
 |---|---|
